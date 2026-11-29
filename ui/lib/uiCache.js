@@ -21,6 +21,13 @@ export const UI_CACHE_LIST_CAPS = {
 
 const LIST_KEYS = ["recent", "history", "favorites", "subs", "queueSongs"];
 
+/**
+ * Lists the user can intentionally clear (取消收藏 / 清空历史). An explicit
+ * empty array must win over a previous cache / soft-reload snapshot, otherwise
+ * a successful clear is immediately resurrected.
+ */
+export const ALLOW_EMPTY_LIST_KEYS = new Set(["favorites", "history"]);
+
 const EMPTY = () => ({
   version: 1,
   savedAt: 0,
@@ -61,10 +68,8 @@ export function slimCacheList(list, cap) {
 }
 
 /**
- * When persisting, do not let a blank list wipe a previously useful one.
- * Intentional clears still win later once the live store is empty *and* the
- * caller passes an explicit empty after a successful reload in-session; boot
- * soft-reloads use retainNonEmptyLists on the in-memory store instead.
+ * When persisting, do not let a blank list wipe a previously useful one —
+ * except for lists the user can intentionally clear (see ALLOW_EMPTY_LIST_KEYS).
  */
 export function mergeListsForPersist(partial, previous) {
   const prev = previous && typeof previous === "object" ? previous : {};
@@ -74,6 +79,7 @@ export function mergeListsForPersist(partial, previous) {
     const next = src[key];
     const old = prev[key];
     if (Array.isArray(next) && next.length === 0 && Array.isArray(old) && old.length > 0) {
+      if (ALLOW_EMPTY_LIST_KEYS.has(key)) continue;
       out[key] = old;
     }
   }
@@ -89,6 +95,7 @@ export function mergeListsForPersist(partial, previous) {
 /**
  * After a soft reload, keep prior non-empty lists when the response is blank.
  * Failures should already leave the store alone; this covers ok+[] flashes.
+ * Favorites / history empties are trusted (intentional clear or real empty).
  */
 export function retainNonEmptyLists(current, previous) {
   const cur = current && typeof current === "object" ? current : {};
@@ -96,6 +103,7 @@ export function retainNonEmptyLists(current, previous) {
   const patch = {};
   let changed = false;
   for (const key of LIST_KEYS) {
+    if (ALLOW_EMPTY_LIST_KEYS.has(key)) continue;
     const now = cur[key];
     const old = prev[key];
     if (Array.isArray(now) && now.length === 0 && Array.isArray(old) && old.length > 0) {

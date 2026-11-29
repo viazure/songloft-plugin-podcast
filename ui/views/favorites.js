@@ -8,11 +8,12 @@ import {
   buildQueueIndex,
   queueButtonAttrs,
   queueButtonState,
-  queueMenuAttrs,
   repaintQueueButtons,
 } from "../lib/queueMembership.js";
+import * as Playback from "../lib/playback.js";
 import { bindRowInteractions } from "./row-events.js";
-import { onQueueChange, reloadFavorites, toggleFavorite } from "../lib/actions.js";
+import { closePopovers } from "../lib/modal.js";
+import { onQueueChange, toggleFavorite } from "../lib/actions.js";
 
 let query = "";
 
@@ -21,6 +22,14 @@ function filtered(items) {
   return items.filter(
     (ep) => matchesQuery(ep.title, query) || matchesQuery(ep.showTitle, query)
   );
+}
+
+function membershipOpts() {
+  const data = getData();
+  return {
+    currentSongId: Playback.currentSongId(),
+    queueSongs: data.queueSongs,
+  };
 }
 
 export function renderFavorites() {
@@ -39,19 +48,15 @@ export function renderFavorites() {
     syncClearButton();
     return;
   }
-  const queueIndex = buildQueueIndex(getData().queueSongs);
+  const qOpts = membershipOpts();
+  const queueIndex = buildQueueIndex(qOpts.queueSongs);
 
   box.innerHTML = items
     .map((ep, idx) => {
-      const queueState = queueButtonState(ep, queueIndex);
+      const queueState = queueButtonState(ep, queueIndex, qOpts);
+      // Queue membership is the inline icon only; 更多 keeps cast / unfav.
       const more = moreMenuHtml(
         [
-          {
-            key: "queue",
-            label: queueState.label,
-            iconName: queueState.iconName,
-            attrs: queueMenuAttrs(ep, queueIndex, idx),
-          },
           { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
           { key: "unfav", label: "取消收藏", iconName: "star", danger: true, attrs: `data-idx="${idx}"` },
         ],
@@ -66,7 +71,7 @@ export function renderFavorites() {
             iconName: queueState.iconName,
             title: queueState.label,
             cls: queueState.inQueue ? "is-in-queue" : "",
-            attrs: queueButtonAttrs(ep, queueIndex),
+            attrs: queueButtonAttrs(ep, queueIndex, qOpts),
           },
         ],
         moreHtml: more,
@@ -76,8 +81,9 @@ export function renderFavorites() {
 
   bindRowInteractions(box, items, {
     unfav: async (ep) => {
+      closePopovers();
+      if (!ep) return;
       await toggleFavorite({ ...ep, favorited: true }, null);
-      await reloadFavorites();
       renderFavorites();
     },
   });
@@ -93,10 +99,10 @@ function syncClearButton() {
 let unbindQueueRepaint = null;
 export function bindFavoritesQueueState() {
   if (unbindQueueRepaint) return;
-  unbindQueueRepaint = onQueueChange((index) => {
+  unbindQueueRepaint = onQueueChange((index, opts) => {
     const box = $("favList");
     if (!box) return;
-    repaintQueueButtons(box, index);
+    repaintQueueButtons(box, index, opts);
   });
 }
 

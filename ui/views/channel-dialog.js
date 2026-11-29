@@ -11,19 +11,29 @@ import { absoluteCoverUrl, colorFromString, fmtTime } from "../lib/format.js";
 import { hydrateIconSlots } from "../lib/icons.js";
 import { api } from "../lib/api.js";
 import { openModal, closeModal } from "../lib/modal.js";
-import { notify } from "../lib/actions.js";
+import { notify, onQueueChange } from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
 import {
   REFRESH_BUSY_TOAST,
+  REFRESH_STILL_RUNNING_TOAST,
   applyRefreshButtonBusy,
+  awaitRefreshAccept,
   humanizeRefreshFailure,
-  isFeedRefreshing,
+  isChannelRefreshBusy,
   isSkippedBusy,
   onFeedRefreshState,
   runFeedRefreshOne,
   trackRemoteRefreshBusy,
 } from "../lib/feedRefresh.js";
 import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
+import {
+  buildQueueIndex,
+  queueButtonAttrs,
+  queueButtonState,
+  repaintQueueButtons,
+} from "../lib/queueMembership.js";
+import * as Playback from "../lib/playback.js";
+import { getData } from "../lib/store.js";
 import { bindRowInteractions } from "./row-events.js";
 import {
   DEFAULT_HISTORY_INDEX_LIMIT,
@@ -47,6 +57,7 @@ function emptyChannelState(subId = "") {
     url: "",
     coverUrl: null,
     lastSuccessAt: null,
+    lastError: null,
     aboutExpanded: false,
     episodes: [],
     rendered: 0,
@@ -240,13 +251,25 @@ function renderNextBatch(body) {
   }
 
   const startIdx = state.rendered;
+  const qOpts = {
+    currentSongId: Playback.currentSongId(),
+    queueSongs: getData().queueSongs,
+  };
+  const queueIndex = buildQueueIndex(qOpts.queueSongs);
   const html = page.items
     .map((ep, i) => {
       const idx = startIdx + i;
+      const queueState = queueButtonState(ep, queueIndex, qOpts);
       return episodeRowHtml(ep, idx, {
         showDate: true,
         actions: [
-          { act: "queue", iconName: "listPlus", title: "加入「播客」列表" },
+          {
+            act: "queue",
+            iconName: queueState.iconName,
+            title: queueState.label,
+            cls: queueState.inQueue ? "is-in-queue" : "",
+            attrs: queueButtonAttrs(ep, queueIndex, qOpts),
+          },
           {
             act: "fav",
             iconName: "star",
@@ -296,6 +319,7 @@ function applyEpisodePayload(data, subId) {
     typeof data.lastSuccessAt === "number" && Number.isFinite(data.lastSuccessAt)
       ? data.lastSuccessAt
       : null;
+  state.lastError = typeof data.lastError === "string" && data.lastError ? data.lastError : null;
   state.episodes = (data.episodes || []).map((ep) => ({
     ...ep,
     subscriptionId: ep.subscriptionId || subId,
@@ -447,7 +471,9 @@ export async function openChannelDialog(subId) {
   hydrateIconSlots(body);
 
   const channelRefreshBtn = body.querySelector("#channelRefresh");
-  const stopRefreshUi = onFeedRefreshState((busy) => applyRefreshButtonBusy(channelRefreshBtn, busy));
+  const stopRefreshUi = onFeedRefreshState(() => {
+    applyRefreshButtonBusy(channelRefreshBtn, isChannelRefreshBusy(subId));
+  });
   paintHero(body);
 
   body.querySelector("#channelDescMore").addEventListener("click", () => {
@@ -458,6 +484,12 @@ export async function openChannelDialog(subId) {
     const ok = await copyText(String(state.url || ""));
     if (ok) notify("已复制源地址", "ok");
     else notify("复制失败，请手动选择地址复制", "warn");
+  });
+
+  const stopQueueUi = onQueueChange((index, opts) => {
+    const listEl = body.querySelector("#channelEpList");
+    if (!listEl) return;
+    repaintQueueButtons(listEl, index, opts);
   });
 
   openModal({
@@ -471,6 +503,9 @@ export async function openChannelDialog(subId) {
     onClose: () => {
       try {
         stopRefreshUi();
+      } catch (_) {}
+      try {
+        stopQueueUi();
       } catch (_) {}
       resetChannelState();
     },
@@ -503,21 +538,31 @@ export async function openChannelDialog(subId) {
   });
 
   channelRefreshBtn.addEventListener("click", async () => {
-    if (isFeedRefreshing()) return;
+    if (isChannelRefreshBusy(subId)) return;
     const prevTotal = state.total;
     const prevTop = episodeFingerprint(state.episodes[0]);
     try {
       const r = await runFeedRefreshOne({
+        subscriptionId: subId,
         refreshOne: () => api.refreshOne(subId),
         afterRefresh: async (result) => {
           if (!result || result.noop) return;
-          if (!result.ok && (result.skipped || isSkippedBusy(result))) {
+          const wait = await awaitRefreshAccept(result, api, { subscriptionId: subId });
+          if (wait.skipped) {
             notify(REFRESH_BUSY_TOAST, "warn");
-            await trackRemoteRefreshBusy(api);
             return;
           }
+          if (wait.timedOut) {
+            notify(REFRESH_STILL_RUNNING_TOAST, "warn");
+            return;
+          }
+          // Accept path: outcome lives on lastError / episode fingerprint after idle.
           await loadEpisodes(body, subId, { preserve: true });
-          if (result.ok) {
+          if (state.lastError) {
+            notify(humanizeRefreshFailure(state.lastError), "err");
+            return;
+          }
+          if (result.ok || result.started) {
             const unchanged =
               state.total === prevTotal && episodeFingerprint(state.episodes[0]) === prevTop;
             notify(unchanged ? REFRESH_UP_TO_DATE_TOAST : "已刷新该频道", unchanged ? "muted" : "ok");

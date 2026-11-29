@@ -46,7 +46,7 @@ describe("optimistic queue patch", () => {
     SONGS.pop();
   });
 
-  it("detects the played rows the 移除已播放 action drops", () => {
+  it("detects the played rows the 移除已听完 action drops", () => {
     const songs = [
       { id: 1, progress: { completed: true } },
       { id: 2, progress: { completed: false } },
@@ -55,6 +55,29 @@ describe("optimistic queue patch", () => {
     ];
     expect(playedSongs(songs).map((s) => s.id)).toEqual([1, 4]);
     expect(playedSongs(null)).toEqual([]);
+  });
+
+  it("uses live progress so sticky completed does not drop the current mid-track song", () => {
+    const songs = [
+      { id: 1, progress: { completed: true, positionSec: 1919, durationSec: 1919 } },
+      { id: 2, progress: { completed: true } },
+    ];
+    expect(
+      playedSongs(songs, {
+        liveById: { 1: { completed: false, positionSec: 432, durationSec: 1919 } },
+      }).map((s) => s.id)
+    ).toEqual([2]);
+  });
+
+  it("treats near-end rows as played even when sticky completed is false", () => {
+    const songs = [
+      {
+        id: 7,
+        duration: 1941,
+        progress: { positionSec: 1939, durationSec: 7623, completed: false },
+      },
+    ];
+    expect(playedSongs(songs).map((s) => s.id)).toEqual([7]);
   });
 });
 

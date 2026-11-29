@@ -1,11 +1,19 @@
 /**
- * Deduped subscription refresh shared by page-open and toolbar buttons.
- * Emits busy so toolbar / channel / menu refresh controls share one spinner.
+ * Feed refresh orchestration.
+ *
+ * Architecture:
+ * - Full refresh and per-channel refresh are independent client gates.
+ * - After accept (`{ started: true }`), wait only for the matching server scope:
+ *   full → `refreshFull`; one → id leaves `refreshOneIds`.
+ * - Same subscription id is coalesced; full and another channel may overlap.
  */
 
 let fullInFlight = null;
-let oneInFlight = null;
-let remoteBusy = false;
+/** @type {Map<string, Promise<any>>} */
+const oneInFlight = new Map();
+let remoteFull = false;
+/** @type {Set<string>} */
+const remoteOneIds = new Set();
 const listeners = new Set();
 
 export const REFRESH_BUSY_TOAST = "正在刷新，请稍候。";
@@ -14,8 +22,19 @@ export const REFRESH_HINT_TEXT = "正在刷新…";
 export const REFRESH_MENU_BUSY_LABEL = "正在刷新…";
 export const REFRESH_MENU_IDLE_LABEL = "刷新";
 
+export function isFullRefreshBusy() {
+  return !!(fullInFlight || remoteFull);
+}
+
+export function isChannelRefreshBusy(subscriptionId) {
+  const id = String(subscriptionId || "");
+  if (!id) return false;
+  return oneInFlight.has(id) || remoteOneIds.has(id);
+}
+
+/** Any full or channel refresh (toolbar / coarse busy). */
 export function isFeedRefreshing() {
-  return !!(fullInFlight || oneInFlight || remoteBusy);
+  return isFullRefreshBusy() || oneInFlight.size > 0 || remoteOneIds.size > 0;
 }
 
 /** @param {(busy: boolean) => void} fn */
@@ -43,6 +62,36 @@ function emit() {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readStatusFlags(status) {
+  if (!status) return { full: false, oneIds: [], coarse: false, hasFullField: false, hasOneField: false };
+  const coarse = !!status.refreshBusy;
+  const hasFullField = Object.prototype.hasOwnProperty.call(status, "refreshFull");
+  const hasOneField = Object.prototype.hasOwnProperty.call(status, "refreshOneIds");
+  const full = hasFullField ? !!status.refreshFull : coarse;
+  const oneIds =
+    hasOneField && Array.isArray(status.refreshOneIds)
+      ? status.refreshOneIds.map((x) => String(x)).filter(Boolean)
+      : [];
+  return { full, oneIds, coarse, hasFullField, hasOneField };
+}
+
+function syncRemoteFromStatus(status) {
+  const flags = readStatusFlags(status);
+  let changed = false;
+  if (flags.full !== remoteFull) {
+    remoteFull = flags.full;
+    changed = true;
+  }
+  const next = new Set(flags.oneIds);
+  if (next.size !== remoteOneIds.size || [...next].some((id) => !remoteOneIds.has(id))) {
+    remoteOneIds.clear();
+    for (const id of next) remoteOneIds.add(id);
+    changed = true;
+  }
+  if (changed) emit();
+  return flags;
 }
 
 export function isSkippedBusy(errOrResult) {
@@ -83,46 +132,131 @@ export function wrapRefreshCall(promiseFactory) {
 }
 
 /**
- * Wait until the plugin reports refresh is no longer busy.
- * Used when POST /api/refresh returns immediately with `{ started: true }`.
+ * Wait until a full refresh pass is no longer running (`refreshFull`).
+ * Does not wait for unrelated per-channel jobs.
  */
-export async function waitUntilFeedRefreshIdle(api, opts = {}) {
+export async function waitUntilFullRefreshIdle(api, opts = {}) {
   const pollMs = typeof opts.pollMs === "number" && opts.pollMs > 0 ? opts.pollMs : 350;
   const timeoutMs =
     typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 180000;
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
     let status = null;
     try {
       status = await api.status();
     } catch (_) {
       status = null;
     }
-    const busy = !!(status && status.refreshBusy === true);
-    if (busy !== remoteBusy) {
-      remoteBusy = busy;
-      emit();
-    }
-    if (!busy) return { timedOut: false };
+    const flags = syncRemoteFromStatus(status);
+    if (!flags.full) return { timedOut: false };
     await delay(pollMs);
   }
-  if (remoteBusy) {
-    remoteBusy = false;
+  if (remoteFull) {
+    remoteFull = false;
     emit();
   }
   return { timedOut: true };
 }
 
-/** Adopt server-side busy into the shared UI spinner until idle. */
+/**
+ * Wait until `subscriptionId` leaves `refreshOneIds` (and local/remote one tracking).
+ */
+export async function waitUntilSubscriptionRefreshIdle(api, subscriptionId, opts = {}) {
+  const id = String(subscriptionId || "");
+  const pollMs = typeof opts.pollMs === "number" && opts.pollMs > 0 ? opts.pollMs : 350;
+  const timeoutMs =
+    typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 180000;
+  if (!id) return { timedOut: false };
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    let status = null;
+    try {
+      status = await api.status();
+    } catch (_) {
+      status = null;
+    }
+    const flags = syncRemoteFromStatus(status);
+    if (flags.hasOneField) {
+      if (!flags.oneIds.includes(id)) return { timedOut: false };
+    } else if (!flags.coarse) {
+      // Legacy hosts without refreshOneIds: fall back to coarse idle.
+      return { timedOut: false };
+    }
+    await delay(pollMs);
+  }
+  if (remoteOneIds.has(id)) {
+    remoteOneIds.delete(id);
+    emit();
+  }
+  return { timedOut: true };
+}
+
+/**
+ * @deprecated Prefer waitUntilFullRefreshIdle / waitUntilSubscriptionRefreshIdle.
+ * Kept for callers that still mean "any refresh busy".
+ */
+export async function waitUntilFeedRefreshIdle(api, opts = {}) {
+  const pollMs = typeof opts.pollMs === "number" && opts.pollMs > 0 ? opts.pollMs : 350;
+  const timeoutMs =
+    typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 180000;
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    let status = null;
+    try {
+      status = await api.status();
+    } catch (_) {
+      status = null;
+    }
+    syncRemoteFromStatus(status);
+    if (!(status && status.refreshBusy === true)) return { timedOut: false };
+    await delay(pollMs);
+  }
+  remoteFull = false;
+  remoteOneIds.clear();
+  emit();
+  return { timedOut: true };
+}
+
+/** Adopt server-side coarse busy into the shared UI spinner until idle. */
 export async function trackRemoteRefreshBusy(api, opts = {}) {
-  remoteBusy = true;
+  remoteFull = true;
   emit();
   try {
     return await waitUntilFeedRefreshIdle(api, opts);
   } finally {
-    remoteBusy = false;
+    remoteFull = false;
+    remoteOneIds.clear();
     emit();
   }
+}
+
+/**
+ * After accept-style refresh: wait only for the relevant scope.
+ *
+ * @param {any} result
+ * @param {{ status: () => Promise<any> }} api
+ * @param {{ pollMs?: number, timeoutMs?: number, subscriptionId?: string }} [opts]
+ */
+export async function awaitRefreshAccept(result, api, opts = {}) {
+  if (!result || result.noop) return { timedOut: false };
+  const subscriptionId = opts.subscriptionId != null ? String(opts.subscriptionId) : "";
+  if (!result.ok && (result.skipped || isSkippedBusy(result))) {
+    if (subscriptionId) {
+      const wait = await waitUntilSubscriptionRefreshIdle(api, subscriptionId, opts);
+      return { timedOut: !!wait.timedOut, skipped: true };
+    }
+    const wait = await waitUntilFullRefreshIdle(api, opts);
+    return { timedOut: !!wait.timedOut, skipped: true };
+  }
+  if (result.started) {
+    if (subscriptionId) {
+      const wait = await waitUntilSubscriptionRefreshIdle(api, subscriptionId, opts);
+      return { timedOut: !!wait.timedOut, started: true };
+    }
+    const wait = await waitUntilFullRefreshIdle(api, opts);
+    return { timedOut: !!wait.timedOut, started: true };
+  }
+  return { timedOut: false };
 }
 
 /**
@@ -132,7 +266,8 @@ export async function trackRemoteRefreshBusy(api, opts = {}) {
  * }} deps
  */
 export function runFeedRefresh(deps) {
-  if (fullInFlight || oneInFlight) return Promise.resolve({ noop: true });
+  // Only coalesce with another full refresh — channel jobs may run in parallel.
+  if (fullInFlight) return Promise.resolve({ noop: true });
   const refreshAll = deps && deps.refreshAll;
   const afterRefresh = deps && deps.afterRefresh;
   if (typeof refreshAll !== "function") {
@@ -163,11 +298,19 @@ export function runFeedRefresh(deps) {
 }
 
 /**
- * Single-subscription refresh under the same busy banner.
- * @param {{ refreshOne: () => Promise<any>, afterRefresh?: (result: any) => Promise<void>|void }} deps
+ * Single-subscription refresh. Independent of full refresh; coalesces per id.
+ * @param {{
+ *   subscriptionId: string,
+ *   refreshOne: () => Promise<any>,
+ *   afterRefresh?: (result: any) => Promise<void>|void,
+ * }} deps
  */
 export function runFeedRefreshOne(deps) {
-  if (fullInFlight || oneInFlight) return Promise.resolve({ noop: true });
+  const subscriptionId = String((deps && deps.subscriptionId) || "");
+  if (!subscriptionId) {
+    return Promise.reject(new Error("subscriptionId required"));
+  }
+  if (oneInFlight.has(subscriptionId)) return Promise.resolve({ noop: true });
   const refreshOne = deps && deps.refreshOne;
   const afterRefresh = deps && deps.afterRefresh;
   if (typeof refreshOne !== "function") {
@@ -178,7 +321,7 @@ export function runFeedRefreshOne(deps) {
   const gate = new Promise((resolve, reject) => {
     settle = { resolve, reject };
   });
-  oneInFlight = gate;
+  oneInFlight.set(subscriptionId, gate);
   emit();
   (async () => {
     try {
@@ -190,7 +333,7 @@ export function runFeedRefreshOne(deps) {
     } catch (e) {
       settle.reject(e);
     } finally {
-      oneInFlight = null;
+      oneInFlight.delete(subscriptionId);
       emit();
     }
   })();
@@ -251,12 +394,25 @@ export function applyRefreshButtonBusy(btn, busy) {
   }
 }
 
-/** Update subscription-menu refresh rows to match shared busy. */
-export function applyRefreshMenuBusy(root, busy) {
+/**
+ * Update subscription-menu refresh rows.
+ * When `busyIds` is a Set/array, only those subscription rows show busy;
+ * when `busy` boolean is passed (legacy), all rows share one state.
+ */
+export function applyRefreshMenuBusy(root, busyOrIds) {
   const scope = root && root.querySelectorAll ? root : typeof document !== "undefined" ? document : null;
   if (!scope || !scope.querySelectorAll) return;
-  const text = busy ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL;
+  const perId =
+    busyOrIds && typeof busyOrIds === "object" && typeof busyOrIds !== "boolean"
+      ? new Set(
+          (Array.isArray(busyOrIds) ? busyOrIds : Array.from(busyOrIds || [])).map((x) => String(x))
+        )
+      : null;
+  const allBusy = perId ? null : !!busyOrIds;
   scope.querySelectorAll('[data-more-act="refresh"]').forEach((el) => {
+    const sid = el.getAttribute("data-sub-id") || el.getAttribute("data-subscription-id") || "";
+    const busy = perId ? perId.has(String(sid)) : allBusy;
+    const text = busy ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL;
     el.setAttribute("aria-busy", busy ? "true" : "false");
     el.setAttribute("title", text);
     if (busy) el.classList.add("is-refreshing");
@@ -278,8 +434,8 @@ export function applyRefreshHint(el, busy) {
 /** Test-only. */
 export function __resetFeedRefreshForTests() {
   fullInFlight = null;
-  oneInFlight = null;
-  remoteBusy = false;
+  oneInFlight.clear();
+  remoteFull = false;
+  remoteOneIds.clear();
   listeners.clear();
 }
-

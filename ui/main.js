@@ -286,6 +286,8 @@ async function init() {
   Playback.setProgressCapable(true);
   Playback.onChange((snap) => {
     paintRows(snap);
+    // Current-song lock on「已在「播客」列表」must follow host pointing, incl. pause.
+    actions.refreshQueueMembershipButtons();
     refreshBackToTopTargets();
   });
 

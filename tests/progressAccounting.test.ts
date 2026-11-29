@@ -94,6 +94,49 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(false);
   });
 
+  it("rejects a much longer host duration once position already sits at the prior tail", async () => {
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 1928,
+      durationSec: 1928,
+      completed: true,
+    });
+    // Next-track host duration must not inflate this episode's length.
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 1928,
+      durationSec: 7623,
+      completed: true,
+    });
+    const p = await getProgress("https://ex.com/f.xml", "g1");
+    expect(p?.durationSec).toBe(1928);
+    expect(p?.completed).toBe(true);
+  });
+
+  it("max mode re-listen behind a prior finish clears sticky completed", async () => {
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 1919,
+      durationSec: 1919,
+      completed: true,
+    });
+    // Host is mid-track again (e.g. resume / re-play). Must not keep completed
+    // via max-merge at the tail — that made「移除已听完」delete in-progress rows.
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 432,
+      durationSec: 1919,
+      completed: false,
+    });
+    const p = await getProgress("https://ex.com/f.xml", "g1");
+    expect(p?.positionSec).toBe(432);
+    expect(p?.completed).toBe(false);
+  });
+
   it("serialises concurrent upserts so the highest position wins", async () => {
     const feedUrl = "https://ex.com/f.xml";
     const guid = "race";
@@ -122,11 +165,20 @@ describe("progress accounting (P0)", () => {
     expect(order).toEqual([1, 2, 3, 4]);
   });
 
-  it("isEpisodeCompleted uses the 3s near-end threshold", () => {
+  it("isEpisodeCompleted uses capped absolute near-end window only", () => {
     expect(isEpisodeCompleted(0, 100, true)).toBe(true);
-    expect(isEpisodeCompleted(97, 100, false)).toBe(true);
-    expect(isEpisodeCompleted(96, 100, false)).toBe(false);
+    // 100s → window min(3, max(2, 2)) = 2 → need pos >= 98
+    expect(isEpisodeCompleted(98, 100, false)).toBe(true);
+    expect(isEpisodeCompleted(97, 100, false)).toBe(false);
+    // 31min show with ~70s left must not count as done.
+    expect(isEpisodeCompleted(31 * 60 - 70, 31 * 60, false)).toBe(false);
     expect(COMPLETED_NEAR_END_SEC).toBe(3);
+  });
+
+  it("still treats a few seconds short of declared end as done", () => {
+    // 32:19 / 32:21 — 2s short, within 3s cap.
+    expect(isEpisodeCompleted(1939, 1941, false)).toBe(true);
+    expect(isEpisodeCompleted(1937, 1941, false)).toBe(false);
   });
 });
 
@@ -198,9 +250,11 @@ describe("history batch delete", () => {
 
 describe("play events (P1)", () => {
   let bag: Bag;
+  let removedIds: number[];
 
   beforeEach(() => {
     bag = installStorage();
+    removedIds = [];
     __resetPlayEventStateForTests();
     const songs = bag.__songs as Record<number, unknown>;
     songs[99] = {
@@ -212,6 +266,24 @@ describe("play events (P1)", () => {
         guid: "ep-99",
         enclosureUrl: "https://cdn/a.mp3",
       }),
+    };
+    (globalThis as unknown as { songloft: Record<string, unknown> }).songloft.playlists = {
+      async list() {
+        return [{ id: 1, name: "播客", type: "normal" }];
+      },
+      async create() {
+        return { id: 1, name: "播客", type: "normal" };
+      },
+      async getSongs() {
+        return [{ id: 99 }];
+      },
+      async addSongs() {
+        return { added: 0, skipped: 0 };
+      },
+      async removeSongs(_playlistId: number, songIds: number[]) {
+        removedIds.push(...songIds);
+      },
+      async reorder() {},
     };
   });
 
@@ -238,7 +310,7 @@ describe("play events (P1)", () => {
     expect((await lookupSongMapping(99))?.guid).toBe("ep-99");
   });
 
-  it("marks completed on finish", async () => {
+  it("marks completed on finish and auto-removes from「播客」", async () => {
     await handlePlayEvent({
       type: "play",
       song: { id: 99, title: "Ep", artist: "Show" },
@@ -253,6 +325,7 @@ describe("play events (P1)", () => {
     });
     const p = await getProgress("https://pod.example/feed.xml", "ep-99");
     expect(p?.completed).toBe(true);
+    expect(removedIds).toEqual([99]);
   });
 
   it("marks completed on miot finish", async () => {

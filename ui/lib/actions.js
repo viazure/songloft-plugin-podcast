@@ -10,10 +10,17 @@ import { resolveSpeakerCastPlan } from "./castPlan.js";
 import * as Host from "./host.js";
 import * as Playback from "./playback.js";
 import { getData, patch } from "./store.js";
+import { effectiveProgress, fmtSec, isNearEnd } from "./format.js";
+import { resumeSeekSec } from "./resumePosition.js";
 import { toast, clearToast } from "./toast.js";
 import { openModal, uiConfirm, closeModal } from "./modal.js";
 import { escapeHtml } from "./dom.js";
-import { buildQueueIndex, isInPodcastQueue as isEpInQueue } from "./queueMembership.js";
+import {
+  buildQueueIndex,
+  episodeKey,
+  isInPodcastQueue as isEpInQueue,
+  resolveQueueSongId,
+} from "./queueMembership.js";
 import {
   appendPendingSong,
   createQueueWriteTracker,
@@ -100,13 +107,26 @@ export async function flushProgress(opts = {}) {
   const snap = Playback.get();
   const cur = snap.current;
   if (!cur || !cur.feedUrl || !cur.guid) return;
+  // Refuse to persist when UI current and host song disagree — that race wrote
+  // the newly selected track's clock into the previous episode's progress key.
+  const hostId = snap.hostSongId;
+  if (
+    cur.songId != null &&
+    hostId != null &&
+    Number(cur.songId) !== Number(hostId)
+  ) {
+    return;
+  }
   lastProgressFlush = Date.now();
+  const durationSec =
+    (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) ||
+    snap.durationSec;
   try {
     await api.saveProgress({
       feedUrl: cur.feedUrl,
       guid: cur.guid,
       positionSec: snap.positionSec,
-      durationSec: snap.durationSec,
+      durationSec,
       completed: snap.phase === "ended",
       lastSongId: cur.songId || undefined,
       lastPlayedAt: cur.songId ? Date.now() : undefined,
@@ -117,9 +137,295 @@ export async function flushProgress(opts = {}) {
   }
 }
 
+/** Optimistically mirror a resume position onto the in-memory「播客」row. */
+function patchQueueSongProgress(songId, positionSec, durationSec) {
+  const id = Number(songId);
+  if (!Number.isFinite(id) || !(Number(positionSec) > 0)) return;
+  const songs = getData().queueSongs || [];
+  let changed = false;
+  const next = songs.map((s) => {
+    if (!s || Number(s.id) !== id) return s;
+    changed = true;
+    const dur =
+      (typeof durationSec === "number" && durationSec > 0 ? durationSec : null) ||
+      (s.progress && s.progress.durationSec) ||
+      s.duration ||
+      null;
+    return {
+      ...s,
+      progress: {
+        ...(s.progress || {}),
+        positionSec: Number(positionSec),
+        durationSec: dur,
+        completed: false,
+      },
+    };
+  });
+  if (changed) {
+    patch({ queueSongs: next });
+    notifyQueueViews();
+  }
+}
+
 function rememberMapping(songId, feedUrl, guid) {
   if (!songId || !feedUrl || !guid) return;
   api.rememberSongMapping(songId, feedUrl, guid).catch(() => {});
+}
+
+/** After host songId changes, refill feedUrl/guid/duration from known lists. */
+function hydrateCurrentIdentityFromLists() {
+  const snap = Playback.get();
+  const cur = snap.current;
+  if (!cur || cur.songId == null) return;
+  const id = Number(cur.songId);
+  if (!Number.isFinite(id)) return;
+  // Always re-resolve from lists when identity is incomplete. Do not early-return
+  // on duration alone — a stale feedUrl/guid must never stick to a new songId.
+  if (cur.feedUrl && cur.guid) {
+    if (cur.durationSec != null) return;
+  }
+  const data = getData();
+  const pools = [data.queueSongs, data.recent, data.favorites, data.history];
+  for (const list of pools) {
+    for (const item of list || []) {
+      if (!item) continue;
+      const sid = item.id != null ? item.id : item.songId;
+      if (Number(sid) !== id) continue;
+      const fields = {};
+      if (item.feedUrl) fields.feedUrl = item.feedUrl;
+      if (item.guid) fields.guid = item.guid;
+      const dur = item.durationSec != null ? item.durationSec : item.duration;
+      if (typeof dur === "number" && dur > 0) fields.durationSec = dur;
+      if (item.subscriptionId) fields.subscriptionId = item.subscriptionId;
+      if (item.coverUrl) fields.coverUrl = item.coverUrl;
+      if (Object.keys(fields).length) Playback.patchCurrent(fields);
+      return;
+    }
+  }
+}
+
+/** Debounce double-fire (ended + track-change); allow the same id again later. */
+let lastAutoRemove = { id: null, at: 0 };
+const AUTO_REMOVE_DEBOUNCE_MS = 5000;
+
+/** Drop one finished song from「播客」(optimistic + API). */
+async function autoRemoveSongFromQueue(songId) {
+  if (songId == null) return;
+  const now = Date.now();
+  if (
+    Number(lastAutoRemove.id) === Number(songId) &&
+    now - lastAutoRemove.at < AUTO_REMOVE_DEBOUNCE_MS
+  ) {
+    return;
+  }
+  const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === Number(songId));
+  if (!inQueue) return;
+  lastAutoRemove = { id: songId, at: now };
+  const before = snapshotQueue(getData());
+  const gen = beginQueueWrite();
+  patch({
+    queueSongs: before.queueSongs.filter((s) => Number(s && s.id) !== Number(songId)),
+    queueMeta: before.queueMeta,
+  });
+  repaintQueueButtonsNow();
+  notifyQueueViews();
+  try {
+    const r = await api.queueRemove([songId]);
+    if (!r || !r.ok) {
+      rollbackQueue(before, gen);
+      lastAutoRemove = { id: null, at: 0 };
+      return;
+    }
+    await reloadQueueIfCurrent(gen);
+  } catch (_) {
+    rollbackQueue(before, gen);
+    lastAutoRemove = { id: null, at: 0 };
+  } finally {
+    queueWrites.end();
+  }
+}
+
+/** Drop the finished song from「播客」when the host reaches the tail. */
+async function autoRemoveFinishedFromQueue() {
+  const snap = Playback.get();
+  if (snap.phase !== "ended") return;
+  await autoRemoveSongFromQueue(Playback.currentSongId(snap));
+}
+
+/**
+ * Host often auto-advances without an `ended` phase. If the previous track was
+ * already near its end, mark it completed and remove it from「播客」.
+ */
+async function completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) {
+  if (prevId == null) return;
+  const song = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(prevId));
+  if (!song) return;
+  const pos = Math.max(
+    Number(prevPos) || 0,
+    (song.progress && Number(song.progress.positionSec)) || 0
+  );
+  const epDur =
+    (typeof song.duration === "number" && song.duration > 0 ? song.duration : null) ||
+    (typeof song.durationSec === "number" && song.durationSec > 0 ? song.durationSec : null);
+  // Prefer host prevDur when it is the real (often shorter) file length.
+  const healed = effectiveProgress(
+    {
+      ...(song.progress || {}),
+      positionSec: pos,
+      durationSec:
+        (typeof prevDur === "number" && prevDur > 0 ? prevDur : null) ||
+        (song.progress && song.progress.durationSec) ||
+        null,
+    },
+    epDur
+  );
+  const dur = healed && healed.durationSec != null ? healed.durationSec : epDur || prevDur;
+  // Only auto-remove when position is actually near the end — never sticky-only
+  // (sticky completed + manual skip mid-relisten was kicking rows out early).
+  if (!isNearEnd(pos, dur)) return;
+
+  const feedUrl = (prevCurrent && prevCurrent.feedUrl) || song.feedUrl;
+  const guid = (prevCurrent && prevCurrent.guid) || song.guid;
+  if (feedUrl && guid) {
+    api
+      .saveProgress({
+        feedUrl,
+        guid,
+        positionSec: dur && dur > 0 ? dur : pos,
+        durationSec: dur,
+        completed: true,
+        lastSongId: prevId,
+        lastPlayedAt: Date.now(),
+      })
+      .catch(() => {});
+  }
+  await autoRemoveSongFromQueue(prevId);
+}
+
+/** Auto-advance / host next: seek saved mid-progress (playEpisode does its own seek). */
+let lastAutoResumeSongId = null;
+/** Prevents overlapping auto-resume attempts for the same songId. */
+let autoResumeInFlight = null;
+const AUTO_RESUME_RETRY = 5;
+const AUTO_RESUME_GAP_MS = 400;
+
+/**
+ * Seek to a saved bookmark after play has started.
+ * @returns {Promise<number|null>} landed resume seconds, or null
+ */
+async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
+  const resumeSec = await resolveResumeSeekSec(ep, songId, ctx);
+  if (resumeSec == null) return null;
+  const retries = opts.retries != null ? opts.retries : 1;
+  const gapMs = opts.gapMs != null ? opts.gapMs : 0;
+  let landed = false;
+  for (let i = 0; i < retries; i++) {
+    if (opts.requireCurrent !== false && Number(Playback.currentSongId()) !== Number(songId)) {
+      return null;
+    }
+    let seekOk = false;
+    try {
+      await Host.seek(resumeSec);
+      seekOk = true;
+    } catch (_) {
+      /* retry */
+    }
+    if (!seekOk && retries === 1) break;
+    Playback.holdResumeProgress(songId, resumeSec);
+    patchQueueSongProgress(songId, resumeSec, (ctx && ctx.durationSec) || null);
+    const snap = Playback.get();
+    Playback.setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+      positionSec: resumeSec,
+    });
+    if (retries === 1) {
+      landed = seekOk;
+      break;
+    }
+    if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+    try {
+      const st = await Host.getState();
+      const curId = st && st.current_song && st.current_song.id;
+      if (curId != null && Number(curId) !== Number(songId)) return null;
+      const t = st && typeof st.current_time === "number" ? st.current_time : 0;
+      if (t >= resumeSec - 3) {
+        landed = true;
+        break;
+      }
+    } catch (_) {
+      /* retry */
+    }
+  }
+  if (!landed) {
+    if (opts.warnOnFail) {
+      notify(`已开始播放，但跳转到进度失败`, "warn");
+    }
+    return null;
+  }
+  lastAutoResumeSongId = songId;
+  notify(`已从 ${fmtSec(resumeSec)} 继续`, "ok");
+  if (ctx && ctx.feedUrl && ctx.guid) {
+    api
+      .saveProgress({
+        feedUrl: ctx.feedUrl,
+        guid: ctx.guid,
+        positionSec: resumeSec,
+        durationSec: ctx.durationSec || undefined,
+        completed: false,
+        lastSongId: songId,
+        lastPlayedAt: Date.now(),
+        seek: true,
+      })
+      .catch(() => {});
+  }
+  return resumeSec;
+}
+
+async function maybeResumeAfterTrackChange(songId) {
+  if (songId == null) return;
+  const snap0 = Playback.get();
+  // playEpisode owns seek while a deliberate play request is in flight.
+  if (snap0.phase === "play_request" || snap0.phase === "preparing") return;
+  if (Number(lastAutoResumeSongId) === Number(songId)) return;
+  if (Number(autoResumeInFlight) === Number(songId)) return;
+  autoResumeInFlight = songId;
+
+  try {
+    // Host often ignores seek until the new track has buffered — wait, then retry.
+    await new Promise((r) => setTimeout(r, 500));
+    if (Number(Playback.currentSongId()) !== Number(songId)) return;
+
+    hydrateCurrentIdentityFromLists();
+    const cur = Playback.get().current || {};
+    const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
+    const ctx = {
+      feedUrl: cur.feedUrl,
+      guid: cur.guid,
+      durationSec: cur.durationSec,
+    };
+    const resumeSec = await resolveResumeSeekSec(
+      { progress: null, durationSec: cur.durationSec },
+      songId,
+      ctx
+    );
+    if (resumeSec == null) {
+      // Only claim "done" when we had enough identity to decide there is no bookmark.
+      if ((cur.feedUrl && cur.guid) || (queueSong && queueSong.progress)) {
+        lastAutoResumeSongId = songId;
+      }
+      return;
+    }
+
+    const landed = await seekToResumeBookmark(songId, { progress: null }, ctx, {
+      retries: AUTO_RESUME_RETRY,
+      gapMs: AUTO_RESUME_GAP_MS,
+    });
+    // Seek failed after retries — leave unclaimed so a later state change can retry.
+    if (landed == null && Number(lastAutoResumeSongId) === Number(songId)) {
+      /* seekToResumeBookmark only claims on success */
+    }
+  } finally {
+    if (Number(autoResumeInFlight) === Number(songId)) autoResumeInFlight = null;
+  }
 }
 
 export function startProgressTracking() {
@@ -127,20 +433,54 @@ export function startProgressTracking() {
   let off = null;
   try {
     off = Host.onStateChange((st) => {
+      const before = Playback.get();
+      const prevId = Playback.currentSongId(before);
+      // Prefer the extrapolated clock while playing — host snapshots are sparse and
+      // can sit several seconds behind the near-end window (~3s).
+      const prevPos =
+        before.phase === "playing" ? Playback.livePositionSec(before) : before.positionSec;
+      const prevDur = before.durationSec;
+      const prevCurrent = before.current ? { ...before.current } : null;
+
       Playback.applyHostState(st);
+      hydrateCurrentIdentityFromLists();
       const snap = Playback.get();
+      const nextId = Playback.currentSongId(snap);
+
+      if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
+        void completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+        void maybeResumeAfterTrackChange(nextId);
+      }
+      if (snap.phase === "ended") {
+        void autoRemoveFinishedFromQueue();
+      }
       const cur = snap.current;
       if (!cur || !cur.feedUrl || !cur.guid) return;
+      if (
+        cur.songId != null &&
+        snap.hostSongId != null &&
+        Number(cur.songId) !== Number(snap.hostSongId)
+      ) {
+        return;
+      }
+      // Prefer known episode duration over host duration (host can already be on the next track).
+      const durationSec =
+        (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) ||
+        (typeof st.duration === "number" && st.duration > 0 ? st.duration : null) ||
+        snap.durationSec;
       const now = Date.now();
       if (now - lastProgressFlush < 4000) return;
       lastProgressFlush = now;
+      const pos =
+        typeof st.current_time === "number" ? st.current_time : snap.positionSec;
+      // Never persist completed from the soft near-end window — wrong/short
+      // metadata would sticky-mark「已听完」while lots of audio remained.
       api
         .saveProgress({
           feedUrl: cur.feedUrl,
           guid: cur.guid,
-          positionSec: typeof st.current_time === "number" ? st.current_time : snap.positionSec,
-          durationSec:
-            typeof st.duration === "number" && st.duration > 0 ? st.duration : snap.durationSec,
+          positionSec: pos,
+          durationSec,
           completed: snap.phase === "ended",
           lastSongId: cur.songId || undefined,
           lastPlayedAt: cur.songId ? Date.now() : undefined,
@@ -196,9 +536,12 @@ export async function reloadQueue() {
 }
 
 /**
- * Views that render「加入播放列表」buttons register here so the button state can
+ * Views that render「加入「播客」列表」buttons register here so the button state can
  * follow the queue without a full re-render (and therefore without the list
  * jumping under the user). Returns a disposer.
+ *
+ * Callbacks receive `(index, { currentSongId, queueSongs })` so already-in
+ * controls can flip aria-disabled when the host's current song changes.
  */
 const queueRepainters = new Set();
 const queueViewListeners = new Set();
@@ -207,6 +550,11 @@ export function onQueueChange(fn) {
   if (typeof fn !== "function") return () => {};
   queueRepainters.add(fn);
   return () => queueRepainters.delete(fn);
+}
+
+/** Public entry for playback-driven membership repaints (current-song lock). */
+export function refreshQueueMembershipButtons() {
+  repaintQueueButtonsNow();
 }
 
 /** The queue panel registers here so mutations can re-render the list immediately. */
@@ -315,10 +663,40 @@ async function persistPlayFrontAfterStart({ songId, episode, gen, playlistIdRef 
   }
 }
 
+/**
+ * Soft-reload lists often keep the same row DOM (signature skip). Click
+ * handlers still close over the previous episode objects, so merge server
+ * fields (esp. showNote) into those identities instead of replacing them.
+ *
+ * @param {Array<object>} prev
+ * @param {Array<object>} next
+ */
+export function mergeListPreservingIdentity(prev, next) {
+  const prevList = Array.isArray(prev) ? prev : [];
+  const nextList = Array.isArray(next) ? next : [];
+  const byKey = new Map();
+  for (const item of prevList) {
+    if (!item) continue;
+    const k = episodeKey(item.feedUrl, item.guid);
+    if (k) byKey.set(k, item);
+  }
+  return nextList.map((item) => {
+    if (!item) return item;
+    const k = episodeKey(item.feedUrl, item.guid);
+    const old = k ? byKey.get(k) : null;
+    if (old) {
+      Object.assign(old, item);
+      return old;
+    }
+    return item;
+  });
+}
+
 export async function reloadRecent() {
   const home = await api.home();
   if (!home || !home.ok) return getData();
-  patch({ recent: home.recent || [] });
+  const prev = getData().recent || [];
+  patch({ recent: mergeListPreservingIdentity(prev, home.recent || []) });
   return getData();
 }
 
@@ -488,6 +866,37 @@ async function syncPlayStateAfterRequest(songId) {
   return false;
 }
 
+/**
+ * Resolve a resume seek target from row progress, queue row, or server progress.
+ * Returns null to start from 0 (no/tiny progress, or already finished).
+ */
+async function resolveResumeSeekSec(ep, songId, ctx) {
+  const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
+  /** @type {Array<object>} */
+  const candidates = [];
+  if (ep && ep.progress) candidates.push(ep.progress);
+  if (queueSong && queueSong.progress) candidates.push(queueSong.progress);
+  if (ctx.feedUrl && ctx.guid && api.getProgressOne) {
+    try {
+      const r = await api.getProgressOne(ctx.feedUrl, ctx.guid);
+      if (r && r.ok && r.progress) candidates.push(r.progress);
+    } catch (_) {
+      /* best-effort */
+    }
+  }
+  const dur =
+    (ctx && ctx.durationSec) ||
+    (ep && ep.durationSec) ||
+    (queueSong && (queueSong.durationSec != null ? queueSong.durationSec : queueSong.duration)) ||
+    null;
+  let best = null;
+  for (const prog of candidates) {
+    const sec = resumeSeekSec(prog, dur || (prog && prog.durationSec) || null);
+    if (sec != null && (best == null || sec > best)) best = sec;
+  }
+  return best;
+}
+
 async function confirmReplacePlayback() {
   return uiConfirm({
     title: REPLACE_PLAYBACK_TITLE,
@@ -620,7 +1029,9 @@ export async function playEpisode(ep, opts = {}) {
       } catch (_) {
         /* onStateChange will catch up */
       }
-      notify("继续播放当前单集", "ok");
+      // Host may sit at ~0 after a restart while the bookmark is mid-track.
+      const resumed = await seekToResumeBookmark(songId, ep, ctx);
+      if (resumed == null) notify("继续播放当前单集", "ok");
       return;
     }
     if (decision.type === "confirm-replace") {
@@ -645,6 +1056,9 @@ export async function playEpisode(ep, opts = {}) {
     await runQueuePinPhase("after", songId);
 
     Playback.beginPlayRequest({ ...ctx, songId });
+    // Claim auto-resume for this song so onStateChange does not double-seek
+    // while playEpisode still owns the resume path.
+    lastAutoResumeSongId = songId;
     try {
       await Host.replaceQueueAndPlay(orderIds, 0, {
         sourcePlaylistId: playlistId == null ? undefined : playlistId,
@@ -683,16 +1097,21 @@ export async function playEpisode(ep, opts = {}) {
       return;
     }
 
+    // Resume from saved progress so the list bookmark is actually useful.
+    const resumeSec = await seekToResumeBookmark(songId, ep, ctx, { warnOnFail: true });
+
     if (ctx.feedUrl && ctx.guid) {
       rememberMapping(songId, ctx.feedUrl, ctx.guid);
-      api
-        .saveProgress({
-          feedUrl: ctx.feedUrl,
-          guid: ctx.guid,
-          lastSongId: songId,
-          lastPlayedAt: Date.now(),
-        })
-        .catch(() => {});
+      if (resumeSec == null) {
+        api
+          .saveProgress({
+            feedUrl: ctx.feedUrl,
+            guid: ctx.guid,
+            lastSongId: songId,
+            lastPlayedAt: Date.now(),
+          })
+          .catch(() => {});
+      }
       api
         .recordHistory({
           feedUrl: ctx.feedUrl,
@@ -796,7 +1215,6 @@ export async function addToQueue(ep, btn, opts = {}) {
       notify(r.error || "加入「播客」列表失败（准备音频）", "err");
       return { ok: false };
     }
-    const name = r.playlistName || "播客";
     if (!quiet) {
       const bits = [];
       if (r.added > 0) bits.push(`已将《${shortTitle(ep.title)}》加入「播客」列表末尾`);
@@ -819,10 +1237,112 @@ export async function addToQueue(ep, btn, opts = {}) {
   }
 }
 
+/**
+ * Remove one episode from「播客」. Resolves song id via feedUrl+guid when the
+ * row has none yet. Blocks when the host is pointing at this song (incl. paused).
+ */
+export async function removeFromPodcastQueue(ep, btn, opts = {}) {
+  const quiet = !!opts.quiet;
+  const data = getData();
+  const songId = resolveQueueSongId(ep, data.queueSongs);
+  if (songId == null) {
+    if (!quiet) notify("找不到列表中的这一集", "warn");
+    return { ok: false, missing: true };
+  }
+  const playingId = Playback.currentSongId();
+  if (playingId != null && Number(playingId) === Number(songId)) {
+    if (!quiet) {
+      notify(`《${shortTitle(ep.title)}》正在播放，不能移出「播客」列表`, "warn");
+    }
+    return { ok: false, blocked: true };
+  }
+  if (btn) {
+    btn.setAttribute("aria-busy", "true");
+    btn.disabled = true;
+  }
+  try {
+    const r = await removeSongs([songId], {
+      quiet,
+      message: `已将《${shortTitle(ep.title)}》移出「播客」列表`,
+    });
+    return { ...r, removed: !!(r && r.ok) };
+  } finally {
+    if (btn) {
+      btn.removeAttribute("aria-busy");
+      btn.disabled = false;
+    }
+  }
+}
+
+/** Add when absent; remove when present (unless currently playing). */
+export async function toggleQueueMembership(ep, btn, opts = {}) {
+  const data = getData();
+  const index = buildQueueIndex(data.queueSongs);
+  if (isEpInQueue(ep, index)) {
+    return removeFromPodcastQueue(ep, btn, opts);
+  }
+  return addToQueue(ep, btn, opts);
+}
+
+/**
+ * Keep every in-memory episode list's `favorited` flag in step with a toggle,
+ * so a later re-render cannot resurrect a stale star.
+ */
+function syncFavoritedInStore(feedUrl, guid, favorited) {
+  const key = episodeKey(feedUrl, guid);
+  if (!key) return;
+  const data = getData();
+  /** @type {Record<string, unknown>} */
+  const next = {};
+  for (const name of ["recent", "history", "episodes", "queueSongs"]) {
+    const list = data[name];
+    if (!Array.isArray(list) || !list.length) continue;
+    let changed = false;
+    const mapped = list.map((item) => {
+      if (!item || episodeKey(item.feedUrl, item.guid) !== key) return item;
+      if (!!item.favorited === !!favorited) return item;
+      changed = true;
+      return { ...item, favorited: !!favorited };
+    });
+    if (changed) next[name] = mapped;
+  }
+  // Drop from the favorites tab immediately so a concurrent soft-reload
+  // snapshot cannot resurrect the row after「已取消收藏」.
+  const favs = data.favorites;
+  if (Array.isArray(favs)) {
+    if (!favorited) {
+      const filtered = favs.filter((item) => !item || episodeKey(item.feedUrl, item.guid) !== key);
+      if (filtered.length !== favs.length) next.favorites = filtered;
+    } else if (!favs.some((item) => item && episodeKey(item.feedUrl, item.guid) === key)) {
+      // reloadFavorites will fill details; keep a placeholder so the tab is not empty-flashed.
+      next.favorites = [{ feedUrl, guid, favorited: true }, ...favs];
+    }
+  }
+  if (Object.keys(next).length) patch(next);
+}
+
+/** Paint every matching star / shownote favourite control. */
+function paintFavoriteButtons(feedUrl, guid, favorited, btn) {
+  const pressed = favorited ? "true" : "false";
+  if (btn) btn.setAttribute("aria-pressed", pressed);
+
+  const key = episodeKey(feedUrl, guid);
+  if (!key) return;
+
+  document.querySelectorAll("[data-row]").forEach((row) => {
+    if (episodeKey(row.getAttribute("data-feed"), row.getAttribute("data-guid")) !== key) return;
+    const fav = row.querySelector('[data-act="fav"]');
+    if (fav) fav.setAttribute("aria-pressed", pressed);
+  });
+
+  const footFav = document.querySelector("#appModalFoot [data-shownote-fav]");
+  if (footFav) footFav.setAttribute("aria-pressed", pressed);
+}
+
 export async function toggleFavorite(ep, btn) {
   if (!ep.feedUrl || !ep.guid) {
     notify("缺少剧集身份，无法收藏", "warn");
-    return;
+    return { ok: false, missing: true };
   }
   try {
     const r = await api.toggleFavorite({
@@ -837,14 +1357,18 @@ export async function toggleFavorite(ep, btn) {
     });
     if (!r.ok) {
       notify(r.error || "收藏失败", "err");
-      return;
+      return { ok: false, error: r.error };
     }
-    ep.favorited = !!r.favorited;
-    if (btn) btn.setAttribute("aria-pressed", ep.favorited ? "true" : "false");
-    notify(ep.favorited ? "已收藏" : "已取消收藏", "ok");
+    const favorited = !!r.favorited;
+    ep.favorited = favorited;
+    syncFavoritedInStore(ep.feedUrl, ep.guid, favorited);
+    paintFavoriteButtons(ep.feedUrl, ep.guid, favorited, btn);
+    notify(favorited ? "已收藏" : "已取消收藏", "ok");
     await reloadFavorites();
+    return { ok: true, favorited };
   } catch (e) {
     notify(String(e), "err");
+    return { ok: false, error: String(e) };
   }
 }
 
@@ -1067,10 +1591,15 @@ function isStaleQueueWrite(gen) {
 
 /** Index the current queue and let the registered views repaint their buttons. */
 function repaintQueueButtonsNow() {
-  const index = buildQueueIndex(getData().queueSongs);
+  const data = getData();
+  const index = buildQueueIndex(data.queueSongs);
+  const opts = {
+    currentSongId: Playback.currentSongId(),
+    queueSongs: data.queueSongs,
+  };
   for (const fn of queueRepainters) {
     try {
-      fn(index);
+      fn(index, opts);
     } catch (_) {
       /* ignore */
     }
@@ -1132,9 +1661,10 @@ function rollbackQueue(before, gen) {
  * then call the API, and restore the exact previous array if the call fails.
  *
  * @param {number[]} songIds
+ * @param {{ quiet?: boolean, message?: string }} [opts]
  * @returns {Promise<{ ok: boolean, error?: string, removed?: number }>}
  */
-export async function removeSongs(songIds) {
+export async function removeSongs(songIds, opts = {}) {
   const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter(Number.isFinite);
   if (!ids.length) return { ok: false };
   const gen = beginQueueWrite();
@@ -1145,7 +1675,9 @@ export async function removeSongs(songIds) {
   patch({ queueSongs: survivors, queueMeta: before.queueMeta });
   repaintQueueButtonsNow();
   notifyQueueViews();
-  notify(`已从播放列表移除 ${removedCount} 首`, "ok");
+  if (!opts.quiet) {
+    notify(opts.message || `已从播放列表移除 ${removedCount} 首`, "ok");
+  }
 
   try {
     const r = await api.queueRemove(ids);
@@ -1203,13 +1735,28 @@ export async function clearQueue() {
 
 export async function removePlayed() {
   const before = snapshotQueue(getData());
-  const played = playedSongs(before.queueSongs);
+  const snap = Playback.get();
+  const playingId = Playback.currentSongId(snap);
+  const liveById = {};
+  if (playingId != null) {
+    const cur = (before.queueSongs || []).find((s) => Number(s && s.id) === playingId);
+    if (cur) {
+      liveById[playingId] = Playback.liveProgressFor(
+        { id: playingId, progress: cur.progress, duration: cur.duration },
+        snap
+      );
+    }
+  }
+  const played = playedSongs(before.queueSongs, { liveById });
   if (!played.length) {
     notify("没有已听完的节目", "muted");
     return;
   }
   const gen = beginQueueWrite();
   const drop = new Set(played.map((s) => s.id));
+  // Keep the current mid-progress row even if storage still has sticky completed.
+  const excludeSongIds =
+    playingId != null && !drop.has(playingId) ? [playingId] : [];
   patch({
     queueSongs: before.queueSongs.filter((s) => !drop.has(s.id)),
     queueMeta: before.queueMeta,
@@ -1219,16 +1766,16 @@ export async function removePlayed() {
   notify(`已移除 ${drop.size} 首已听完的节目`, "ok");
 
   try {
-    const r = await api.queueRemovePlayed();
+    const r = await api.queueRemovePlayed({ excludeSongIds });
     if (!r || !r.ok) {
       rollbackQueue(before, gen);
-      notify((r && r.error) || "移除已播放失败，已恢复列表", "err");
+      notify((r && r.error) || "移除已听完失败，已恢复列表", "err");
       return;
     }
     await reloadQueueIfCurrent(gen);
   } catch (e) {
     rollbackQueue(before, gen);
-    notify("移除已播放失败，已恢复列表", "err");
+    notify("移除已听完失败，已恢复列表", "err");
   } finally {
     queueWrites.end();
   }

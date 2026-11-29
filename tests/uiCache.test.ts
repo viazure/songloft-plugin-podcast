@@ -108,19 +108,37 @@ describe("uiCache feed refresh policy", () => {
     expect(loaded?.history).toEqual([{ title: "h" }]);
   });
 
+  it("persists an intentional empty favorites / history list", () => {
+    const store = memoryStore();
+    saveUiCache(
+      { favorites: [{ title: "keep", feedUrl: "https://f/x", guid: "g" }], history: [{ title: "h" }] },
+      store as unknown as Storage,
+      1
+    );
+    saveUiCache({ favorites: [], history: [] }, store as unknown as Storage, 2);
+    const loaded = loadUiCache(store as unknown as Storage);
+    expect(loaded?.favorites).toEqual([]);
+    expect(loaded?.history).toEqual([]);
+  });
+
   it("retains in-memory non-empty lists when a soft reload returns blanks", () => {
     const { patch, changed } = retainNonEmptyLists(
-      { recent: [], queueSongs: [], queueMeta: null },
+      { recent: [], queueSongs: [], queueMeta: null, favorites: [], history: [] },
       {
         recent: [{ title: "cached" }],
         queueSongs: [{ id: 1 }],
         queueMeta: { playlistId: 2 },
+        favorites: [{ title: "fav" }],
+        history: [{ title: "h" }],
       }
     );
     expect(changed).toBe(true);
     expect(patch.recent).toEqual([{ title: "cached" }]);
     expect(patch.queueSongs).toEqual([{ id: 1 }]);
     expect(patch.queueMeta).toEqual({ playlistId: 2 });
+    // Intentional clears must not be resurrected from the soft-reload snapshot.
+    expect(patch.favorites).toBeUndefined();
+    expect(patch.history).toBeUndefined();
   });
 
   it("slims showNote bodies and caps list length", () => {

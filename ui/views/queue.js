@@ -198,21 +198,28 @@ export function renderQueue() {
         ? `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>`
         : `<span class="drag-handle" title="拖拽排序" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
 
+      const canFav = !!(s.feedUrl && s.guid);
       const more = pending
         ? ""
         : moreMenuHtml(
-        [
-          { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
-          {
-            key: "remove",
-            label: "移出列表",
-            iconName: "trash",
-            danger: true,
-            attrs: `data-idx="${idx}"`,
-          },
-        ],
-        "queue-" + idx
-      );
+            [
+              {
+                key: "fav",
+                label: s.favorited ? "取消收藏" : "收藏",
+                iconName: "star",
+                attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`,
+              },
+              { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+              {
+                key: "remove",
+                label: "移出列表",
+                iconName: "trash",
+                danger: true,
+                attrs: `data-idx="${idx}"`,
+              },
+            ],
+            "queue-" + idx
+          );
 
       const row = episodeRowHtml(
         {
@@ -220,6 +227,7 @@ export function renderQueue() {
           songId: s.id,
           durationSec: s.duration,
           showTitle: s.artist || s.album || "",
+          progress: s.progress || null,
         },
         idx,
         {
@@ -228,17 +236,7 @@ export function renderQueue() {
           pending,
           fromWaitlist: true,
           leadHtml: lead,
-          actions: [
-            {
-              act: "fav",
-              iconName: "star",
-              title: "收藏",
-              cls: "icon-btn--star",
-              attrs:
-                `aria-pressed="${s.favorited ? "true" : "false"}" ` +
-                (pending || !(s.feedUrl && s.guid) ? "disabled" : ""),
-            },
-          ],
+          actions: [],
           moreHtml: pending || selectState.mode ? "" : more,
         }
       );

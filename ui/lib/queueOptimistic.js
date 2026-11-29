@@ -13,6 +13,8 @@
  * response carrying an older token is ignored.
  */
 
+import { effectiveProgress } from "./format.js";
+
 /** Monotonic write generation. */
 export function createQueueWriteTracker() {
   let gen = 0;
@@ -61,9 +63,26 @@ export function withoutSongs(songs, songIds) {
   return (Array.isArray(songs) ? songs : []).filter((s) => !drop.has(Number(s && s.id)));
 }
 
-/** Rows considered「已听完」for「移除已播放」, mirroring the server-side filter. */
-export function playedSongs(songs) {
-  return (Array.isArray(songs) ? songs : []).filter((s) => s && s.progress && s.progress.completed);
+/**
+ * Rows considered「已听完」for「移除已听完」, mirroring the server-side filter.
+ * Uses healed duration (episode/song length wins over poisoned progress.durationSec)
+ * and near-end completion — not only a sticky `completed` flag.
+ *
+ * Pass `liveById` for the current song so a sticky stored completed mark does
+ * not remove a row the UI still shows mid-progress.
+ */
+export function playedSongs(songs, opts = {}) {
+  const liveById = opts.liveById || null;
+  return (Array.isArray(songs) ? songs : []).filter((s) => {
+    if (!s || typeof s.id !== "number") return false;
+    const prog =
+      liveById && Object.prototype.hasOwnProperty.call(liveById, s.id)
+        ? liveById[s.id]
+        : s.progress;
+    const epDur = s.duration != null ? s.duration : s.durationSec;
+    const healed = effectiveProgress(prog, epDur);
+    return !!(healed && healed.completed);
+  });
 }
 
 /**

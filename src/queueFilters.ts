@@ -5,21 +5,31 @@
  * plugin storage. This module joins the two so callers stay declarative.
  */
 
+import { effectiveProgress } from "./progressMath";
+
 export type QueueSongLite = {
   id: number;
-  progress?: { completed?: boolean } | null;
+  /** Episode / host song duration — used to heal poisoned progress.durationSec. */
+  duration?: number | null;
+  progress?: {
+    completed?: boolean;
+    positionSec?: number;
+    durationSec?: number | null;
+  } | null;
 };
 
 export type ProgressLite = {
   lastSongId?: number | null;
   completed?: boolean;
+  positionSec?: number;
+  durationSec?: number | null;
 };
 
 /**
  * Song ids considered "already played".
  *
- * A song counts as played when either its joined progress row is completed,
- * or any progress entry points at it via `lastSongId` and is completed.
+ * A song counts as played when healed progress is completed / near-end, or any
+ * progress entry points at it via `lastSongId` and is completed.
  */
 export function pickPlayedSongIds(
   songs: QueueSongLite[],
@@ -37,7 +47,8 @@ export function pickPlayedSongIds(
   for (const s of songs || []) {
     if (!s || typeof s.id !== "number" || seen.has(s.id)) continue;
     seen.add(s.id);
-    if (s.progress && s.progress.completed === true) out.push(s.id);
+    const healed = effectiveProgress(s.progress, s.duration ?? null);
+    if (healed && healed.completed) out.push(s.id);
     else if (completedSongIds.has(s.id)) out.push(s.id);
   }
   return out;

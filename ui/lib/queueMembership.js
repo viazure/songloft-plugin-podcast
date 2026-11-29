@@ -1,20 +1,19 @@
 /**
  * Membership of an episode in the fixed「播客」playlist (the podcast queue).
  *
- * Answers one question for the *existing*「加入播放列表」buttons: is this episode
+ * Answers one question for the *existing*「加入「播客」列表」buttons: is this episode
  * already in the queue? Membership is matched by song id when the row has one,
  * and by feedUrl+guid otherwise (a row that has never been prepared has no id).
  *
  * Deliberately narrow: it never merges playlist entry points, never rewrites
  * the global icon set, and never mutates the episode or the queue. The
  * already-in-queue control swaps to the checklist icon (`listChecks`) so it
- * is visually distinct from「加入播放列表」(`listPlus`).
+ * is visually distinct from「加入「播客」列表」(`listPlus`).
  *
- * State is exposed with `aria-disabled` rather than the `disabled` attribute: an
- * icon-only button that is `disabled` drops out of the tab order and loses its
- * tooltip on some webviews, and the brief requires labels / keyboard / focus to
- * keep working. The click still reaches `addToQueue`, which reports「已在播放列表」
- * instead of silently doing nothing.
+ * Clicking an already-in control removes the episode (unless it is the host's
+ * current song — including paused). Only that blocked case uses `aria-disabled`
+ * (not the native `disabled` attribute), so labels / keyboard / focus keep
+ * working on every other already-in control.
  */
 
 import { replaceIcon } from "./icons.js";
@@ -64,23 +63,72 @@ export function isInPodcastQueue(ep, index) {
   return !!key && index.keys.has(key);
 }
 
-export const QUEUE_ADD_LABEL = "加入播放列表";
-export const QUEUE_IN_LABEL = "已在播放列表";
+/**
+ * Resolve the playlist song id for an episode from the live queue.
+ * Prefers `ep.songId`; otherwise matches feedUrl+guid.
+ *
+ * @param {{ songId?: number | null, feedUrl?: string, guid?: string } | null | undefined} ep
+ * @param {Array<{ id?: number, feedUrl?: string | null, guid?: string | null, pending?: boolean }> | null | undefined} queueSongs
+ * @returns {number | null}
+ */
+export function resolveQueueSongId(ep, queueSongs) {
+  if (!ep) return null;
+  const rawId = ep.songId;
+  if (rawId != null && rawId !== "") {
+    const id = Number(rawId);
+    if (Number.isFinite(id)) return id;
+  }
+  const key = episodeKey(ep.feedUrl, ep.guid);
+  if (!key) return null;
+  for (const song of Array.isArray(queueSongs) ? queueSongs : []) {
+    if (!song || song.pending) continue;
+    if (episodeKey(song.feedUrl, song.guid) !== key) continue;
+    const id = Number(song.id);
+    if (Number.isFinite(id)) return id;
+  }
+  return null;
+}
+
+/**
+ * Whether this episode is the song the host is currently pointing at
+ * (playing or paused). Used to block remove-from-queue.
+ */
+export function isCurrentQueueEpisode(ep, currentSongId, queueSongs) {
+  if (currentSongId == null || currentSongId === "") return false;
+  const playingId = Number(currentSongId);
+  if (!Number.isFinite(playingId)) return false;
+  const resolved = resolveQueueSongId(ep, queueSongs);
+  return resolved != null && resolved === playingId;
+}
+
+export const QUEUE_ADD_LABEL = "加入「播客」列表";
+export const QUEUE_IN_LABEL = "已在「播客」列表";
 export const QUEUE_ADD_ICON = "listPlus";
 export const QUEUE_IN_ICON = "listChecks";
 
 /**
  * Descriptor for a queue toggle control. The label drives the tooltip /
  * aria-label as well, so the visible and announced state cannot drift apart.
+ *
+ * `ariaDisabled` is true only when the episode is in the queue *and* is the
+ * host's current song (cannot be removed). Other already-in controls stay
+ * clickable so a second tap removes them.
+ *
+ * @param {{ songId?: number | null, feedUrl?: string, guid?: string }} ep
+ * @param {{ ids: Set<number>, keys: Set<string> }} index
+ * @param {{ currentSongId?: number | null, queueSongs?: Array<object> }} [opts]
  */
-export function queueButtonState(ep, index) {
+export function queueButtonState(ep, index, opts = {}) {
   const inQueue = isInPodcastQueue(ep, index);
+  const removeBlocked =
+    inQueue && isCurrentQueueEpisode(ep, opts.currentSongId, opts.queueSongs);
   return {
     inQueue,
+    removeBlocked,
     label: inQueue ? QUEUE_IN_LABEL : QUEUE_ADD_LABEL,
     iconName: inQueue ? QUEUE_IN_ICON : QUEUE_ADD_ICON,
     ariaPressed: inQueue,
-    ariaDisabled: inQueue,
+    ariaDisabled: removeBlocked,
   };
 }
 
@@ -97,8 +145,8 @@ function escapeAttr(value) {
  * `data-queue-song` / `data-queue-key` let `repaintQueueButtons` update the
  * button in place when the queue changes without a full view re-render.
  */
-export function queueButtonAttrs(ep, index) {
-  return queueMarkers(ep, index);
+export function queueButtonAttrs(ep, index, opts = {}) {
+  return queueMarkers(ep, index, opts);
 }
 
 /**
@@ -106,13 +154,13 @@ export function queueButtonAttrs(ep, index) {
  * click path still runs) and carries the same queue markers, so the item is
  * repainted in place rather than requiring a re-render.
  */
-export function queueMenuAttrs(ep, index, idx) {
-  const bits = [`data-idx="${idx}"`, queueMarkers(ep, index)];
+export function queueMenuAttrs(ep, index, idx, opts = {}) {
+  const bits = [`data-idx="${idx}"`, queueMarkers(ep, index, opts)];
   return bits.join(" ");
 }
 
-function queueMarkers(ep, index) {
-  const state = queueButtonState(ep, index);
+function queueMarkers(ep, index, opts = {}) {
+  const state = queueButtonState(ep, index, opts);
   const rawId = ep && ep.songId;
   const songId = rawId == null || rawId === "" ? NaN : Number(rawId);
   const key = episodeKey(ep && ep.feedUrl, ep && ep.guid);
@@ -133,10 +181,16 @@ function queueMarkers(ep, index) {
  *
  * @param {ParentNode | null} root
  * @param {{ ids: Set<number>, keys: Set<string> }} index
+ * @param {{ currentSongId?: number | null, queueSongs?: Array<object> }} [opts]
  * @returns {number} number of controls updated
  */
-export function repaintQueueButtons(root, index) {
+export function repaintQueueButtons(root, index, opts = {}) {
   if (!root || typeof root.querySelectorAll !== "function" || !index) return 0;
+  const playingId =
+    opts.currentSongId == null || opts.currentSongId === ""
+      ? null
+      : Number(opts.currentSongId);
+  const queueSongs = opts.queueSongs;
   let updated = 0;
   root.querySelectorAll("[data-queue-song], [data-queue-key]").forEach((btn) => {
     const songAttr = btn.getAttribute("data-queue-song");
@@ -145,11 +199,28 @@ export function repaintQueueButtons(root, index) {
     const inQueue =
       (songId != null && Number.isFinite(songId) && index.ids.has(songId)) ||
       (!!keyAttr && index.keys.has(keyAttr));
+    const epStub = {
+      songId: Number.isFinite(songId) ? songId : null,
+      feedUrl: keyAttr.includes("::") ? keyAttr.split("::")[0] : "",
+      guid: keyAttr.includes("::") ? keyAttr.slice(keyAttr.indexOf("::") + 2) : "",
+    };
+    // Prefer the live song id on the button; fall back to key match via queueSongs.
+    let removeBlocked = false;
+    if (inQueue && playingId != null && Number.isFinite(playingId)) {
+      if (songId != null && Number.isFinite(songId) && songId === playingId) {
+        removeBlocked = true;
+      } else if (queueSongs) {
+        removeBlocked = isCurrentQueueEpisode(epStub, playingId, queueSongs);
+      } else if (keyAttr) {
+        // Without queueSongs, only song-id equality can block.
+        removeBlocked = false;
+      }
+    }
     const label = inQueue ? QUEUE_IN_LABEL : QUEUE_ADD_LABEL;
     const iconName = inQueue ? QUEUE_IN_ICON : QUEUE_ADD_ICON;
 
     btn.setAttribute("aria-pressed", inQueue ? "true" : "false");
-    btn.setAttribute("aria-disabled", inQueue ? "true" : "false");
+    btn.setAttribute("aria-disabled", removeBlocked ? "true" : "false");
     if (inQueue) btn.setAttribute("data-in-queue", "1");
     else btn.removeAttribute("data-in-queue");
     btn.setAttribute("title", label);
@@ -161,6 +232,16 @@ export function repaintQueueButtons(root, index) {
     // wrapped label text inside a fixed-size button.
     const span = btn.querySelector("span:not(.ico)");
     if (span) span.textContent = label;
+
+    // Shownote foot keeps dual full/short labels.
+    const full = btn.querySelector(".btn-label-full");
+    const short = btn.querySelector(".btn-label-short");
+    if (full) full.textContent = label;
+    if (short) short.textContent = inQueue ? "已在列表" : "加入列表";
+    if (full || short) {
+      btn.setAttribute("aria-label", label);
+    }
+
     updated += 1;
   });
   return updated;
@@ -168,5 +249,5 @@ export function repaintQueueButtons(root, index) {
 
 /** True when a queue control currently reports "already added". */
 export function queueControlIsInQueue(btn) {
-  return !!btn && btn.getAttribute("aria-disabled") === "true";
+  return !!btn && btn.getAttribute("data-in-queue") === "1";
 }

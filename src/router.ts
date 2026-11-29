@@ -4,11 +4,10 @@ import {
   addSubscription,
   deleteSubscription,
   deleteSubscriptions,
-  ensureChannelDescription,
   indexSubscriptionHistory,
-  runManualRefreshOne,
+  startManualRefreshOne,
   startManualRefreshAll,
-isRefreshJobBusy,
+  getRefreshJobSnapshot,
   updateSubscriptionUrl,
 } from "./refresh";
 import { pageEpisodes, parseStaleHistoryIndex } from "./episodeIndex";
@@ -38,6 +37,7 @@ import {
   toggleFavorite,
   touchHistoryProgress,
   upsertProgress,
+  effectiveProgress,
   type EpisodeSummary,
 } from "./store";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
@@ -126,11 +126,48 @@ async function recentEpisodes(limit: number) {
   for (const r of rows) {
     const id = episodeIdentityKey(r.feedUrl, r.episode.guid, r.episode.enclosureUrl);
     const prog = lookupProgressIndex(progressByKey, r.feedUrl, id.guid);
+    let episode = r.episode;
+    // RSS often omits duration; host song duration heals poisoned progress totals.
+    if (
+      prog &&
+      prog.positionSec > 0 &&
+      !(typeof episode.durationSec === "number" && episode.durationSec > 0) &&
+      episode.songId != null
+    ) {
+      try {
+        const song = await songloft.songs.getById(Number(episode.songId));
+        const dur =
+          song && typeof (song as { duration?: number }).duration === "number"
+            ? (song as { duration: number }).duration
+            : 0;
+        if (dur > 0) episode = { ...episode, durationSec: dur };
+      } catch {
+        /* ignore */
+      }
+    }
+    const pub = publicEpisode(r.feedUrl, episode, prog);
+    if (
+      prog &&
+      pub.progress &&
+      (pub.progress.durationSec !== prog.durationSec || pub.progress.completed !== prog.completed)
+    ) {
+      void upsertProgress(
+        {
+          feedUrl: r.feedUrl,
+          guid: id.guid,
+          positionSec: pub.progress.positionSec,
+          durationSec: pub.progress.durationSec ?? undefined,
+          completed: pub.progress.completed,
+          lastSongId: prog.lastSongId ?? episode.songId ?? undefined,
+        },
+        { mode: "seek" }
+      ).catch(() => {});
+    }
     out.push({
       subscriptionId: r.subscriptionId,
       showTitle: r.showTitle,
       favorited: favKeys.has(favoriteKey(r.feedUrl, id.guid)),
-      ...publicEpisode(r.feedUrl, r.episode, prog),
+      ...pub,
     });
   }
   return out;
@@ -182,14 +219,19 @@ router.get("/api/status", async () => {
   const subs = await loadSubscriptions();
   const schedule = refreshScheduler.getState();
   const settings = await loadSettings();
+  const refresh = getRefreshJobSnapshot();
   return jsonResponse({
     ok: true,
     subscriptionCount: subs.length,
     maxEpisodes: settings.maxEpisodes,
     podcastPlaylistId: settings.podcastPlaylistId,
     podcastPlaylistName: settings.podcastPlaylistName,
-    /** True while a scheduled/manual feed refresh holds the exclusive gate. */
-    refreshBusy: isRefreshJobBusy(),
+    /** True while any refresh / mutation job is active (compat + coarse UI). */
+    refreshBusy: refresh.busy,
+    /** True while a full refresh pass (or its start arm) is running. */
+    refreshFull: refresh.full,
+    /** Subscription ids with an in-flight one-shot or still pending in a full pass. */
+    refreshOneIds: refresh.oneIds,
     /** True when onInit successfully subscribed to songloft.events.onPlayEvent. */
     playEventsActive: isPlayEventsSubscribed(),
     playPathNote:
@@ -339,13 +381,11 @@ router.get("/api/subscriptions/:id", async (_req, params) => {
 });
 
 router.get("/api/subscriptions/:id/episodes", async (req, params) => {
+  // Read-only: never nest fetchRss here (host serializes plugin HTTP).
+  // Channel description is filled by refresh / index write paths.
   const id = params.id || "";
-  let sub = await getSubscription(id);
+  const sub = await getSubscription(id);
   if (!sub) return jsonResponse({ ok: false, error: "订阅不存在" }, 404);
-  if (!(typeof sub.description === "string" && sub.description.trim())) {
-    const enriched = await ensureChannelDescription(id);
-    if (enriched) sub = enriched;
-  }
   const progressList = await loadAllProgress();
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
@@ -373,6 +413,7 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
     description: sub.description || null,
     url: sub.url,
     lastSuccessAt: sub.lastSuccessAt,
+    lastError: sub.lastError || null,
     coverUrl: sub.coverUrl,
     truncated: sub.truncated,
     historyIndexed: !!sub.historyIndexed,
@@ -487,27 +528,18 @@ router.post("/api/subscriptions/:id/index-history", async (_req, params) => {
 });
 
 router.post("/api/subscriptions/:id/refresh", async (_req, params) => {
+  // Return immediately so progress / history / episodes GETs are not stuck behind a
+  // long RSS pass when the host serializes plugin HTTP. Clients poll refreshBusy.
+  // Failures land on subscription.lastError; duplicate accepts join (joined: true).
   const id = params.id || "";
-  const run = await runManualRefreshOne(id);
-  if (run.skipped) {
-    return jsonResponse({ ok: false, skipped: true, error: "skipped_busy" }, 409);
-  }
-  const result = run.result;
-  if (!result.ok) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: result.reason,
-        subscription: result.subscription ? publicSubscription(result.subscription) : undefined,
-      },
-      400
-    );
+  const run = await startManualRefreshOne(id);
+  if (!run.ok) {
+    return jsonResponse({ ok: false, error: "订阅不存在" }, 404);
   }
   return jsonResponse({
     ok: true,
-    subscription: publicSubscription(result.subscription),
-    skippedNonAudio: result.skippedNonAudio,
-    truncated: result.truncated,
+    started: true,
+    joined: !!run.joined,
   });
 });
 
@@ -723,13 +755,35 @@ async function buildQueueListing() {
 
     const coverUrl = pickAbsoluteCover([epCover, coverFromSource, subCover, s.cover_url]);
 
+    const songDuration = durationSec ?? (typeof s.duration === "number" && s.duration > 0 ? s.duration : null);
     const prog = feedUrl && guid ? findProgress(progressList, feedUrl, guid) : null;
+    const healed = effectiveProgress(prog, songDuration);
+    // Persist a heal so「最近更新」and「移除已听完」see the corrected duration.
+    if (
+      prog &&
+      healed &&
+      feedUrl &&
+      guid &&
+      (healed.durationSec !== prog.durationSec || healed.completed !== prog.completed)
+    ) {
+      void upsertProgress(
+        {
+          feedUrl,
+          guid,
+          positionSec: healed.positionSec,
+          durationSec: healed.durationSec ?? undefined,
+          completed: healed.completed,
+          lastSongId: prog.lastSongId ?? s.id,
+        },
+        { mode: "seek" }
+      ).catch(() => {});
+    }
     songs.push({
       id: s.id,
       title: s.title,
       artist: s.artist,
       album: s.album,
-      duration: durationSec ?? s.duration,
+      duration: songDuration ?? s.duration,
       cover_url: coverUrl || "",
       coverUrl: coverUrl,
       feedUrl: feedUrl || null,
@@ -741,11 +795,11 @@ async function buildQueueListing() {
         (showNote.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || /<img\b/i.test(showNote))
       ),
       favorited: feedUrl && guid ? favKeys.has(favoriteKey(feedUrl, guid)) : false,
-      progress: prog
+      progress: healed
         ? {
-            positionSec: prog.positionSec,
-            durationSec: prog.durationSec ?? durationSec,
-            completed: prog.completed,
+            positionSec: healed.positionSec,
+            durationSec: healed.durationSec,
+            completed: healed.completed,
           }
         : null,
     });
@@ -864,13 +918,23 @@ router.post("/api/queue/clear", async () => {
 });
 
 /** Remove every song whose episode progress is marked completed. */
-router.post("/api/queue/remove-played", async () => {
+router.post("/api/queue/remove-played", async (req) => {
   try {
+    const body = readJson(req);
+    const excludeSongIds = new Set(
+      (Array.isArray(body.excludeSongIds) ? body.excludeSongIds : [])
+        .map((x) => Number(x))
+        .filter((n) => Number.isFinite(n))
+    );
     const listing = await buildQueueListing();
     const playedIds = pickPlayedSongIds(
-      listing.songs.map((s) => ({ id: s.id, progress: s.progress })),
+      listing.songs.map((s) => ({
+        id: s.id,
+        duration: typeof s.duration === "number" ? s.duration : null,
+        progress: s.progress,
+      })),
       []
-    );
+    ).filter((id) => !excludeSongIds.has(id));
     if (!playedIds.length) {
       return jsonResponse({
         ok: true,
@@ -891,7 +955,7 @@ router.post("/api/queue/remove-played", async () => {
       playlistName: removed.playlistName,
     });
   } catch (e) {
-    return jsonResponse({ ok: false, error: String(e ?? "移除已播放失败") }, 500);
+    return jsonResponse({ ok: false, error: String(e ?? "移除已听完失败") }, 500);
   }
 });
 

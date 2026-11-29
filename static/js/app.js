@@ -226,6 +226,27 @@
       if (action.ariaPressed != null) {
         btn.setAttribute("aria-pressed", action.ariaPressed ? "true" : "false");
       }
+      if (action.ariaDisabled != null) {
+        btn.setAttribute("aria-disabled", action.ariaDisabled ? "true" : "false");
+      }
+      if (action.dataset && typeof action.dataset === "object") {
+        for (const [k, v] of Object.entries(action.dataset)) {
+          if (v == null || v === "") continue;
+          btn.setAttribute(`data-${k}`, String(v));
+        }
+      }
+      if (typeof action.attrs === "string" && action.attrs.trim()) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = `<button ${action.attrs}></button>`;
+        const probe = tmp.firstElementChild;
+        if (probe) {
+          for (const attr of probe.attributes) {
+            if (attr.name === "type") continue;
+            btn.setAttribute(attr.name, attr.value);
+          }
+        }
+      }
+      if (action.inQueue) btn.classList.add("is-in-queue");
       const iconHtml = action.iconName ? icon(action.iconName, 15) : "";
       if (action.shortLabel) {
         btn.innerHTML = iconHtml + `<span class="btn-label-full">${escapeHtml(action.label)}</span><span class="btn-label-short">${escapeHtml(action.shortLabel)}</span>`;
@@ -234,9 +255,10 @@
       }
       btn.addEventListener("click", async () => {
         if (action.onClick) {
-          const keepOpen = await action.onClick();
+          const keepOpen = await action.onClick(btn);
           if (keepOpen === true) return;
         }
+        if (btn.getAttribute("aria-disabled") === "true") return;
         const shouldClose = action.close !== false;
         if (shouldClose) closeModal(action.value);
       });
@@ -430,6 +452,9 @@
   function onStateChange(cb) {
     return requirePlayer().onStateChange(cb);
   }
+  async function seek(seconds) {
+    return requirePlayer().seek(Number(seconds));
+  }
   async function replaceQueueAndPlay(songIds, startIndex, opts = {}) {
     const player = requireSetQueue();
     const options = { startIndex: startIndex == null ? 0 : Number(startIndex) };
@@ -445,6 +470,97 @@
       throw new Error("\u5BBF\u4E3B\u4E0D\u652F\u6301\u5207\u6362\u64AD\u653E\u6A21\u5F0F");
     }
     return player.setPlayMode(mode);
+  }
+
+  // ui/lib/format.js
+  function fmtSec(sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n < 0) return "0:00";
+    const total = Math.floor(n);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    const s = total % 60;
+    const pad = (v) => String(v).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  }
+  function fmtTime(ms) {
+    if (ms == null || !Number.isFinite(Number(ms))) return "\u2014";
+    const d = new Date(Number(ms));
+    if (!Number.isFinite(d.getTime())) return "\u2014";
+    const pad = (v) => String(v).padStart(2, "0");
+    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(
+      d.getMinutes()
+    )}`;
+  }
+  function dateGroupKey(ms) {
+    if (!ms || !Number.isFinite(ms) || ms < 864e5) return "\u672A\u77E5\u65E5\u671F";
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return "\u672A\u77E5\u65E5\u671F";
+    return `${d.getMonth() + 1}\u6708 ${d.getDate()}\u65E5`;
+  }
+  function absoluteCoverUrl(url) {
+    const u = typeof url === "string" ? url.trim() : "";
+    if (!u) return "";
+    if (/^https?:\/\//i.test(u) || u.startsWith("data:")) return u;
+    return "";
+  }
+  var COMPLETED_NEAR_END_SEC = 3;
+  var COMPLETED_NEAR_END_FRAC = 0.02;
+  function nearEndWindowSec(durationSec) {
+    const dur = Number(durationSec) || 0;
+    if (!(dur > 0)) return 0;
+    return Math.min(COMPLETED_NEAR_END_SEC, Math.max(2, dur * COMPLETED_NEAR_END_FRAC));
+  }
+  function isNearEnd(positionSec, durationSec) {
+    const pos = Number(positionSec) || 0;
+    const dur = typeof durationSec === "number" && durationSec > 0 ? durationSec : 0;
+    if (!(dur > 0) || !(pos > 0)) return false;
+    return pos >= dur - nearEndWindowSec(dur);
+  }
+  function resolveDurationSec(prog, durationSec, positionSec) {
+    const fromEp = typeof durationSec === "number" && durationSec > 0 ? durationSec : null;
+    const fromProg = prog && typeof prog.durationSec === "number" && prog.durationSec > 0 ? prog.durationSec : null;
+    const pos = typeof positionSec === "number" ? positionSec : prog && typeof prog.positionSec === "number" ? prog.positionSec : 0;
+    if (fromEp != null && fromProg != null && fromProg > fromEp * 1.25) {
+      if (pos > 0 && pos > fromEp + nearEndWindowSec(fromEp)) return fromProg;
+      return fromEp;
+    }
+    if (fromEp != null && fromProg != null && pos > fromEp + nearEndWindowSec(fromEp) && fromProg > fromEp) {
+      return fromProg;
+    }
+    if (fromEp != null && fromProg != null && fromProg < fromEp) {
+      if (fromProg >= fromEp * 0.9) return fromProg;
+      if (pos > 0 && isNearEnd(pos, fromProg) && fromProg >= fromEp * 0.5) return fromProg;
+    }
+    return fromEp || fromProg || null;
+  }
+  function effectiveProgress(prog, durationSec) {
+    if (!prog) return null;
+    const positionSec = typeof prog.positionSec === "number" ? prog.positionSec : 0;
+    const dur = resolveDurationSec(prog, durationSec, positionSec);
+    const completed = isNearEnd(positionSec, dur) ? true : prog.completed === true && (!(dur > 0) || !(positionSec > 0)) ? true : false;
+    return { ...prog, positionSec, durationSec: dur, completed };
+  }
+  function progressRatio(prog, durationSec) {
+    if (!prog) return 0;
+    const healed = effectiveProgress(prog, durationSec);
+    if (!healed) return 0;
+    if (healed.completed) return 1;
+    const dur = healed.durationSec;
+    const pos = healed.positionSec;
+    if (!dur || dur <= 0 || pos <= 0) return 0;
+    return Math.max(0, Math.min(1, pos / dur));
+  }
+  function colorFromString(input) {
+    const s = String(input || "");
+    let hash = 0;
+    for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) % 360;
+    return `hsl(${hash} 52% 45%)`;
+  }
+  function matchesQuery(haystack, query3) {
+    const q = String(query3 || "").trim().toLowerCase();
+    if (!q) return true;
+    return String(haystack || "").toLowerCase().includes(q);
   }
 
   // ui/lib/playback.js
@@ -463,6 +579,38 @@
     /** Host getState source_playlist_id; locks only plugin「播客」sessions. */
     sourcePlaylistId: null
   };
+  var resumeHold = null;
+  var RESUME_HOLD_MS = 12e3;
+  var RESUME_HOLD_SLACK_SEC = 2;
+  function holdResumeProgress(songId, sec, holdMs = RESUME_HOLD_MS) {
+    const id = Number(songId);
+    const target = Number(sec);
+    if (!Number.isFinite(id) || !(target > 0)) {
+      resumeHold = null;
+      return;
+    }
+    resumeHold = { songId: id, sec: target, untilMs: Date.now() + Math.max(0, holdMs) };
+  }
+  function clearResumeHold(songId) {
+    if (songId == null) {
+      resumeHold = null;
+      return;
+    }
+    if (resumeHold && Number(resumeHold.songId) === Number(songId)) resumeHold = null;
+  }
+  function resumeHoldSecFor(songId, livePos) {
+    if (!resumeHold || Number(resumeHold.songId) !== Number(songId)) return null;
+    if (Date.now() > resumeHold.untilMs) {
+      resumeHold = null;
+      return null;
+    }
+    const live = Number(livePos) || 0;
+    if (live + RESUME_HOLD_SLACK_SEC >= resumeHold.sec) {
+      resumeHold = null;
+      return null;
+    }
+    return resumeHold.sec;
+  }
   var clock = { wallMs: 0, positionSec: 0, running: false };
   function syncClock(positionSec, running) {
     clock = {
@@ -520,7 +668,16 @@
     });
   }
   function beginPlayRequest(episodeWithSongId) {
-    set({ phase: "play_request", current: episodeWithSongId, error: null });
+    const dur = episodeWithSongId && typeof episodeWithSongId.durationSec === "number" && episodeWithSongId.durationSec > 0 ? episodeWithSongId.durationSec : null;
+    clearResumeHold(null);
+    set({
+      phase: "play_request",
+      current: episodeWithSongId,
+      error: null,
+      positionSec: 0,
+      durationSec: dur,
+      hostSongId: episodeWithSongId && episodeWithSongId.songId != null ? episodeWithSongId.songId : null
+    });
   }
   function playFailed(message) {
     set({ phase: "play_error", error: message || "\u64AD\u653E\u5931\u8D25" });
@@ -530,6 +687,10 @@
   }
   function setPhase(phase, patch2) {
     set({ phase, ...patch2 || {} });
+  }
+  function patchCurrent(fields) {
+    if (!state.current || !fields) return;
+    set({ current: { ...state.current, ...fields } });
   }
   function applyHostState(hostState) {
     if (!hostState) return;
@@ -548,10 +709,9 @@
     if (cur && hostSongId != null) {
       if (!nextCurrent || nextCurrent.songId !== hostSongId) {
         nextCurrent = {
-          ...nextCurrent || {},
           songId: hostSongId,
-          title: cur.title || nextCurrent && nextCurrent.title || "#" + hostSongId,
-          showTitle: cur.album || cur.artist || nextCurrent && nextCurrent.showTitle || ""
+          title: cur.title || "#" + hostSongId,
+          showTitle: cur.album || cur.artist || ""
         };
       }
     }
@@ -633,11 +793,23 @@
   function liveProgressFor(song, snap) {
     const playingId = currentSongId(snap);
     let prog = song && song.progress ? { ...song.progress } : null;
-    if (song && playingId != null && song.id === playingId && snap) {
-      const pos = livePositionSec(snap);
-      const dur = (typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : prog && prog.durationSec) || song.duration || song.durationSec || null;
+    if (song && playingId != null && Number(song.id) === Number(playingId) && snap) {
+      let pos = livePositionSec(snap);
+      const epDur = (typeof song.duration === "number" && song.duration > 0 ? song.duration : null) || (typeof song.durationSec === "number" && song.durationSec > 0 ? song.durationSec : null) || (snap.current && typeof snap.current.durationSec === "number" && snap.current.durationSec > 0 ? snap.current.durationSec : null);
+      const hostDur = typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null;
+      const storedPos = prog && Number(prog.positionSec) > 0 ? Number(prog.positionSec) : 0;
+      const holdSec = resumeHoldSecFor(song.id, pos);
+      if (holdSec != null) pos = Math.max(pos, holdSec);
+      else if (storedPos >= 5 && pos + RESUME_HOLD_SLACK_SEC < storedPos && !isNearEnd(storedPos, epDur || hostDur)) {
+        pos = storedPos;
+      }
+      const dur = resolveDurationSec(
+        hostDur != null ? { durationSec: hostDur } : prog,
+        epDur,
+        pos
+      );
       const ended = snap.phase === "ended";
-      const atTail = ended || dur > 0 && pos >= dur - 3;
+      const atTail = ended || isNearEnd(pos, dur);
       prog = {
         positionSec: ended && dur > 0 ? dur : pos,
         durationSec: dur,
@@ -872,7 +1044,7 @@
     queueAdd: (body) => post("/api/queue/add", body),
     queueAddShow: (subscriptionId) => post("/api/queue/add-show", { subscriptionId }),
     queueRemove: (songIds) => post("/api/queue/remove", { songIds }),
-    queueRemovePlayed: () => post("/api/queue/remove-played", {}),
+    queueRemovePlayed: (body = {}) => post("/api/queue/remove-played", body),
     queueMove: (songId, direction) => post("/api/queue/move", { songId, direction }),
     /** Move one episode to row 0 of「播客」before a play/cast. */
     queuePlayFront: (songId) => post("/api/queue/play-front", { songId }),
@@ -926,6 +1098,17 @@
     });
   }
 
+  // ui/lib/resumePosition.js
+  var RESUME_MIN_SEC = 5;
+  function resumeSeekSec(prog, durationSec) {
+    const healed = effectiveProgress(prog, durationSec);
+    if (!healed) return null;
+    if (healed.completed) return null;
+    if (isNearEnd(healed.positionSec, healed.durationSec)) return null;
+    if (!(healed.positionSec >= RESUME_MIN_SEC)) return null;
+    return healed.positionSec;
+  }
+
   // ui/lib/queueMembership.js
   function normalizeFeedKey(url) {
     return String(url || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -956,32 +1139,54 @@
     const key = episodeKey(ep.feedUrl, ep.guid);
     return !!key && index.keys.has(key);
   }
-  var QUEUE_ADD_LABEL = "\u52A0\u5165\u64AD\u653E\u5217\u8868";
-  var QUEUE_IN_LABEL = "\u5DF2\u5728\u64AD\u653E\u5217\u8868";
+  function resolveQueueSongId(ep, queueSongs) {
+    if (!ep) return null;
+    const rawId = ep.songId;
+    if (rawId != null && rawId !== "") {
+      const id = Number(rawId);
+      if (Number.isFinite(id)) return id;
+    }
+    const key = episodeKey(ep.feedUrl, ep.guid);
+    if (!key) return null;
+    for (const song of Array.isArray(queueSongs) ? queueSongs : []) {
+      if (!song || song.pending) continue;
+      if (episodeKey(song.feedUrl, song.guid) !== key) continue;
+      const id = Number(song.id);
+      if (Number.isFinite(id)) return id;
+    }
+    return null;
+  }
+  function isCurrentQueueEpisode(ep, currentSongId2, queueSongs) {
+    if (currentSongId2 == null || currentSongId2 === "") return false;
+    const playingId = Number(currentSongId2);
+    if (!Number.isFinite(playingId)) return false;
+    const resolved = resolveQueueSongId(ep, queueSongs);
+    return resolved != null && resolved === playingId;
+  }
+  var QUEUE_ADD_LABEL = "\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868";
+  var QUEUE_IN_LABEL = "\u5DF2\u5728\u300C\u64AD\u5BA2\u300D\u5217\u8868";
   var QUEUE_ADD_ICON = "listPlus";
   var QUEUE_IN_ICON = "listChecks";
-  function queueButtonState(ep, index) {
+  function queueButtonState(ep, index, opts = {}) {
     const inQueue = isInPodcastQueue(ep, index);
+    const removeBlocked = inQueue && isCurrentQueueEpisode(ep, opts.currentSongId, opts.queueSongs);
     return {
       inQueue,
+      removeBlocked,
       label: inQueue ? QUEUE_IN_LABEL : QUEUE_ADD_LABEL,
       iconName: inQueue ? QUEUE_IN_ICON : QUEUE_ADD_ICON,
       ariaPressed: inQueue,
-      ariaDisabled: inQueue
+      ariaDisabled: removeBlocked
     };
   }
   function escapeAttr(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function queueButtonAttrs(ep, index) {
-    return queueMarkers(ep, index);
+  function queueButtonAttrs(ep, index, opts = {}) {
+    return queueMarkers(ep, index, opts);
   }
-  function queueMenuAttrs(ep, index, idx) {
-    const bits = [`data-idx="${idx}"`, queueMarkers(ep, index)];
-    return bits.join(" ");
-  }
-  function queueMarkers(ep, index) {
-    const state3 = queueButtonState(ep, index);
+  function queueMarkers(ep, index, opts = {}) {
+    const state3 = queueButtonState(ep, index, opts);
     const rawId = ep && ep.songId;
     const songId = rawId == null || rawId === "" ? NaN : Number(rawId);
     const key = episodeKey(ep && ep.feedUrl, ep && ep.guid);
@@ -995,18 +1200,35 @@
     if (state3.inQueue) bits.push('data-in-queue="1"');
     return bits.join(" ");
   }
-  function repaintQueueButtons(root, index) {
+  function repaintQueueButtons(root, index, opts = {}) {
     if (!root || typeof root.querySelectorAll !== "function" || !index) return 0;
+    const playingId = opts.currentSongId == null || opts.currentSongId === "" ? null : Number(opts.currentSongId);
+    const queueSongs = opts.queueSongs;
     let updated = 0;
     root.querySelectorAll("[data-queue-song], [data-queue-key]").forEach((btn) => {
       const songAttr = btn.getAttribute("data-queue-song");
       const keyAttr = btn.getAttribute("data-queue-key") || "";
       const songId = songAttr != null && songAttr !== "" ? Number(songAttr) : null;
       const inQueue = songId != null && Number.isFinite(songId) && index.ids.has(songId) || !!keyAttr && index.keys.has(keyAttr);
+      const epStub = {
+        songId: Number.isFinite(songId) ? songId : null,
+        feedUrl: keyAttr.includes("::") ? keyAttr.split("::")[0] : "",
+        guid: keyAttr.includes("::") ? keyAttr.slice(keyAttr.indexOf("::") + 2) : ""
+      };
+      let removeBlocked = false;
+      if (inQueue && playingId != null && Number.isFinite(playingId)) {
+        if (songId != null && Number.isFinite(songId) && songId === playingId) {
+          removeBlocked = true;
+        } else if (queueSongs) {
+          removeBlocked = isCurrentQueueEpisode(epStub, playingId, queueSongs);
+        } else if (keyAttr) {
+          removeBlocked = false;
+        }
+      }
       const label = inQueue ? QUEUE_IN_LABEL : QUEUE_ADD_LABEL;
       const iconName = inQueue ? QUEUE_IN_ICON : QUEUE_ADD_ICON;
       btn.setAttribute("aria-pressed", inQueue ? "true" : "false");
-      btn.setAttribute("aria-disabled", inQueue ? "true" : "false");
+      btn.setAttribute("aria-disabled", removeBlocked ? "true" : "false");
       if (inQueue) btn.setAttribute("data-in-queue", "1");
       else btn.removeAttribute("data-in-queue");
       btn.setAttribute("title", label);
@@ -1014,6 +1236,13 @@
       replaceIcon(btn, iconName);
       const span = btn.querySelector("span:not(.ico)");
       if (span) span.textContent = label;
+      const full = btn.querySelector(".btn-label-full");
+      const short = btn.querySelector(".btn-label-short");
+      if (full) full.textContent = label;
+      if (short) short.textContent = inQueue ? "\u5DF2\u5728\u5217\u8868" : "\u52A0\u5165\u5217\u8868";
+      if (full || short) {
+        btn.setAttribute("aria-label", label);
+      }
       updated += 1;
     });
     return updated;
@@ -1055,8 +1284,15 @@
     const drop = new Set((songIds || []).map(Number).filter(Number.isFinite));
     return (Array.isArray(songs) ? songs : []).filter((s) => !drop.has(Number(s && s.id)));
   }
-  function playedSongs(songs) {
-    return (Array.isArray(songs) ? songs : []).filter((s) => s && s.progress && s.progress.completed);
+  function playedSongs(songs, opts = {}) {
+    const liveById = opts.liveById || null;
+    return (Array.isArray(songs) ? songs : []).filter((s) => {
+      if (!s || typeof s.id !== "number") return false;
+      const prog = liveById && Object.prototype.hasOwnProperty.call(liveById, s.id) ? liveById[s.id] : s.progress;
+      const epDur = s.duration != null ? s.duration : s.durationSec;
+      const healed = effectiveProgress(prog, epDur);
+      return !!(healed && healed.completed);
+    });
   }
   function rollbackPlan(input) {
     const { before, token, tracker } = input || {};
@@ -1367,13 +1603,18 @@
     const snap = get();
     const cur = snap.current;
     if (!cur || !cur.feedUrl || !cur.guid) return;
+    const hostId = snap.hostSongId;
+    if (cur.songId != null && hostId != null && Number(cur.songId) !== Number(hostId)) {
+      return;
+    }
     lastProgressFlush = Date.now();
+    const durationSec = (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) || snap.durationSec;
     try {
       await api.saveProgress({
         feedUrl: cur.feedUrl,
         guid: cur.guid,
         positionSec: snap.positionSec,
-        durationSec: snap.durationSec,
+        durationSec,
         completed: snap.phase === "ended",
         lastSongId: cur.songId || void 0,
         lastPlayedAt: cur.songId ? Date.now() : void 0,
@@ -1382,10 +1623,242 @@
     } catch (_) {
     }
   }
+  function patchQueueSongProgress(songId, positionSec, durationSec) {
+    const id = Number(songId);
+    if (!Number.isFinite(id) || !(Number(positionSec) > 0)) return;
+    const songs = getData().queueSongs || [];
+    let changed = false;
+    const next = songs.map((s) => {
+      if (!s || Number(s.id) !== id) return s;
+      changed = true;
+      const dur = (typeof durationSec === "number" && durationSec > 0 ? durationSec : null) || s.progress && s.progress.durationSec || s.duration || null;
+      return {
+        ...s,
+        progress: {
+          ...s.progress || {},
+          positionSec: Number(positionSec),
+          durationSec: dur,
+          completed: false
+        }
+      };
+    });
+    if (changed) {
+      patch({ queueSongs: next });
+      notifyQueueViews();
+    }
+  }
   function rememberMapping(songId, feedUrl, guid) {
     if (!songId || !feedUrl || !guid) return;
     api.rememberSongMapping(songId, feedUrl, guid).catch(() => {
     });
+  }
+  function hydrateCurrentIdentityFromLists() {
+    const snap = get();
+    const cur = snap.current;
+    if (!cur || cur.songId == null) return;
+    const id = Number(cur.songId);
+    if (!Number.isFinite(id)) return;
+    if (cur.feedUrl && cur.guid) {
+      if (cur.durationSec != null) return;
+    }
+    const data2 = getData();
+    const pools = [data2.queueSongs, data2.recent, data2.favorites, data2.history];
+    for (const list of pools) {
+      for (const item of list || []) {
+        if (!item) continue;
+        const sid = item.id != null ? item.id : item.songId;
+        if (Number(sid) !== id) continue;
+        const fields = {};
+        if (item.feedUrl) fields.feedUrl = item.feedUrl;
+        if (item.guid) fields.guid = item.guid;
+        const dur = item.durationSec != null ? item.durationSec : item.duration;
+        if (typeof dur === "number" && dur > 0) fields.durationSec = dur;
+        if (item.subscriptionId) fields.subscriptionId = item.subscriptionId;
+        if (item.coverUrl) fields.coverUrl = item.coverUrl;
+        if (Object.keys(fields).length) patchCurrent(fields);
+        return;
+      }
+    }
+  }
+  var lastAutoRemove = { id: null, at: 0 };
+  var AUTO_REMOVE_DEBOUNCE_MS = 5e3;
+  async function autoRemoveSongFromQueue(songId) {
+    if (songId == null) return;
+    const now = Date.now();
+    if (Number(lastAutoRemove.id) === Number(songId) && now - lastAutoRemove.at < AUTO_REMOVE_DEBOUNCE_MS) {
+      return;
+    }
+    const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === Number(songId));
+    if (!inQueue) return;
+    lastAutoRemove = { id: songId, at: now };
+    const before = snapshotQueue(getData());
+    const gen = beginQueueWrite();
+    patch({
+      queueSongs: before.queueSongs.filter((s) => Number(s && s.id) !== Number(songId)),
+      queueMeta: before.queueMeta
+    });
+    repaintQueueButtonsNow();
+    notifyQueueViews();
+    try {
+      const r = await api.queueRemove([songId]);
+      if (!r || !r.ok) {
+        rollbackQueue(before, gen);
+        lastAutoRemove = { id: null, at: 0 };
+        return;
+      }
+      await reloadQueueIfCurrent(gen);
+    } catch (_) {
+      rollbackQueue(before, gen);
+      lastAutoRemove = { id: null, at: 0 };
+    } finally {
+      queueWrites.end();
+    }
+  }
+  async function autoRemoveFinishedFromQueue() {
+    const snap = get();
+    if (snap.phase !== "ended") return;
+    await autoRemoveSongFromQueue(currentSongId(snap));
+  }
+  async function completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) {
+    if (prevId == null) return;
+    const song = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(prevId));
+    if (!song) return;
+    const pos = Math.max(
+      Number(prevPos) || 0,
+      song.progress && Number(song.progress.positionSec) || 0
+    );
+    const epDur = (typeof song.duration === "number" && song.duration > 0 ? song.duration : null) || (typeof song.durationSec === "number" && song.durationSec > 0 ? song.durationSec : null);
+    const healed = effectiveProgress(
+      {
+        ...song.progress || {},
+        positionSec: pos,
+        durationSec: (typeof prevDur === "number" && prevDur > 0 ? prevDur : null) || song.progress && song.progress.durationSec || null
+      },
+      epDur
+    );
+    const dur = healed && healed.durationSec != null ? healed.durationSec : epDur || prevDur;
+    if (!isNearEnd(pos, dur)) return;
+    const feedUrl = prevCurrent && prevCurrent.feedUrl || song.feedUrl;
+    const guid = prevCurrent && prevCurrent.guid || song.guid;
+    if (feedUrl && guid) {
+      api.saveProgress({
+        feedUrl,
+        guid,
+        positionSec: dur && dur > 0 ? dur : pos,
+        durationSec: dur,
+        completed: true,
+        lastSongId: prevId,
+        lastPlayedAt: Date.now()
+      }).catch(() => {
+      });
+    }
+    await autoRemoveSongFromQueue(prevId);
+  }
+  var lastAutoResumeSongId = null;
+  var autoResumeInFlight = null;
+  var AUTO_RESUME_RETRY = 5;
+  var AUTO_RESUME_GAP_MS = 400;
+  async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
+    const resumeSec = await resolveResumeSeekSec(ep, songId, ctx);
+    if (resumeSec == null) return null;
+    const retries = opts.retries != null ? opts.retries : 1;
+    const gapMs = opts.gapMs != null ? opts.gapMs : 0;
+    let landed = false;
+    for (let i = 0; i < retries; i++) {
+      if (opts.requireCurrent !== false && Number(currentSongId()) !== Number(songId)) {
+        return null;
+      }
+      let seekOk = false;
+      try {
+        await seek(resumeSec);
+        seekOk = true;
+      } catch (_) {
+      }
+      if (!seekOk && retries === 1) break;
+      holdResumeProgress(songId, resumeSec);
+      patchQueueSongProgress(songId, resumeSec, ctx && ctx.durationSec || null);
+      const snap = get();
+      setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+        positionSec: resumeSec
+      });
+      if (retries === 1) {
+        landed = seekOk;
+        break;
+      }
+      if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+      try {
+        const st = await getState();
+        const curId = st && st.current_song && st.current_song.id;
+        if (curId != null && Number(curId) !== Number(songId)) return null;
+        const t = st && typeof st.current_time === "number" ? st.current_time : 0;
+        if (t >= resumeSec - 3) {
+          landed = true;
+          break;
+        }
+      } catch (_) {
+      }
+    }
+    if (!landed) {
+      if (opts.warnOnFail) {
+        notify(`\u5DF2\u5F00\u59CB\u64AD\u653E\uFF0C\u4F46\u8DF3\u8F6C\u5230\u8FDB\u5EA6\u5931\u8D25`, "warn");
+      }
+      return null;
+    }
+    lastAutoResumeSongId = songId;
+    notify(`\u5DF2\u4ECE ${fmtSec(resumeSec)} \u7EE7\u7EED`, "ok");
+    if (ctx && ctx.feedUrl && ctx.guid) {
+      api.saveProgress({
+        feedUrl: ctx.feedUrl,
+        guid: ctx.guid,
+        positionSec: resumeSec,
+        durationSec: ctx.durationSec || void 0,
+        completed: false,
+        lastSongId: songId,
+        lastPlayedAt: Date.now(),
+        seek: true
+      }).catch(() => {
+      });
+    }
+    return resumeSec;
+  }
+  async function maybeResumeAfterTrackChange(songId) {
+    if (songId == null) return;
+    const snap0 = get();
+    if (snap0.phase === "play_request" || snap0.phase === "preparing") return;
+    if (Number(lastAutoResumeSongId) === Number(songId)) return;
+    if (Number(autoResumeInFlight) === Number(songId)) return;
+    autoResumeInFlight = songId;
+    try {
+      await new Promise((r) => setTimeout(r, 500));
+      if (Number(currentSongId()) !== Number(songId)) return;
+      hydrateCurrentIdentityFromLists();
+      const cur = get().current || {};
+      const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
+      const ctx = {
+        feedUrl: cur.feedUrl,
+        guid: cur.guid,
+        durationSec: cur.durationSec
+      };
+      const resumeSec = await resolveResumeSeekSec(
+        { progress: null, durationSec: cur.durationSec },
+        songId,
+        ctx
+      );
+      if (resumeSec == null) {
+        if (cur.feedUrl && cur.guid || queueSong && queueSong.progress) {
+          lastAutoResumeSongId = songId;
+        }
+        return;
+      }
+      const landed = await seekToResumeBookmark(songId, { progress: null }, ctx, {
+        retries: AUTO_RESUME_RETRY,
+        gapMs: AUTO_RESUME_GAP_MS
+      });
+      if (landed == null && Number(lastAutoResumeSongId) === Number(songId)) {
+      }
+    } finally {
+      if (Number(autoResumeInFlight) === Number(songId)) autoResumeInFlight = null;
+    }
   }
   function startProgressTracking() {
     if (!caps.available || !caps.hasPlayer) return () => {
@@ -1393,18 +1866,37 @@
     let off = null;
     try {
       off = onStateChange((st) => {
+        const before = get();
+        const prevId = currentSongId(before);
+        const prevPos = before.phase === "playing" ? livePositionSec(before) : before.positionSec;
+        const prevDur = before.durationSec;
+        const prevCurrent = before.current ? { ...before.current } : null;
         applyHostState(st);
+        hydrateCurrentIdentityFromLists();
         const snap = get();
+        const nextId = currentSongId(snap);
+        if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
+          void completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+          void maybeResumeAfterTrackChange(nextId);
+        }
+        if (snap.phase === "ended") {
+          void autoRemoveFinishedFromQueue();
+        }
         const cur = snap.current;
         if (!cur || !cur.feedUrl || !cur.guid) return;
+        if (cur.songId != null && snap.hostSongId != null && Number(cur.songId) !== Number(snap.hostSongId)) {
+          return;
+        }
+        const durationSec = (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) || (typeof st.duration === "number" && st.duration > 0 ? st.duration : null) || snap.durationSec;
         const now = Date.now();
         if (now - lastProgressFlush < 4e3) return;
         lastProgressFlush = now;
+        const pos = typeof st.current_time === "number" ? st.current_time : snap.positionSec;
         api.saveProgress({
           feedUrl: cur.feedUrl,
           guid: cur.guid,
-          positionSec: typeof st.current_time === "number" ? st.current_time : snap.positionSec,
-          durationSec: typeof st.duration === "number" && st.duration > 0 ? st.duration : snap.durationSec,
+          positionSec: pos,
+          durationSec,
           completed: snap.phase === "ended",
           lastSongId: cur.songId || void 0,
           lastPlayedAt: cur.songId ? Date.now() : void 0
@@ -1459,6 +1951,9 @@
     };
     queueRepainters.add(fn);
     return () => queueRepainters.delete(fn);
+  }
+  function refreshQueueMembershipButtons() {
+    repaintQueueButtonsNow();
   }
   function onQueueViewChange(fn) {
     if (typeof fn !== "function") return () => {
@@ -1533,10 +2028,31 @@
       queueWrites.end();
     }
   }
+  function mergeListPreservingIdentity(prev, next) {
+    const prevList = Array.isArray(prev) ? prev : [];
+    const nextList = Array.isArray(next) ? next : [];
+    const byKey = /* @__PURE__ */ new Map();
+    for (const item of prevList) {
+      if (!item) continue;
+      const k = episodeKey(item.feedUrl, item.guid);
+      if (k) byKey.set(k, item);
+    }
+    return nextList.map((item) => {
+      if (!item) return item;
+      const k = episodeKey(item.feedUrl, item.guid);
+      const old = k ? byKey.get(k) : null;
+      if (old) {
+        Object.assign(old, item);
+        return old;
+      }
+      return item;
+    });
+  }
   async function reloadRecent() {
     const home = await api.home();
     if (!home || !home.ok) return getData();
-    patch({ recent: home.recent || [] });
+    const prev = getData().recent || [];
+    patch({ recent: mergeListPreservingIdentity(prev, home.recent || []) });
     return getData();
   }
   async function reloadSubs() {
@@ -1678,6 +2194,26 @@
     }
     return false;
   }
+  async function resolveResumeSeekSec(ep, songId, ctx) {
+    const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
+    const candidates = [];
+    if (ep && ep.progress) candidates.push(ep.progress);
+    if (queueSong && queueSong.progress) candidates.push(queueSong.progress);
+    if (ctx.feedUrl && ctx.guid && api.getProgressOne) {
+      try {
+        const r = await api.getProgressOne(ctx.feedUrl, ctx.guid);
+        if (r && r.ok && r.progress) candidates.push(r.progress);
+      } catch (_) {
+      }
+    }
+    const dur = ctx && ctx.durationSec || ep && ep.durationSec || queueSong && (queueSong.durationSec != null ? queueSong.durationSec : queueSong.duration) || null;
+    let best = null;
+    for (const prog of candidates) {
+      const sec = resumeSeekSec(prog, dur || prog && prog.durationSec || null);
+      if (sec != null && (best == null || sec > best)) best = sec;
+    }
+    return best;
+  }
   async function confirmReplacePlayback() {
     return uiConfirm({
       title: REPLACE_PLAYBACK_TITLE,
@@ -1780,7 +2316,8 @@
           applyHostState(await getState());
         } catch (_) {
         }
-        notify("\u7EE7\u7EED\u64AD\u653E\u5F53\u524D\u5355\u96C6", "ok");
+        const resumed = await seekToResumeBookmark(songId, ep, ctx);
+        if (resumed == null) notify("\u7EE7\u7EED\u64AD\u653E\u5F53\u524D\u5355\u96C6", "ok");
         return;
       }
       if (decision.type === "confirm-replace") {
@@ -1796,6 +2333,7 @@
       applyQueueOrderLocally(orderIds, { ...ctx, songId, title: ctx.title, showTitle: ctx.showTitle });
       await runQueuePinPhase("after", songId);
       beginPlayRequest({ ...ctx, songId });
+      lastAutoResumeSongId = songId;
       try {
         await replaceQueueAndPlay(orderIds, 0, {
           sourcePlaylistId: playlistId == null ? void 0 : playlistId
@@ -1831,15 +2369,18 @@
         notify("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\u3002\u8BF7\u786E\u8BA4\u5728 Songloft \u5BA2\u6237\u7AEF\u5185\u6253\u5F00\u3002", "err");
         return;
       }
+      const resumeSec = await seekToResumeBookmark(songId, ep, ctx, { warnOnFail: true });
       if (ctx.feedUrl && ctx.guid) {
         rememberMapping(songId, ctx.feedUrl, ctx.guid);
-        api.saveProgress({
-          feedUrl: ctx.feedUrl,
-          guid: ctx.guid,
-          lastSongId: songId,
-          lastPlayedAt: Date.now()
-        }).catch(() => {
-        });
+        if (resumeSec == null) {
+          api.saveProgress({
+            feedUrl: ctx.feedUrl,
+            guid: ctx.guid,
+            lastSongId: songId,
+            lastPlayedAt: Date.now()
+          }).catch(() => {
+          });
+        }
         api.recordHistory({
           feedUrl: ctx.feedUrl,
           guid: ctx.guid,
@@ -1900,7 +2441,6 @@
         notify(r.error || "\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\u5931\u8D25\uFF08\u51C6\u5907\u97F3\u9891\uFF09", "err");
         return { ok: false };
       }
-      const name = r.playlistName || "\u64AD\u5BA2";
       if (!quiet) {
         const bits = [];
         if (r.added > 0) bits.push(`\u5DF2\u5C06\u300A${shortTitle(ep.title)}\u300B\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E`);
@@ -1922,10 +2462,91 @@
       }
     }
   }
+  async function removeFromPodcastQueue(ep, btn, opts = {}) {
+    const quiet = !!opts.quiet;
+    const data2 = getData();
+    const songId = resolveQueueSongId(ep, data2.queueSongs);
+    if (songId == null) {
+      if (!quiet) notify("\u627E\u4E0D\u5230\u5217\u8868\u4E2D\u7684\u8FD9\u4E00\u96C6", "warn");
+      return { ok: false, missing: true };
+    }
+    const playingId = currentSongId();
+    if (playingId != null && Number(playingId) === Number(songId)) {
+      if (!quiet) {
+        notify(`\u300A${shortTitle(ep.title)}\u300B\u6B63\u5728\u64AD\u653E\uFF0C\u4E0D\u80FD\u79FB\u51FA\u300C\u64AD\u5BA2\u300D\u5217\u8868`, "warn");
+      }
+      return { ok: false, blocked: true };
+    }
+    if (btn) {
+      btn.setAttribute("aria-busy", "true");
+      btn.disabled = true;
+    }
+    try {
+      const r = await removeSongs([songId], {
+        quiet,
+        message: `\u5DF2\u5C06\u300A${shortTitle(ep.title)}\u300B\u79FB\u51FA\u300C\u64AD\u5BA2\u300D\u5217\u8868`
+      });
+      return { ...r, removed: !!(r && r.ok) };
+    } finally {
+      if (btn) {
+        btn.removeAttribute("aria-busy");
+        btn.disabled = false;
+      }
+    }
+  }
+  async function toggleQueueMembership(ep, btn, opts = {}) {
+    const data2 = getData();
+    const index = buildQueueIndex(data2.queueSongs);
+    if (isInPodcastQueue(ep, index)) {
+      return removeFromPodcastQueue(ep, btn, opts);
+    }
+    return addToQueue(ep, btn, opts);
+  }
+  function syncFavoritedInStore(feedUrl, guid, favorited) {
+    const key = episodeKey(feedUrl, guid);
+    if (!key) return;
+    const data2 = getData();
+    const next = {};
+    for (const name of ["recent", "history", "episodes", "queueSongs"]) {
+      const list = data2[name];
+      if (!Array.isArray(list) || !list.length) continue;
+      let changed = false;
+      const mapped = list.map((item) => {
+        if (!item || episodeKey(item.feedUrl, item.guid) !== key) return item;
+        if (!!item.favorited === !!favorited) return item;
+        changed = true;
+        return { ...item, favorited: !!favorited };
+      });
+      if (changed) next[name] = mapped;
+    }
+    const favs = data2.favorites;
+    if (Array.isArray(favs)) {
+      if (!favorited) {
+        const filtered3 = favs.filter((item) => !item || episodeKey(item.feedUrl, item.guid) !== key);
+        if (filtered3.length !== favs.length) next.favorites = filtered3;
+      } else if (!favs.some((item) => item && episodeKey(item.feedUrl, item.guid) === key)) {
+        next.favorites = [{ feedUrl, guid, favorited: true }, ...favs];
+      }
+    }
+    if (Object.keys(next).length) patch(next);
+  }
+  function paintFavoriteButtons(feedUrl, guid, favorited, btn) {
+    const pressed = favorited ? "true" : "false";
+    if (btn) btn.setAttribute("aria-pressed", pressed);
+    const key = episodeKey(feedUrl, guid);
+    if (!key) return;
+    document.querySelectorAll("[data-row]").forEach((row) => {
+      if (episodeKey(row.getAttribute("data-feed"), row.getAttribute("data-guid")) !== key) return;
+      const fav = row.querySelector('[data-act="fav"]');
+      if (fav) fav.setAttribute("aria-pressed", pressed);
+    });
+    const footFav = document.querySelector("#appModalFoot [data-shownote-fav]");
+    if (footFav) footFav.setAttribute("aria-pressed", pressed);
+  }
   async function toggleFavorite(ep, btn) {
     if (!ep.feedUrl || !ep.guid) {
       notify("\u7F3A\u5C11\u5267\u96C6\u8EAB\u4EFD\uFF0C\u65E0\u6CD5\u6536\u85CF", "warn");
-      return;
+      return { ok: false, missing: true };
     }
     try {
       const r = await api.toggleFavorite({
@@ -1940,14 +2561,18 @@
       });
       if (!r.ok) {
         notify(r.error || "\u6536\u85CF\u5931\u8D25", "err");
-        return;
+        return { ok: false, error: r.error };
       }
-      ep.favorited = !!r.favorited;
-      if (btn) btn.setAttribute("aria-pressed", ep.favorited ? "true" : "false");
-      notify(ep.favorited ? "\u5DF2\u6536\u85CF" : "\u5DF2\u53D6\u6D88\u6536\u85CF", "ok");
+      const favorited = !!r.favorited;
+      ep.favorited = favorited;
+      syncFavoritedInStore(ep.feedUrl, ep.guid, favorited);
+      paintFavoriteButtons(ep.feedUrl, ep.guid, favorited, btn);
+      notify(favorited ? "\u5DF2\u6536\u85CF" : "\u5DF2\u53D6\u6D88\u6536\u85CF", "ok");
       await reloadFavorites();
+      return { ok: true, favorited };
     } catch (e) {
       notify(String(e), "err");
+      return { ok: false, error: String(e) };
     }
   }
   function pluginPageUrl(entryPath) {
@@ -2096,10 +2721,15 @@
     return !queueWrites.isCurrent(gen);
   }
   function repaintQueueButtonsNow() {
-    const index = buildQueueIndex(getData().queueSongs);
+    const data2 = getData();
+    const index = buildQueueIndex(data2.queueSongs);
+    const opts = {
+      currentSongId: currentSongId(),
+      queueSongs: data2.queueSongs
+    };
     for (const fn of queueRepainters) {
       try {
-        fn(index);
+        fn(index, opts);
       } catch (_) {
       }
     }
@@ -2135,7 +2765,7 @@
     notifyQueueViews();
     return true;
   }
-  async function removeSongs(songIds) {
+  async function removeSongs(songIds, opts = {}) {
     const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter(Number.isFinite);
     if (!ids.length) return { ok: false };
     const gen = beginQueueWrite();
@@ -2145,7 +2775,9 @@
     patch({ queueSongs: survivors, queueMeta: before.queueMeta });
     repaintQueueButtonsNow();
     notifyQueueViews();
-    notify(`\u5DF2\u4ECE\u64AD\u653E\u5217\u8868\u79FB\u9664 ${removedCount} \u9996`, "ok");
+    if (!opts.quiet) {
+      notify(opts.message || `\u5DF2\u4ECE\u64AD\u653E\u5217\u8868\u79FB\u9664 ${removedCount} \u9996`, "ok");
+    }
     try {
       const r = await api.queueRemove(ids);
       if (!r || !r.ok) {
@@ -2198,13 +2830,26 @@
   }
   async function removePlayed() {
     const before = snapshotQueue(getData());
-    const played = playedSongs(before.queueSongs);
+    const snap = get();
+    const playingId = currentSongId(snap);
+    const liveById = {};
+    if (playingId != null) {
+      const cur = (before.queueSongs || []).find((s) => Number(s && s.id) === playingId);
+      if (cur) {
+        liveById[playingId] = liveProgressFor(
+          { id: playingId, progress: cur.progress, duration: cur.duration },
+          snap
+        );
+      }
+    }
+    const played = playedSongs(before.queueSongs, { liveById });
     if (!played.length) {
       notify("\u6CA1\u6709\u5DF2\u542C\u5B8C\u7684\u8282\u76EE", "muted");
       return;
     }
     const gen = beginQueueWrite();
     const drop = new Set(played.map((s) => s.id));
+    const excludeSongIds = playingId != null && !drop.has(playingId) ? [playingId] : [];
     patch({
       queueSongs: before.queueSongs.filter((s) => !drop.has(s.id)),
       queueMeta: before.queueMeta
@@ -2213,16 +2858,16 @@
     notifyQueueViews();
     notify(`\u5DF2\u79FB\u9664 ${drop.size} \u9996\u5DF2\u542C\u5B8C\u7684\u8282\u76EE`, "ok");
     try {
-      const r = await api.queueRemovePlayed();
+      const r = await api.queueRemovePlayed({ excludeSongIds });
       if (!r || !r.ok) {
         rollbackQueue(before, gen);
-        notify(r && r.error || "\u79FB\u9664\u5DF2\u64AD\u653E\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
+        notify(r && r.error || "\u79FB\u9664\u5DF2\u542C\u5B8C\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
         return;
       }
       await reloadQueueIfCurrent(gen);
     } catch (e) {
       rollbackQueue(before, gen);
-      notify("\u79FB\u9664\u5DF2\u64AD\u653E\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
+      notify("\u79FB\u9664\u5DF2\u542C\u5B8C\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
     } finally {
       queueWrites.end();
     }
@@ -2349,6 +2994,7 @@
     queueSongs: 400
   };
   var LIST_KEYS = ["recent", "history", "favorites", "subs", "queueSongs"];
+  var ALLOW_EMPTY_LIST_KEYS = /* @__PURE__ */ new Set(["favorites", "history"]);
   var EMPTY = () => ({
     version: 1,
     savedAt: 0,
@@ -2391,6 +3037,7 @@
       const next = src[key];
       const old = prev[key];
       if (Array.isArray(next) && next.length === 0 && Array.isArray(old) && old.length > 0) {
+        if (ALLOW_EMPTY_LIST_KEYS.has(key)) continue;
         out[key] = old;
       }
     }
@@ -2405,6 +3052,7 @@
     const patch2 = {};
     let changed = false;
     for (const key of LIST_KEYS) {
+      if (ALLOW_EMPTY_LIST_KEYS.has(key)) continue;
       const now = cur[key];
       const old = prev[key];
       if (Array.isArray(now) && now.length === 0 && Array.isArray(old) && old.length > 0) {
@@ -2516,69 +3164,20 @@
     };
   }
 
-  // ui/lib/format.js
-  function fmtSec(sec) {
-    const n = Number(sec);
-    if (!Number.isFinite(n) || n < 0) return "0:00";
-    const total = Math.floor(n);
-    const h = Math.floor(total / 3600);
-    const m = Math.floor(total % 3600 / 60);
-    const s = total % 60;
-    const pad = (v) => String(v).padStart(2, "0");
-    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
-  }
-  function fmtTime(ms) {
-    if (ms == null || !Number.isFinite(Number(ms))) return "\u2014";
-    const d = new Date(Number(ms));
-    if (!Number.isFinite(d.getTime())) return "\u2014";
-    const pad = (v) => String(v).padStart(2, "0");
-    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(
-      d.getMinutes()
-    )}`;
-  }
-  function dateGroupKey(ms) {
-    if (!ms || !Number.isFinite(ms) || ms < 864e5) return "\u672A\u77E5\u65E5\u671F";
-    const d = new Date(ms);
-    if (!Number.isFinite(d.getTime())) return "\u672A\u77E5\u65E5\u671F";
-    return `${d.getMonth() + 1}\u6708 ${d.getDate()}\u65E5`;
-  }
-  function absoluteCoverUrl(url) {
-    const u = typeof url === "string" ? url.trim() : "";
-    if (!u) return "";
-    if (/^https?:\/\//i.test(u) || u.startsWith("data:")) return u;
-    return "";
-  }
-  function progressRatio(prog, durationSec) {
-    if (!prog) return 0;
-    if (prog.completed) return 1;
-    const dur = prog && prog.durationSec || durationSec;
-    const pos = prog && typeof prog.positionSec === "number" ? prog.positionSec : 0;
-    if (!dur || dur <= 0 || pos <= 0) return 0;
-    return Math.max(0, Math.min(1, pos / dur));
-  }
-  function colorFromString(input) {
-    const s = String(input || "");
-    let hash = 0;
-    for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) % 360;
-    return `hsl(${hash} 52% 45%)`;
-  }
-  function matchesQuery(haystack, query3) {
-    const q = String(query3 || "").trim().toLowerCase();
-    if (!q) return true;
-    return String(haystack || "").toLowerCase().includes(q);
-  }
-
   // ui/lib/rows.js
   function progressBadgeHtml(prog, durationSec) {
-    const dur = prog && prog.durationSec || durationSec;
+    const healed = effectiveProgress(prog, durationSec);
+    const dur = healed ? healed.durationSec : resolveDurationSec(null, durationSec);
     const durText = dur ? fmtSec(dur) : "";
-    if (prog && prog.completed) {
+    const pos = healed ? healed.positionSec : 0;
+    if (healed && healed.completed) {
       return `<span class="prog-badge done" title="\u5DF2\u542C\u5B8C">` + (durText ? `<span class="t">${escapeHtml(durText)}</span>` : "") + `<span class="prog-check">${icon("checkCircle", 15)}</span></span>`;
     }
     const ratio = progressRatio(prog, durationSec);
     if (ratio > 0 && durText) {
       const pct = Math.max(2, Math.round(ratio * 100));
-      return `<span class="prog-badge" title="\u8FDB\u5EA6 ${pct}%"><span class="t">${escapeHtml(durText)}</span><span class="bar" style="--p:${pct}"><i></i></span></span>`;
+      const timeLabel = `${fmtSec(pos)} / ${durText}`;
+      return `<span class="prog-badge" title="\u8FDB\u5EA6 ${pct}%"><span class="t">${escapeHtml(timeLabel)}</span><span class="bar" style="--p:${pct}"><i></i></span></span>`;
     }
     return durText ? `<span class="prog-badge"><span class="t">${escapeHtml(durText)}</span></span>` : "";
   }
@@ -2590,14 +3189,6 @@
     }
     const letter = String(title || "?").trim().charAt(0).toUpperCase() || "?";
     return `<div class="cover-ph ${klass === "ep-cover" ? "" : klass}" style="background:${colorFromString(title || "")}">${escapeHtml(letter)}</div>`;
-  }
-  function showNoteAvailable(ep) {
-    if (!ep) return false;
-    if (ep.hasShowNote === true) return true;
-    const note = ep.showNote || ep.description || "";
-    if (!note) return false;
-    const text = String(note).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    return !!text || /<img\b/i.test(String(note));
   }
   function rowDataset(ep) {
     const attrs = [];
@@ -2632,8 +3223,9 @@
     const fromWaitlist = !!opts.fromWaitlist;
     const headGrid = lead ? "ep-head q-head" : "ep-head";
     const channelAttr = opts.channelLink ? `data-channel-tap data-idx="${idx}"` : "";
+    const titleAttr = `data-title-tap data-idx="${idx}"`;
     const art = opts.coverHtml || coverHtml(ep.coverUrl, ep.title || ep.showTitle);
-    const cover = opts.channelLink ? `<button type="button" class="cover-btn" ${channelAttr} title="\u67E5\u770B\u9891\u9053">` + art + `</button>` : art;
+    const cover = `<button type="button" class="cover-btn" ${titleAttr} title="\u67E5\u770B\u8BE6\u60C5">` + art + `</button>`;
     const showName = ep.showTitle ? opts.channelLink ? `<button type="button" class="channel-link" ${channelAttr}>${escapeHtml(ep.showTitle)}</button>` : `<span>${escapeHtml(ep.showTitle)}</span>` : "";
     const actions = (opts.actions || []).map(
       (a) => `<button type="button" class="icon-btn ${a.cls || ""}" data-act="${a.act}" data-idx="${idx}" title="${escapeHtml(a.title)}" ${a.attrs || ""}>${icon(a.iconName, 17)}</button>`
@@ -2648,6 +3240,43 @@
     }).join("");
     return `<div class="more-wrap" data-more-wrap="${escapeHtml(String(wrapKey))}"><button type="button" class="icon-btn" data-more-toggle title="\u66F4\u591A">${icon("moreHorizontal", 17)}</button><div class="more-menu">${body}</div></div>`;
   }
+  function paintPlayingRowProgress(snap) {
+    const current = snap || get();
+    if (current.phase !== "playing") return;
+    const playingId = currentSongId(current);
+    if (playingId == null) return;
+    document.querySelectorAll("[data-row]").forEach((row) => {
+      const rawId = row.getAttribute("data-song-id");
+      const songId = rawId != null ? Number(rawId) : null;
+      if (songId == null || songId !== playingId) return;
+      const slot = row.querySelector("[data-prog-slot]");
+      if (!slot) return;
+      const dur = Number(row.getAttribute("data-duration")) || null;
+      const base = readRowProgress(row);
+      const prog = liveProgressFor({ id: songId, progress: base, duration: dur }, current);
+      if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
+    });
+  }
+  var rowProgressTick = null;
+  function ensureRowProgressTick(phase) {
+    if (phase === "playing") {
+      if (rowProgressTick != null) return;
+      rowProgressTick = setInterval(() => {
+        const snap = get();
+        if (snap.phase !== "playing") {
+          clearInterval(rowProgressTick);
+          rowProgressTick = null;
+          return;
+        }
+        paintPlayingRowProgress(snap);
+      }, 500);
+      return;
+    }
+    if (rowProgressTick != null) {
+      clearInterval(rowProgressTick);
+      rowProgressTick = null;
+    }
+  }
   function paintRows(snap) {
     const current = snap || get();
     const playingId = currentSongId(current);
@@ -2660,7 +3289,9 @@
       const songId = rawId != null ? Number(rawId) : null;
       const rowFeed = row.getAttribute("data-feed") || "";
       const rowGuid = row.getAttribute("data-guid") || "";
-      const isCurrent = songId != null && playingId != null && playingId === songId || curFeed && curGuid && rowFeed === curFeed && rowGuid === curGuid;
+      const idMatch = songId != null && playingId != null && playingId === songId;
+      const feedMatch = !!(curFeed && curGuid && rowFeed === curFeed && rowGuid === curGuid);
+      const isCurrent = idMatch || !idMatch && feedMatch && (songId == null || playingId == null);
       row.classList.toggle("is-current", !!isCurrent);
       const badge = row.querySelector("[data-now-badge]");
       if (badge) {
@@ -2682,23 +3313,33 @@
       if (!slot) return;
       const dur = Number(row.getAttribute("data-duration")) || null;
       const base = readRowProgress(row);
-      const prog = isCurrent ? liveProgressFor({ id: songId, progress: base, duration: dur }, current) : base;
+      const prog = idMatch ? liveProgressFor({ id: songId, progress: base, duration: dur }, current) : base;
       if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
     });
+    ensureRowProgressTick(current.phase);
   }
 
   // ui/lib/feedRefresh.js
   var fullInFlight = null;
-  var oneInFlight = null;
-  var remoteBusy = false;
+  var oneInFlight = /* @__PURE__ */ new Map();
+  var remoteFull = false;
+  var remoteOneIds = /* @__PURE__ */ new Set();
   var listeners3 = /* @__PURE__ */ new Set();
   var REFRESH_BUSY_TOAST = "\u6B63\u5728\u5237\u65B0\uFF0C\u8BF7\u7A0D\u5019\u3002";
   var REFRESH_STILL_RUNNING_TOAST = "\u5237\u65B0\u4ECD\u5728\u8FDB\u884C\uFF0C\u7A0D\u540E\u4E0B\u62C9\u67E5\u770B\u3002";
   var REFRESH_HINT_TEXT = "\u6B63\u5728\u5237\u65B0\u2026";
   var REFRESH_MENU_BUSY_LABEL = "\u6B63\u5728\u5237\u65B0\u2026";
   var REFRESH_MENU_IDLE_LABEL = "\u5237\u65B0";
+  function isFullRefreshBusy() {
+    return !!(fullInFlight || remoteFull);
+  }
+  function isChannelRefreshBusy(subscriptionId) {
+    const id = String(subscriptionId || "");
+    if (!id) return false;
+    return oneInFlight.has(id) || remoteOneIds.has(id);
+  }
   function isFeedRefreshing() {
-    return !!(fullInFlight || oneInFlight || remoteBusy);
+    return isFullRefreshBusy() || oneInFlight.size > 0 || remoteOneIds.size > 0;
   }
   function onFeedRefreshState(fn) {
     if (typeof fn !== "function") return () => {
@@ -2721,6 +3362,31 @@
   }
   function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  function readStatusFlags(status) {
+    if (!status) return { full: false, oneIds: [], coarse: false, hasFullField: false, hasOneField: false };
+    const coarse = !!status.refreshBusy;
+    const hasFullField = Object.prototype.hasOwnProperty.call(status, "refreshFull");
+    const hasOneField = Object.prototype.hasOwnProperty.call(status, "refreshOneIds");
+    const full = hasFullField ? !!status.refreshFull : coarse;
+    const oneIds = hasOneField && Array.isArray(status.refreshOneIds) ? status.refreshOneIds.map((x) => String(x)).filter(Boolean) : [];
+    return { full, oneIds, coarse, hasFullField, hasOneField };
+  }
+  function syncRemoteFromStatus(status) {
+    const flags = readStatusFlags(status);
+    let changed = false;
+    if (flags.full !== remoteFull) {
+      remoteFull = flags.full;
+      changed = true;
+    }
+    const next = new Set(flags.oneIds);
+    if (next.size !== remoteOneIds.size || [...next].some((id) => !remoteOneIds.has(id))) {
+      remoteOneIds.clear();
+      for (const id of next) remoteOneIds.add(id);
+      changed = true;
+    }
+    if (changed) emit2();
+    return flags;
   }
   function isSkippedBusy(errOrResult) {
     if (errOrResult == null) return false;
@@ -2755,43 +3421,108 @@
       }
     })();
   }
-  async function waitUntilFeedRefreshIdle(api2, opts = {}) {
+  async function waitUntilFullRefreshIdle(api2, opts = {}) {
     const pollMs = typeof opts.pollMs === "number" && opts.pollMs > 0 ? opts.pollMs : 350;
     const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 18e4;
-    const started = Date.now();
-    while (Date.now() - started < timeoutMs) {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
       let status = null;
       try {
         status = await api2.status();
       } catch (_) {
         status = null;
       }
-      const busy = !!(status && status.refreshBusy === true);
-      if (busy !== remoteBusy) {
-        remoteBusy = busy;
-        emit2();
-      }
-      if (!busy) return { timedOut: false };
+      const flags = syncRemoteFromStatus(status);
+      if (!flags.full) return { timedOut: false };
       await delay(pollMs);
     }
-    if (remoteBusy) {
-      remoteBusy = false;
+    if (remoteFull) {
+      remoteFull = false;
       emit2();
     }
     return { timedOut: true };
   }
+  async function waitUntilSubscriptionRefreshIdle(api2, subscriptionId, opts = {}) {
+    const id = String(subscriptionId || "");
+    const pollMs = typeof opts.pollMs === "number" && opts.pollMs > 0 ? opts.pollMs : 350;
+    const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 18e4;
+    if (!id) return { timedOut: false };
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      let status = null;
+      try {
+        status = await api2.status();
+      } catch (_) {
+        status = null;
+      }
+      const flags = syncRemoteFromStatus(status);
+      if (flags.hasOneField) {
+        if (!flags.oneIds.includes(id)) return { timedOut: false };
+      } else if (!flags.coarse) {
+        return { timedOut: false };
+      }
+      await delay(pollMs);
+    }
+    if (remoteOneIds.has(id)) {
+      remoteOneIds.delete(id);
+      emit2();
+    }
+    return { timedOut: true };
+  }
+  async function waitUntilFeedRefreshIdle(api2, opts = {}) {
+    const pollMs = typeof opts.pollMs === "number" && opts.pollMs > 0 ? opts.pollMs : 350;
+    const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 18e4;
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      let status = null;
+      try {
+        status = await api2.status();
+      } catch (_) {
+        status = null;
+      }
+      syncRemoteFromStatus(status);
+      if (!(status && status.refreshBusy === true)) return { timedOut: false };
+      await delay(pollMs);
+    }
+    remoteFull = false;
+    remoteOneIds.clear();
+    emit2();
+    return { timedOut: true };
+  }
   async function trackRemoteRefreshBusy(api2, opts = {}) {
-    remoteBusy = true;
+    remoteFull = true;
     emit2();
     try {
       return await waitUntilFeedRefreshIdle(api2, opts);
     } finally {
-      remoteBusy = false;
+      remoteFull = false;
+      remoteOneIds.clear();
       emit2();
     }
   }
+  async function awaitRefreshAccept(result, api2, opts = {}) {
+    if (!result || result.noop) return { timedOut: false };
+    const subscriptionId = opts.subscriptionId != null ? String(opts.subscriptionId) : "";
+    if (!result.ok && (result.skipped || isSkippedBusy(result))) {
+      if (subscriptionId) {
+        const wait2 = await waitUntilSubscriptionRefreshIdle(api2, subscriptionId, opts);
+        return { timedOut: !!wait2.timedOut, skipped: true };
+      }
+      const wait = await waitUntilFullRefreshIdle(api2, opts);
+      return { timedOut: !!wait.timedOut, skipped: true };
+    }
+    if (result.started) {
+      if (subscriptionId) {
+        const wait2 = await waitUntilSubscriptionRefreshIdle(api2, subscriptionId, opts);
+        return { timedOut: !!wait2.timedOut, started: true };
+      }
+      const wait = await waitUntilFullRefreshIdle(api2, opts);
+      return { timedOut: !!wait.timedOut, started: true };
+    }
+    return { timedOut: false };
+  }
   function runFeedRefresh(deps) {
-    if (fullInFlight || oneInFlight) return Promise.resolve({ noop: true });
+    if (fullInFlight) return Promise.resolve({ noop: true });
     const refreshAll = deps && deps.refreshAll;
     const afterRefresh = deps && deps.afterRefresh;
     if (typeof refreshAll !== "function") {
@@ -2820,7 +3551,11 @@
     return gate;
   }
   function runFeedRefreshOne(deps) {
-    if (fullInFlight || oneInFlight) return Promise.resolve({ noop: true });
+    const subscriptionId = String(deps && deps.subscriptionId || "");
+    if (!subscriptionId) {
+      return Promise.reject(new Error("subscriptionId required"));
+    }
+    if (oneInFlight.has(subscriptionId)) return Promise.resolve({ noop: true });
     const refreshOne = deps && deps.refreshOne;
     const afterRefresh = deps && deps.afterRefresh;
     if (typeof refreshOne !== "function") {
@@ -2830,7 +3565,7 @@
     const gate = new Promise((resolve, reject) => {
       settle = { resolve, reject };
     });
-    oneInFlight = gate;
+    oneInFlight.set(subscriptionId, gate);
     emit2();
     (async () => {
       try {
@@ -2842,7 +3577,7 @@
       } catch (e) {
         settle.reject(e);
       } finally {
-        oneInFlight = null;
+        oneInFlight.delete(subscriptionId);
         emit2();
       }
     })();
@@ -2890,11 +3625,17 @@
       }
     }
   }
-  function applyRefreshMenuBusy(root, busy) {
+  function applyRefreshMenuBusy(root, busyOrIds) {
     const scope = root && root.querySelectorAll ? root : typeof document !== "undefined" ? document : null;
     if (!scope || !scope.querySelectorAll) return;
-    const text = busy ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL;
+    const perId = busyOrIds && typeof busyOrIds === "object" && typeof busyOrIds !== "boolean" ? new Set(
+      (Array.isArray(busyOrIds) ? busyOrIds : Array.from(busyOrIds || [])).map((x) => String(x))
+    ) : null;
+    const allBusy = perId ? null : !!busyOrIds;
     scope.querySelectorAll('[data-more-act="refresh"]').forEach((el2) => {
+      const sid = el2.getAttribute("data-sub-id") || el2.getAttribute("data-subscription-id") || "";
+      const busy = perId ? perId.has(String(sid)) : allBusy;
+      const text = busy ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL;
       el2.setAttribute("aria-busy", busy ? "true" : "false");
       el2.setAttribute("title", text);
       if (busy) el2.classList.add("is-refreshing");
@@ -2910,6 +3651,93 @@
     if (!el2) return;
     el2.hidden = !busy;
     if (busy) el2.textContent = REFRESH_HINT_TEXT;
+  }
+
+  // ui/lib/episodePages.js
+  var EPISODE_PAGE_SIZE = 20;
+  var MAX_EPISODE_PAGE = 100;
+  var ADD_ALL_CONFIRM_THRESHOLD = 50;
+  var DEFAULT_HISTORY_INDEX_LIMIT = 2e3;
+  var HISTORY_INDEX_COMPLETE_TOAST = "\u5DF2\u6309\u6E90\u91CC\u73B0\u6709\u8282\u76EE\u6536\u5F55\uFF0C\u66F4\u65E9\u7684\u65E0\u6CD5\u627E\u56DE\u3002";
+  var REFRESH_UP_TO_DATE_TOAST = "\u5DF2\u662F\u6700\u65B0";
+  function pageEpisodes(episodes, offset = 0, limit = EPISODE_PAGE_SIZE) {
+    const list = Array.isArray(episodes) ? episodes : [];
+    const off = Math.max(0, Math.floor(Number(offset) || 0));
+    const hasLimit = limit != null && limit !== "" && Number.isFinite(Number(limit));
+    const remaining = Math.max(0, list.length - off);
+    const lim = hasLimit ? Math.max(1, Math.min(MAX_EPISODE_PAGE, Math.floor(Number(limit) || EPISODE_PAGE_SIZE))) : remaining;
+    const items = list.slice(off, off + lim);
+    return {
+      items,
+      offset: off,
+      limit: hasLimit ? lim : items.length,
+      total: list.length,
+      hasMore: off + items.length < list.length,
+      nextOffset: off + items.length,
+      shown: Math.min(off + items.length, list.length)
+    };
+  }
+  function preservedRenderCount({ previousShown, previousSubId, nextSubId, nextTotal } = {}) {
+    if (previousSubId && nextSubId && String(previousSubId) !== String(nextSubId)) return 0;
+    const shown = Math.max(0, Math.floor(Number(previousShown) || 0));
+    const total = Math.max(0, Math.floor(Number(nextTotal) || 0));
+    if (!shown) return 0;
+    return Math.min(shown, total);
+  }
+  function shouldConfirmAddAll(count) {
+    return (Number(count) || 0) > ADD_ALL_CONFIRM_THRESHOLD;
+  }
+  function addAllConfirmCopy(count, cap = DEFAULT_HISTORY_INDEX_LIMIT) {
+    const n = Number(count) || 0;
+    const limit = Number(cap) || DEFAULT_HISTORY_INDEX_LIMIT;
+    return `\u5C06\u628A ${n} \u96C6\u5168\u90E8\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\uFF08\u8FFD\u52A0\u5230\u672B\u5C3E\uFF0C\u4E0D\u4F1A\u6539\u52A8\u6B63\u5728\u64AD\u653E\u7684\u987A\u5E8F\uFF09\u3002\u6570\u91CF\u8F83\u591A\uFF08\u672C\u5730\u6700\u591A\u53EF\u7D22\u5F15 ${limit} \u96C6\uFF09\uFF0C\u786E\u5B9A\u8981\u4E00\u6B21\u52A0\u5165\u6574\u8868\u5417\uFF1F\u53D6\u6D88\u5219\u4E0D\u4F1A\u52A0\u5165\u3002`;
+  }
+  function episodeLabel(ep) {
+    if (!ep) return "";
+    const t = typeof ep.title === "string" ? ep.title.trim() : "";
+    return t || (typeof ep.pubDate === "string" ? ep.pubDate : "") || "";
+  }
+  function retainedRangeCopy(range) {
+    if (!range || !range.newest || !range.oldest) return "";
+    const a = episodeLabel(range.newest);
+    const b = episodeLabel(range.oldest);
+    if (!a && !b) return "";
+    if (a === b) return `\uFF08\u5DF2\u4FDD\u7559\u300A${a}\u300B\uFF09`;
+    return `\uFF08\u5DF2\u4FDD\u7559\u4ECE\u300A${a}\u300B\u5230\u300A${b}\u300B\uFF09`;
+  }
+  function historyIndexCopy(info = {}) {
+    const status = info.status || "idle";
+    const indexed = Number(info.indexedCount) || 0;
+    const feed = Number(info.feedAvailableCount) || 0;
+    const cap = Number(info.cap) || DEFAULT_HISTORY_INDEX_LIMIT;
+    if (status === "running") {
+      return { tone: "busy", text: "\u6B63\u5728\u7D22\u5F15\u8BE5\u9891\u9053\u7684\u5386\u53F2\u8282\u76EE\u2026" };
+    }
+    if (status === "error") {
+      return { tone: "err", text: info.error ? `\u7D22\u5F15\u5931\u8D25\uFF1A${info.error}` : "\u7D22\u5F15\u5931\u8D25\uFF0C\u53EF\u4EE5\u91CD\u8BD5" };
+    }
+    if (status === "success" && info.capped) {
+      if (info.earliestKept === true || info.earliestConfirmed === true) {
+        return {
+          tone: "ok",
+          text: `\u6E90\u4E2D\u5171 ${feed} \u96C6\uFF0C\u672C\u5730\u5B89\u5168\u4E0A\u9650 ${cap}\uFF0C\u5DF2\u4FDD\u7559\u6700\u8FD1 ${Math.max(0, cap - 1)} \u96C6\u548C\u6700\u65E9\u4E00\u96C6\uFF0C\u4E2D\u95F4\u672A\u6536\u5F55`
+        };
+      }
+      return {
+        tone: "ok",
+        text: `\u6E90\u4E2D\u5171 ${feed} \u96C6\uFF0C\u672C\u5730\u5B89\u5168\u4E0A\u9650 ${cap}\uFF0C\u672A\u80FD\u786E\u8BA4\u7B2C\u4E00\u671F\uFF0C\u5DF2\u4FDD\u7559\u6700\u8FD1 ${indexed} \u96C6${retainedRangeCopy(info.retainedRange)}`
+      };
+    }
+    if (status === "success") {
+      return { tone: "ok", text: "" };
+    }
+    if (info.truncated) {
+      return {
+        tone: "muted",
+        text: `\u5F53\u524D\u4FDD\u7559\u6700\u8FD1 ${indexed} \u96C6\uFF0C\u66F4\u65E9\u7684\u53EF\u70B9\u7D22\u5F15\u5386\u53F2\u3002`
+      };
+    }
+    return { tone: "muted", text: "" };
   }
 
   // ui/lib/sanitize.js
@@ -3038,12 +3866,24 @@
 
   // ui/lib/shownoteActions.js
   var SHOWNNOTE_FOOT_CLASS = "modal__foot--episode-actions";
-  var QUEUE_ADD_LABEL2 = "\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868";
   var QUEUE_ADD_SHORT_LABEL = "\u52A0\u5165\u5217\u8868";
+  var QUEUE_IN_SHORT_LABEL = "\u5DF2\u5728\u5217\u8868";
   var PLAY_THROUGH_HINT = "\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\uFF0C\u987A\u5E8F\u64AD\u5B8C\u300C\u64AD\u5BA2\u300D\u5217\u8868";
   function shownoteFootActions(ep, opts = {}) {
     const favorited = !!(ep && ep.favorited);
     const playHint = opts.fromWaitlist ? PLAY_THROUGH_HINT : "\u64AD\u653E\u8FD9\u4E00\u96C6";
+    const queueState = opts.queueIndex ? queueButtonState(ep, opts.queueIndex, {
+      currentSongId: opts.currentSongId,
+      queueSongs: opts.queueSongs
+    }) : {
+      inQueue: false,
+      removeBlocked: false,
+      label: QUEUE_ADD_LABEL,
+      iconName: QUEUE_ADD_ICON,
+      ariaPressed: false,
+      ariaDisabled: false
+    };
+    const queueShort = queueState.inQueue ? QUEUE_IN_SHORT_LABEL : QUEUE_ADD_SHORT_LABEL;
     return [
       {
         key: "play",
@@ -3057,12 +3897,16 @@
       },
       {
         key: "queue",
-        label: QUEUE_ADD_LABEL2,
-        shortLabel: QUEUE_ADD_SHORT_LABEL,
-        ariaLabel: QUEUE_ADD_LABEL2,
-        title: QUEUE_ADD_LABEL2,
+        label: queueState.label,
+        shortLabel: queueShort,
+        ariaLabel: queueState.label,
+        title: queueState.label,
         kind: "tonal",
-        iconName: "listPlus",
+        iconName: queueState.inQueue ? QUEUE_IN_ICON : QUEUE_ADD_ICON,
+        ariaPressed: queueState.ariaPressed,
+        ariaDisabled: queueState.ariaDisabled,
+        inQueue: queueState.inQueue,
+        removeBlocked: queueState.removeBlocked,
         close: true
       },
       {
@@ -3084,73 +3928,10 @@
         ariaPressed: favorited,
         kind: "ghost",
         iconName: "star",
-        close: true
+        // Stay open so the foot can flip 收藏 ↔ 取消收藏 in place (like queue).
+        close: false
       }
     ];
-  }
-
-  // ui/views/show-note.js
-  var context = null;
-  function metaLine(ep) {
-    const bits = [];
-    const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
-    if (ms && Number.isFinite(ms)) bits.push(fmtTime(ms));
-    const show = ep.showTitle || ep.album || ep.artist;
-    if (show) bits.push(show);
-    const dur = ep.durationSec || ep.duration;
-    if (dur) bits.push(fmtSec(dur));
-    return bits.join(" \xB7 ");
-  }
-  async function openShowNote(ep, opts = {}) {
-    if (!ep) return;
-    context = ep;
-    const fromWaitlist = !!opts.fromWaitlist;
-    const body = document.createElement("div");
-    body.className = "sn-frame";
-    let note = ep.showNote || ep.description || "";
-    const hasNote = showNoteAvailable(ep);
-    if (ep.feedUrl && ep.guid && !ep.durationSec) {
-      try {
-        const pr = await api.getProgressOne(ep.feedUrl, ep.guid);
-        if (pr && pr.ok && pr.progress && pr.progress.durationSec) {
-          ep.durationSec = pr.progress.durationSec;
-        }
-      } catch (_) {
-      }
-    }
-    const safeNote = hasNote ? looksLikeHtml(note) ? sanitizeShowNote(note) : `<p>${escapeHtml(note).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br />")}</p>` : `<p class="muted">\u6682\u65E0 ShowNote\u3002\u53EF\u5728\u300C\u8BA2\u9605\u300D\u4E2D\u5237\u65B0\u8BE5\u8282\u76EE\u540E\u518D\u8BD5\u3002</p>`;
-    const html = `<div class="sn-head"><div class="sn-meta">${escapeHtml(metaLine(ep))}</div><div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div></div><div class="sn-body" id="snBody">` + safeNote + `</div>`;
-    body.innerHTML = html;
-    const [playAct, queueAct, castAct, favAct] = shownoteFootActions(ep, { fromWaitlist });
-    openModal({
-      title: "",
-      body,
-      size: "wide",
-      footClass: SHOWNNOTE_FOOT_CLASS,
-      actions: [
-        {
-          ...playAct,
-          onClick: () => {
-            playEpisode(episodePayload(ep), { fromWaitlist });
-          }
-        },
-        {
-          ...queueAct,
-          close: true,
-          onClick: () => addToQueue(ep)
-        },
-        {
-          ...castAct,
-          onClick: () => castToSpeaker(ep.songId, { prepareIfMissing: ep })
-        },
-        {
-          ...favAct,
-          onClick: () => toggleFavorite(ep, null)
-        }
-      ]
-    });
-    const snBody = body.querySelector("#snBody");
-    if (snBody) snBody.scrollTop = 0;
   }
 
   // ui/lib/clipboard.js
@@ -3186,93 +3967,6 @@
     }
   }
 
-  // ui/lib/episodePages.js
-  var EPISODE_PAGE_SIZE = 20;
-  var MAX_EPISODE_PAGE = 100;
-  var ADD_ALL_CONFIRM_THRESHOLD = 50;
-  var DEFAULT_HISTORY_INDEX_LIMIT = 2e3;
-  var HISTORY_INDEX_COMPLETE_TOAST = "\u5DF2\u6309\u6E90\u91CC\u73B0\u6709\u8282\u76EE\u6536\u5F55\uFF0C\u66F4\u65E9\u7684\u65E0\u6CD5\u627E\u56DE\u3002";
-  var REFRESH_UP_TO_DATE_TOAST = "\u5DF2\u662F\u6700\u65B0";
-  function pageEpisodes(episodes, offset = 0, limit = EPISODE_PAGE_SIZE) {
-    const list = Array.isArray(episodes) ? episodes : [];
-    const off = Math.max(0, Math.floor(Number(offset) || 0));
-    const hasLimit = limit != null && limit !== "" && Number.isFinite(Number(limit));
-    const remaining = Math.max(0, list.length - off);
-    const lim = hasLimit ? Math.max(1, Math.min(MAX_EPISODE_PAGE, Math.floor(Number(limit) || EPISODE_PAGE_SIZE))) : remaining;
-    const items = list.slice(off, off + lim);
-    return {
-      items,
-      offset: off,
-      limit: hasLimit ? lim : items.length,
-      total: list.length,
-      hasMore: off + items.length < list.length,
-      nextOffset: off + items.length,
-      shown: Math.min(off + items.length, list.length)
-    };
-  }
-  function preservedRenderCount({ previousShown, previousSubId, nextSubId, nextTotal } = {}) {
-    if (previousSubId && nextSubId && String(previousSubId) !== String(nextSubId)) return 0;
-    const shown = Math.max(0, Math.floor(Number(previousShown) || 0));
-    const total = Math.max(0, Math.floor(Number(nextTotal) || 0));
-    if (!shown) return 0;
-    return Math.min(shown, total);
-  }
-  function shouldConfirmAddAll(count) {
-    return (Number(count) || 0) > ADD_ALL_CONFIRM_THRESHOLD;
-  }
-  function addAllConfirmCopy(count, cap = DEFAULT_HISTORY_INDEX_LIMIT) {
-    const n = Number(count) || 0;
-    const limit = Number(cap) || DEFAULT_HISTORY_INDEX_LIMIT;
-    return `\u5C06\u628A ${n} \u96C6\u5168\u90E8\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\uFF08\u8FFD\u52A0\u5230\u672B\u5C3E\uFF0C\u4E0D\u4F1A\u6539\u52A8\u6B63\u5728\u64AD\u653E\u7684\u987A\u5E8F\uFF09\u3002\u6570\u91CF\u8F83\u591A\uFF08\u672C\u5730\u6700\u591A\u53EF\u7D22\u5F15 ${limit} \u96C6\uFF09\uFF0C\u786E\u5B9A\u8981\u4E00\u6B21\u52A0\u5165\u6574\u8868\u5417\uFF1F\u53D6\u6D88\u5219\u4E0D\u4F1A\u52A0\u5165\u3002`;
-  }
-  function episodeLabel(ep) {
-    if (!ep) return "";
-    const t = typeof ep.title === "string" ? ep.title.trim() : "";
-    return t || (typeof ep.pubDate === "string" ? ep.pubDate : "") || "";
-  }
-  function retainedRangeCopy(range) {
-    if (!range || !range.newest || !range.oldest) return "";
-    const a = episodeLabel(range.newest);
-    const b = episodeLabel(range.oldest);
-    if (!a && !b) return "";
-    if (a === b) return `\uFF08\u5DF2\u4FDD\u7559\u300A${a}\u300B\uFF09`;
-    return `\uFF08\u5DF2\u4FDD\u7559\u4ECE\u300A${a}\u300B\u5230\u300A${b}\u300B\uFF09`;
-  }
-  function historyIndexCopy(info = {}) {
-    const status = info.status || "idle";
-    const indexed = Number(info.indexedCount) || 0;
-    const feed = Number(info.feedAvailableCount) || 0;
-    const cap = Number(info.cap) || DEFAULT_HISTORY_INDEX_LIMIT;
-    if (status === "running") {
-      return { tone: "busy", text: "\u6B63\u5728\u7D22\u5F15\u8BE5\u9891\u9053\u7684\u5386\u53F2\u8282\u76EE\u2026" };
-    }
-    if (status === "error") {
-      return { tone: "err", text: info.error ? `\u7D22\u5F15\u5931\u8D25\uFF1A${info.error}` : "\u7D22\u5F15\u5931\u8D25\uFF0C\u53EF\u4EE5\u91CD\u8BD5" };
-    }
-    if (status === "success" && info.capped) {
-      if (info.earliestKept === true || info.earliestConfirmed === true) {
-        return {
-          tone: "ok",
-          text: `\u6E90\u4E2D\u5171 ${feed} \u96C6\uFF0C\u672C\u5730\u5B89\u5168\u4E0A\u9650 ${cap}\uFF0C\u5DF2\u4FDD\u7559\u6700\u8FD1 ${Math.max(0, cap - 1)} \u96C6\u548C\u6700\u65E9\u4E00\u96C6\uFF0C\u4E2D\u95F4\u672A\u6536\u5F55`
-        };
-      }
-      return {
-        tone: "ok",
-        text: `\u6E90\u4E2D\u5171 ${feed} \u96C6\uFF0C\u672C\u5730\u5B89\u5168\u4E0A\u9650 ${cap}\uFF0C\u672A\u80FD\u786E\u8BA4\u7B2C\u4E00\u671F\uFF0C\u5DF2\u4FDD\u7559\u6700\u8FD1 ${indexed} \u96C6${retainedRangeCopy(info.retainedRange)}`
-      };
-    }
-    if (status === "success") {
-      return { tone: "ok", text: "" };
-    }
-    if (info.truncated) {
-      return {
-        tone: "muted",
-        text: `\u5F53\u524D\u4FDD\u7559\u6700\u8FD1 ${indexed} \u96C6\uFF0C\u66F4\u65E9\u7684\u53EF\u70B9\u7D22\u5F15\u5386\u53F2\u3002`
-      };
-    }
-    return { tone: "muted", text: "" };
-  }
-
   // ui/views/channel-dialog.js
   function emptyChannelState(subId = "") {
     return {
@@ -3284,6 +3978,7 @@
       url: "",
       coverUrl: null,
       lastSuccessAt: null,
+      lastError: null,
       aboutExpanded: false,
       episodes: [],
       rendered: 0,
@@ -3451,12 +4146,24 @@
       return;
     }
     const startIdx = state2.rendered;
+    const qOpts = {
+      currentSongId: currentSongId(),
+      queueSongs: getData().queueSongs
+    };
+    const queueIndex = buildQueueIndex(qOpts.queueSongs);
     const html = page.items.map((ep, i) => {
       const idx = startIdx + i;
+      const queueState = queueButtonState(ep, queueIndex, qOpts);
       return episodeRowHtml(ep, idx, {
         showDate: true,
         actions: [
-          { act: "queue", iconName: "listPlus", title: "\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868" },
+          {
+            act: "queue",
+            iconName: queueState.iconName,
+            title: queueState.label,
+            cls: queueState.inQueue ? "is-in-queue" : "",
+            attrs: queueButtonAttrs(ep, queueIndex, qOpts)
+          },
           {
             act: "fav",
             iconName: "star",
@@ -3498,6 +4205,7 @@
     state2.url = typeof data2.url === "string" ? data2.url : state2.url || "";
     state2.coverUrl = data2.coverUrl || null;
     state2.lastSuccessAt = typeof data2.lastSuccessAt === "number" && Number.isFinite(data2.lastSuccessAt) ? data2.lastSuccessAt : null;
+    state2.lastError = typeof data2.lastError === "string" && data2.lastError ? data2.lastError : null;
     state2.episodes = (data2.episodes || []).map((ep) => ({
       ...ep,
       subscriptionId: ep.subscriptionId || subId,
@@ -3588,7 +4296,9 @@
     list.innerHTML = '<div class="empty">\u52A0\u8F7D\u4E2D\u2026</div>';
     hydrateIconSlots(body);
     const channelRefreshBtn = body.querySelector("#channelRefresh");
-    const stopRefreshUi = onFeedRefreshState((busy) => applyRefreshButtonBusy(channelRefreshBtn, busy));
+    const stopRefreshUi = onFeedRefreshState(() => {
+      applyRefreshButtonBusy(channelRefreshBtn, isChannelRefreshBusy(subId));
+    });
     paintHero(body);
     body.querySelector("#channelDescMore").addEventListener("click", () => {
       state2.aboutExpanded = !state2.aboutExpanded;
@@ -3598,6 +4308,11 @@
       const ok = await copyText(String(state2.url || ""));
       if (ok) notify("\u5DF2\u590D\u5236\u6E90\u5730\u5740", "ok");
       else notify("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u62E9\u5730\u5740\u590D\u5236", "warn");
+    });
+    const stopQueueUi = onQueueChange((index, opts) => {
+      const listEl = body.querySelector("#channelEpList");
+      if (!listEl) return;
+      repaintQueueButtons(listEl, index, opts);
     });
     openModal({
       title: "",
@@ -3610,6 +4325,10 @@
       onClose: () => {
         try {
           stopRefreshUi();
+        } catch (_) {
+        }
+        try {
+          stopQueueUi();
         } catch (_) {
         }
         resetChannelState();
@@ -3641,21 +4360,30 @@
       }
     });
     channelRefreshBtn.addEventListener("click", async () => {
-      if (isFeedRefreshing()) return;
+      if (isChannelRefreshBusy(subId)) return;
       const prevTotal = state2.total;
       const prevTop = episodeFingerprint(state2.episodes[0]);
       try {
         const r = await runFeedRefreshOne({
+          subscriptionId: subId,
           refreshOne: () => api.refreshOne(subId),
           afterRefresh: async (result) => {
             if (!result || result.noop) return;
-            if (!result.ok && (result.skipped || isSkippedBusy(result))) {
+            const wait = await awaitRefreshAccept(result, api, { subscriptionId: subId });
+            if (wait.skipped) {
               notify(REFRESH_BUSY_TOAST, "warn");
-              await trackRemoteRefreshBusy(api);
+              return;
+            }
+            if (wait.timedOut) {
+              notify(REFRESH_STILL_RUNNING_TOAST, "warn");
               return;
             }
             await loadEpisodes(body, subId, { preserve: true });
-            if (result.ok) {
+            if (state2.lastError) {
+              notify(humanizeRefreshFailure(state2.lastError), "err");
+              return;
+            }
+            if (result.ok || result.started) {
               const unchanged = state2.total === prevTotal && episodeFingerprint(state2.episodes[0]) === prevTop;
               notify(unchanged ? REFRESH_UP_TO_DATE_TOAST : "\u5DF2\u5237\u65B0\u8BE5\u9891\u9053", unchanged ? "muted" : "ok");
             } else {
@@ -3735,6 +4463,317 @@
     await loadEpisodes(body, subId);
   }
 
+  // ui/views/show-note.js
+  var context = null;
+  var unbindQueueRepaint = null;
+  var unbindPlayback = null;
+  var shownoteGen = 0;
+  function disposeShownoteQueueBindings() {
+    if (typeof unbindQueueRepaint === "function") {
+      unbindQueueRepaint();
+      unbindQueueRepaint = null;
+    }
+    if (typeof unbindPlayback === "function") {
+      unbindPlayback();
+      unbindPlayback = null;
+    }
+  }
+  function resolveEpisodeDurationSec(ep) {
+    if (!ep) return null;
+    const top = Number(ep.durationSec);
+    if (Number.isFinite(top) && top > 0) return top;
+    const fromProg = ep.progress != null ? Number(ep.progress.durationSec) : NaN;
+    if (Number.isFinite(fromProg) && fromProg > 0) return fromProg;
+    const dur = Number(ep.duration);
+    if (Number.isFinite(dur) && dur > 0) return dur;
+    return null;
+  }
+  function noteBodyOf(ep) {
+    if (!ep) return "";
+    const raw = ep.showNote || ep.description || "";
+    return typeof raw === "string" ? raw : "";
+  }
+  function hydrateEpisodeFromStore(ep) {
+    if (!ep) return ep;
+    const key = episodeKey(ep.feedUrl, ep.guid);
+    if (!key) return ep;
+    const data2 = getData();
+    for (const list of [data2.recent, data2.episodes, data2.favorites, data2.history, data2.queueSongs]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || episodeKey(item.feedUrl, item.guid) !== key) continue;
+        if (!noteBodyOf(ep) && noteBodyOf(item)) {
+          ep.showNote = item.showNote || item.description;
+          ep.hasShowNote = true;
+        }
+        if (ep.durationSec == null && item.durationSec != null) ep.durationSec = item.durationSec;
+        if (!ep.subscriptionId && item.subscriptionId) ep.subscriptionId = item.subscriptionId;
+        if (!ep.showTitle && (item.showTitle || item.album || item.artist)) {
+          ep.showTitle = item.showTitle || item.album || item.artist;
+        }
+        return ep;
+      }
+    }
+    return ep;
+  }
+  function renderShowNoteHtml(ep) {
+    const note = noteBodyOf(ep);
+    if (note.trim() || /<img\b/i.test(note)) {
+      return looksLikeHtml(note) ? sanitizeShowNote(note) : `<p>${escapeHtml(note).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br />")}</p>`;
+    }
+    if (ep && ep.hasShowNote) {
+      return `<p class="muted">\u6B63\u5728\u52A0\u8F7D ShowNote\u2026</p>`;
+    }
+    return `<p class="muted">\u6682\u65E0 ShowNote\u3002\u53EF\u5728\u300C\u8BA2\u9605\u300D\u4E2D\u5237\u65B0\u8BE5\u8282\u76EE\u540E\u518D\u8BD5\u3002</p>`;
+  }
+  function paintShownoteBody(root, ep) {
+    const snBody = root && root.querySelector ? root.querySelector("#snBody") : null;
+    if (!snBody) return;
+    snBody.innerHTML = renderShowNoteHtml(ep);
+  }
+  function resolveShownoteSubscriptionId(ep) {
+    if (!ep) return "";
+    if (ep.subscriptionId) return String(ep.subscriptionId);
+    const feed = normalizeFeedKey(ep.feedUrl);
+    if (!feed) return "";
+    const hit = (getData().subs || []).find((s) => s && normalizeFeedKey(s.url) === feed);
+    return hit && hit.id ? String(hit.id) : "";
+  }
+  function metaLineHtml(ep) {
+    const parts = [];
+    const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
+    if (ms && Number.isFinite(ms)) parts.push(`<span>${escapeHtml(fmtTime(ms))}</span>`);
+    const show = ep.showTitle || ep.album || ep.artist;
+    if (show) {
+      const subId = resolveShownoteSubscriptionId(ep);
+      parts.push(
+        subId ? `<button type="button" class="channel-link sn-channel" data-sn-channel="${escapeHtml(
+          subId
+        )}" title="\u67E5\u770B\u9891\u9053">${escapeHtml(show)}</button>` : `<span>${escapeHtml(show)}</span>`
+      );
+    }
+    const dur = resolveEpisodeDurationSec(ep);
+    if (dur) parts.push(`<span>${escapeHtml(fmtSec(dur))}</span>`);
+    return parts.join(`<span class="sn-meta-sep" aria-hidden="true"> \xB7 </span>`);
+  }
+  function paintShownoteMeta(root, ep) {
+    const meta = root && root.querySelector ? root.querySelector(".sn-meta") : null;
+    if (!meta) return;
+    meta.innerHTML = metaLineHtml(ep);
+    bindShownoteChannel(meta);
+  }
+  function bindShownoteChannel(root) {
+    if (!root) return;
+    root.querySelectorAll("[data-sn-channel]").forEach((btn) => {
+      if (btn.dataset.bound === "1") return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const id = btn.getAttribute("data-sn-channel");
+        if (!id) return;
+        closeShowNote();
+        void openChannelDialog(id);
+      });
+    });
+  }
+  function queueOpts() {
+    const data2 = getData();
+    return {
+      queueIndex: buildQueueIndex(data2.queueSongs),
+      currentSongId: currentSongId(),
+      queueSongs: data2.queueSongs
+    };
+  }
+  function paintShownoteQueueFoot() {
+    const foot = $("appModalFoot");
+    if (!foot || !context) return;
+    const opts = queueOpts();
+    repaintQueueButtons(foot, opts.queueIndex, opts);
+  }
+  function paintShownoteFavoriteFoot() {
+    const foot = $("appModalFoot");
+    if (!foot || !context) return;
+    const btn = foot.querySelector("[data-shownote-fav]");
+    if (!btn) return;
+    const favAct = shownoteFootActions(context, queueOpts()).find((a) => a.key === "favorite");
+    if (!favAct) return;
+    btn.setAttribute("aria-pressed", favAct.ariaPressed ? "true" : "false");
+    btn.setAttribute("aria-label", favAct.ariaLabel);
+    btn.title = favAct.title || favAct.ariaLabel;
+    const full = btn.querySelector(".btn-label-full");
+    const short = btn.querySelector(".btn-label-short");
+    if (full) full.textContent = favAct.label;
+    if (short) short.textContent = favAct.shortLabel;
+  }
+  async function enrichShownoteDuration(ep, body, gen) {
+    if (!ep || !ep.feedUrl || !ep.guid) return;
+    if (resolveEpisodeDurationSec(ep)) return;
+    try {
+      const pr = await api.getProgressOne(ep.feedUrl, ep.guid);
+      if (gen !== shownoteGen || context !== ep) return;
+      const next = pr && pr.ok && pr.progress ? Number(pr.progress.durationSec) : NaN;
+      if (!Number.isFinite(next) || next <= 0) return;
+      ep.durationSec = next;
+      paintShownoteMeta(body, ep);
+    } catch (_) {
+    }
+  }
+  async function enrichShownoteBody(ep, body, gen) {
+    if (!ep) return;
+    if (noteBodyOf(ep).trim() || /<img\b/i.test(noteBodyOf(ep))) return;
+    hydrateEpisodeFromStore(ep);
+    if (noteBodyOf(ep).trim() || /<img\b/i.test(noteBodyOf(ep))) {
+      if (gen !== shownoteGen || context !== ep) return;
+      paintShownoteBody(body, ep);
+      return;
+    }
+    let subId = ep.subscriptionId || "";
+    if (!subId && ep.feedUrl) {
+      const feed = normalizeFeedKey(ep.feedUrl);
+      const match = (getData().subs || []).find((s) => s && normalizeFeedKey(s.url) === feed);
+      if (match) subId = match.id;
+    }
+    if (!subId) {
+      if (gen !== shownoteGen || context !== ep) return;
+      ep.hasShowNote = false;
+      paintShownoteBody(body, ep);
+      return;
+    }
+    try {
+      const key = episodeKey(ep.feedUrl, ep.guid);
+      let found = null;
+      let offset = 0;
+      let exhausted = true;
+      for (let page = 0; page < 4; page += 1) {
+        const r = await api.getEpisodes(subId, { limit: 80, offset });
+        if (gen !== shownoteGen || context !== ep) return;
+        if (!r || !r.ok) {
+          exhausted = true;
+          break;
+        }
+        const batch = Array.isArray(r.episodes) ? r.episodes : [];
+        found = batch.find((item) => item && episodeKey(item.feedUrl || ep.feedUrl, item.guid) === key) || null;
+        if (found) break;
+        if (!r.hasMore) {
+          exhausted = true;
+          break;
+        }
+        exhausted = false;
+        const next = Number(r.nextOffset);
+        if (!Number.isFinite(next) || next <= offset) break;
+        offset = next;
+      }
+      if (found && noteBodyOf(found)) {
+        ep.showNote = found.showNote || found.description;
+        ep.hasShowNote = true;
+        if (found.durationSec != null && ep.durationSec == null) ep.durationSec = found.durationSec;
+        paintShownoteBody(body, ep);
+      } else {
+        if (exhausted || found) ep.hasShowNote = false;
+        paintShownoteBody(body, { ...ep, hasShowNote: false });
+      }
+      paintShownoteMeta(body, ep);
+    } catch (_) {
+      if (gen !== shownoteGen || context !== ep) return;
+      paintShownoteBody(body, { ...ep, hasShowNote: false });
+    }
+  }
+  function openShowNote(ep, opts = {}) {
+    if (!ep) return;
+    disposeShownoteQueueBindings();
+    shownoteGen += 1;
+    const gen = shownoteGen;
+    hydrateEpisodeFromStore(ep);
+    context = ep;
+    const fromWaitlist = !!opts.fromWaitlist;
+    const known = resolveEpisodeDurationSec(ep);
+    if (known != null && (ep.durationSec == null || ep.durationSec === "")) {
+      ep.durationSec = known;
+    }
+    const body = document.createElement("div");
+    body.className = "sn-frame";
+    const html = `<div class="sn-head"><div class="sn-meta">${metaLineHtml(ep)}</div><div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div></div><div class="sn-body" id="snBody">` + renderShowNoteHtml(ep) + `</div>`;
+    body.innerHTML = html;
+    bindShownoteChannel(body);
+    const membership = queueOpts();
+    const [playAct, queueAct, castAct, favAct] = shownoteFootActions(ep, {
+      fromWaitlist,
+      ...membership
+    });
+    const queueAttrs = queueButtonAttrs(ep, membership.queueIndex, membership);
+    const key = episodeKey(ep.feedUrl, ep.guid);
+    openModal({
+      title: "",
+      body,
+      size: "wide",
+      footClass: SHOWNNOTE_FOOT_CLASS,
+      onClose: () => {
+        disposeShownoteQueueBindings();
+        context = null;
+        shownoteGen += 1;
+      },
+      actions: [
+        {
+          ...playAct,
+          onClick: () => {
+            playEpisode(episodePayload(ep), { fromWaitlist });
+          }
+        },
+        {
+          ...queueAct,
+          attrs: queueAttrs,
+          dataset: {
+            "shownote-queue": "1",
+            ...key ? { "queue-key": key } : {},
+            ...ep.songId != null && ep.songId !== "" ? { "queue-song": String(ep.songId) } : {},
+            ...queueAct.inQueue ? { "in-queue": "1" } : {}
+          },
+          close: true,
+          onClick: async (btn) => {
+            const r = await toggleQueueMembership(ep, btn);
+            paintShownoteQueueFoot();
+            if (r && (r.blocked || r.removed || r.missing || r.already)) return true;
+            return void 0;
+          }
+        },
+        {
+          ...castAct,
+          onClick: () => castToSpeaker(ep.songId, { prepareIfMissing: ep })
+        },
+        {
+          ...favAct,
+          dataset: { "shownote-fav": "1" },
+          onClick: async (btn) => {
+            await toggleFavorite(ep, btn);
+            paintShownoteFavoriteFoot();
+            return true;
+          }
+        }
+      ]
+    });
+    unbindQueueRepaint = onQueueChange(() => {
+      paintShownoteQueueFoot();
+    });
+    unbindPlayback = onChange(() => {
+      paintShownoteQueueFoot();
+    });
+    const snBody = body.querySelector("#snBody");
+    if (snBody) snBody.scrollTop = 0;
+    if (!noteBodyOf(ep).trim() && !/<img\b/i.test(noteBodyOf(ep))) {
+      void enrichShownoteBody(ep, body, gen);
+    }
+    if (!resolveEpisodeDurationSec(ep)) {
+      void enrichShownoteDuration(ep, body, gen);
+    }
+  }
+  function closeShowNote() {
+    disposeShownoteQueueBindings();
+    context = null;
+    shownoteGen += 1;
+    closeModal();
+  }
+
   // ui/views/row-events.js
   async function defaultPlayToggle(ep, row, items, opts = {}) {
     const snap = get();
@@ -3800,7 +4839,7 @@
         ev.stopPropagation();
         closePopovers();
         if (handlers[act]) return handlers[act](ep, idx, btn);
-        if (act === "queue") await addToQueue(ep, btn);
+        if (act === "queue") await toggleQueueMembership(ep, btn);
         else if (act === "fav") await toggleFavorite(ep, btn);
       });
     });
@@ -3815,14 +4854,11 @@
       const idx = Number(btn.getAttribute("data-idx"));
       btn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
-        if (handlers[act]) {
-          const ep2 = Number.isFinite(idx) ? items[idx] : null;
-          return handlers[act](ep2, idx, btn);
-        }
-        const ep = Number.isFinite(idx) ? items[idx] : null;
         closePopovers();
+        const ep = Number.isFinite(idx) ? items[idx] : null;
+        if (handlers[act]) return handlers[act](ep, idx, btn);
         if (!ep) return;
-        if (act === "queue") await addToQueue(ep, btn);
+        if (act === "queue") await toggleQueueMembership(ep, btn);
         else if (act === "cast") await castToSpeaker(ep.songId, { prepareIfMissing: ep });
         else if (act === "fav") await toggleFavorite(ep, null);
       });
@@ -3830,6 +4866,8 @@
   }
 
   // ui/views/recent.js
+  var recentShown = 0;
+  var recentError = null;
   function recentListSignature(items) {
     if (!Array.isArray(items) || !items.length) return "empty";
     return items.map((ep) => {
@@ -3841,109 +4879,217 @@
         ep && ep.favorited ? "1" : "0",
         ep && ep.coverUrl || "",
         prog.completed ? "1" : "0",
-        prog.positionSec || 0,
         ep && (ep.pubDateMs || ep.pubDate) || ""
       ].join("	");
     }).join("\n");
   }
-  function actionsFor(ep, idx, index) {
-    const queueState = queueButtonState(ep, index);
+  function setRecentListError(msg) {
+    recentError = msg ? String(msg) : null;
+  }
+  function membershipOpts() {
+    const data2 = getData();
+    return {
+      currentSongId: currentSongId(),
+      queueSongs: data2.queueSongs
+    };
+  }
+  function actionsFor(ep, idx) {
     return moreMenuHtml(
-      [
-        {
-          key: "queue",
-          label: queueState.label,
-          iconName: queueState.iconName,
-          attrs: queueMenuAttrs(ep, index, idx)
-        },
-        { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` }
-      ],
+      [{ key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` }],
       "recent-" + idx
     );
+  }
+  function rowHtml(ep, idx, queueIndex, qOpts) {
+    const queueState = queueButtonState(ep, queueIndex, qOpts);
+    return episodeRowHtml(ep, idx, {
+      showDate: false,
+      channelLink: true,
+      actions: [
+        {
+          act: "queue",
+          iconName: queueState.iconName,
+          title: queueState.label,
+          cls: queueState.inQueue ? "is-in-queue" : "",
+          attrs: queueButtonAttrs(ep, queueIndex, qOpts)
+        },
+        {
+          act: "fav",
+          iconName: "star",
+          title: "\u6536\u85CF",
+          cls: "icon-btn--star",
+          attrs: `aria-pressed="${ep.favorited ? "true" : "false"}"`
+        }
+      ],
+      moreHtml: actionsFor(ep, idx)
+    });
+  }
+  function groupedHtml(rows, queueIndex, qOpts) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const { ep, idx } of rows) {
+      const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : 0);
+      const key = dateGroupKey(ms);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ ep, idx });
+    }
+    return Array.from(groups.entries()).map(([label, groupRows]) => {
+      const cards = groupRows.map(({ ep, idx }) => rowHtml(ep, idx, queueIndex, qOpts)).join("");
+      return `<div class="date-group"><div class="date-label">${escapeHtml(label)}</div>` + cards + `</div>`;
+    }).join("");
+  }
+  function pagerHtml(hasMore) {
+    return `<div class="recent-pager" id="recentPager"><button type="button" class="btn btn--ghost btn--sm" id="recentLoadMore"${hasMore ? "" : " hidden"}>\u52A0\u8F7D\u66F4\u591A</button></div>`;
+  }
+  function errorBannerHtml(msg) {
+    if (!msg) return "";
+    return `<div class="recent-list-error empty" id="recentListError" role="alert">${escapeHtml(msg)}</div>`;
+  }
+  function paintRecentPager(box, total) {
+    const more = box && box.querySelector("#recentLoadMore");
+    if (!more) return;
+    const hasMore = recentShown < total;
+    more.hidden = !hasMore;
+  }
+  function bindRecentLoadMore(box) {
+    const more = box.querySelector("#recentLoadMore");
+    if (!more || more.dataset.bound === "1") return;
+    more.dataset.bound = "1";
+    more.addEventListener("click", () => {
+      appendRecentPage(box, getData().recent || []);
+    });
+  }
+  function appendRecentPage(box, allItems) {
+    const items = allItems || getData().recent || [];
+    const page = pageEpisodes(items, recentShown, EPISODE_PAGE_SIZE);
+    if (!page.items.length) {
+      paintRecentPager(box, items.length);
+      return;
+    }
+    const qOpts = membershipOpts();
+    const queueIndex = buildQueueIndex(qOpts.queueSongs);
+    const startIdx = recentShown;
+    const rows = page.items.map((ep, i) => ({ ep, idx: startIdx + i }));
+    const groups = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const ms = row.ep.pubDateMs || (row.ep.pubDate ? Date.parse(row.ep.pubDate) : 0);
+      const key = dateGroupKey(ms);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    const pager = box.querySelector("#recentPager");
+    const wrapper = document.createElement("div");
+    for (const [label, groupRows] of groups.entries()) {
+      const cardsHtml = groupRows.map(({ ep, idx }) => rowHtml(ep, idx, queueIndex, qOpts)).join("");
+      const trailing = trailingDateGroup(box, pager);
+      if (trailing && trailingLabel(trailing) === label) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = cardsHtml;
+        bindRowInteractions(tmp, items);
+        while (tmp.firstChild) trailing.appendChild(tmp.firstChild);
+      } else {
+        const groupEl = document.createElement("div");
+        groupEl.className = "date-group";
+        groupEl.innerHTML = `<div class="date-label">${escapeHtml(label)}</div>${cardsHtml}`;
+        bindRowInteractions(groupEl, items);
+        wrapper.appendChild(groupEl);
+      }
+    }
+    while (wrapper.firstChild) {
+      if (pager) box.insertBefore(wrapper.firstChild, pager);
+      else box.appendChild(wrapper.firstChild);
+    }
+    recentShown = page.nextOffset;
+    paintRecentPager(box, items.length);
+  }
+  function trailingDateGroup(box, pager) {
+    const children = Array.from(box.children).filter((el2) => el2 !== pager && el2.id !== "recentListError");
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      if (children[i].classList && children[i].classList.contains("date-group")) return children[i];
+    }
+    return null;
+  }
+  function trailingLabel(groupEl) {
+    const lab = groupEl && groupEl.querySelector(".date-label");
+    return lab ? lab.textContent : "";
   }
   function renderRecent() {
     const box = $("recentList");
     if (!box) return;
     const items = getData().recent || [];
     const sig = recentListSignature(items);
-    if (box.dataset.renderSig === sig) return;
+    if (box.dataset.renderSig === sig && !recentError) {
+      return;
+    }
+    const sigChanged = box.dataset.renderSig !== sig;
     box.dataset.renderSig = sig;
     box.classList.remove("is-skeleton");
     if (!items.length) {
-      if (box.dataset.bootPending === "1") return;
-      box.innerHTML = '<div class="empty">\u8FD8\u6CA1\u6709\u66F4\u65B0\u3002\u5148\u5728\u300C\u8BA2\u9605\u300D\u91CC\u6DFB\u52A0\u9891\u9053\u3002</div>';
+      if (box.dataset.bootPending === "1" && !recentError) return;
+      recentShown = 0;
+      const emptyMsg = recentError ? recentError : "\u8FD8\u6CA1\u6709\u66F4\u65B0\u3002\u5148\u5728\u300C\u8BA2\u9605\u300D\u91CC\u6DFB\u52A0\u9891\u9053\u3002";
+      box.innerHTML = `<div class="empty${recentError ? " recent-list-error" : ""}"${recentError ? ' role="alert"' : ""}>${escapeHtml(emptyMsg)}</div>`;
       return;
     }
     delete box.dataset.bootPending;
-    const queueIndex = buildQueueIndex(getData().queueSongs);
-    const groups = /* @__PURE__ */ new Map();
-    items.forEach((ep, idx) => {
-      const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : 0);
-      const key = dateGroupKey(ms);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ ep, idx });
-    });
-    box.innerHTML = Array.from(groups.entries()).map(([label, rows]) => {
-      const cards = rows.map(({ ep, idx }) => {
-        const queueState = queueButtonState(ep, queueIndex);
-        return episodeRowHtml(ep, idx, {
-          showDate: false,
-          channelLink: true,
-          actions: [
-            {
-              act: "queue",
-              iconName: queueState.iconName,
-              title: queueState.label,
-              cls: queueState.inQueue ? "is-in-queue" : "",
-              attrs: queueButtonAttrs(ep, queueIndex)
-            },
-            {
-              act: "fav",
-              iconName: "star",
-              title: "\u6536\u85CF",
-              cls: "icon-btn--star",
-              attrs: `aria-pressed="${ep.favorited ? "true" : "false"}"`
-            }
-          ],
-          moreHtml: actionsFor(ep, idx, queueIndex)
-        });
-      }).join("");
-      return `<div class="date-group"><div class="date-label">${escapeHtml(label)}</div>` + cards + `</div>`;
-    }).join("");
+    if (sigChanged || recentShown <= 0) recentShown = 0;
+    const qOpts = membershipOpts();
+    const queueIndex = buildQueueIndex(qOpts.queueSongs);
+    const page = pageEpisodes(items, 0, EPISODE_PAGE_SIZE);
+    const initial = page.items.map((ep, idx) => ({ ep, idx }));
+    recentShown = page.nextOffset;
+    const err = recentError;
+    recentError = null;
+    box.innerHTML = (err ? errorBannerHtml(err) : "") + groupedHtml(initial, queueIndex, qOpts) + pagerHtml(page.hasMore);
     bindRowInteractions(box, items);
+    bindRecentLoadMore(box);
   }
-  var unbindQueueRepaint = null;
+  var unbindQueueRepaint2 = null;
   function bindRecentQueueState() {
-    if (unbindQueueRepaint) return;
-    unbindQueueRepaint = onQueueChange((index) => {
+    if (unbindQueueRepaint2) return;
+    unbindQueueRepaint2 = onQueueChange((index, opts) => {
       const box = $("recentList");
       if (!box) return;
-      repaintQueueButtons(box, index);
+      repaintQueueButtons(box, index, opts);
     });
   }
+  function noteRecentFailure(err, fallback) {
+    const msg = humanizeRefreshFailure(err, fallback || "\u52A0\u8F7D\u5931\u8D25");
+    setRecentListError(msg);
+    const box = $("recentList");
+    if (!box) return;
+    delete box.dataset.renderSig;
+    renderRecent();
+  }
   function requestFeedRefresh({ quietBusy = false } = {}) {
-    if (isFeedRefreshing()) return Promise.resolve({ noop: true });
+    if (isFullRefreshBusy()) return Promise.resolve({ noop: true });
     return runFeedRefresh({
       refreshAll: () => wrapRefreshCall(() => api.refreshAll()),
       afterRefresh: async (r) => {
         if (!r || r.noop) return;
-        if (!r.ok && (r.skipped || isSkippedBusy(r))) {
+        const wait = await awaitRefreshAccept(r, api);
+        if (wait.skipped) {
           if (!quietBusy) notify(REFRESH_BUSY_TOAST, "warn");
-          await trackRemoteRefreshBusy(api);
           return;
         }
-        if (r.started) {
-          const wait = await waitUntilFeedRefreshIdle(api);
-          if (wait.timedOut) {
-            if (!quietBusy) notify(REFRESH_STILL_RUNNING_TOAST, "warn");
-            return;
-          }
+        if (wait.timedOut) {
+          if (!quietBusy) notify(REFRESH_STILL_RUNNING_TOAST, "warn");
+          return;
         }
-        await reloadRecent();
-        await reloadSubs();
-        markFeedSynced();
+        try {
+          await reloadRecent();
+          await reloadSubs();
+          markFeedSynced();
+          setRecentListError(null);
+        } catch (e) {
+          if (!quietBusy) {
+            notify(humanizeRefreshFailure(e, "\u5237\u65B0\u540E\u8BFB\u53D6\u66F4\u65B0\u5931\u8D25"), "err");
+            noteRecentFailure(e, "\u5237\u65B0\u540E\u8BFB\u53D6\u66F4\u65B0\u5931\u8D25");
+          }
+          return;
+        }
         if (!quietBusy && r.ok === false && !r.started && !isSkippedBusy(r)) {
-          notify(humanizeRefreshFailure(r, "\u90E8\u5206\u5237\u65B0\u5931\u8D25"), "warn");
+          const msg = humanizeRefreshFailure(r, "\u90E8\u5206\u5237\u65B0\u5931\u8D25");
+          notify(msg, "warn");
+          noteRecentFailure(r, "\u90E8\u5206\u5237\u65B0\u5931\u8D25");
         }
       }
     });
@@ -3952,12 +5098,13 @@
     const btn = $("btnRecentRefresh");
     const hint = $("recentRefreshHint");
     if (!btn) return;
-    onFeedRefreshState((busy) => {
+    onFeedRefreshState(() => {
+      const busy = isFullRefreshBusy();
       applyRefreshButtonBusy(btn, busy);
       applyRefreshHint(hint, busy);
     });
     btn.addEventListener("click", async () => {
-      if (isFeedRefreshing()) return;
+      if (isFullRefreshBusy()) return;
       try {
         const r = await requestFeedRefresh({ quietBusy: false });
         if (r && r.noop) return;
@@ -3969,6 +5116,7 @@
           return;
         }
         notify(humanizeRefreshFailure(e), "err");
+        noteRecentFailure(e, "\u5237\u65B0\u5931\u8D25");
       }
     });
   }
@@ -3980,6 +5128,13 @@
     return items.filter(
       (ep) => matchesQuery(ep.title, query) || matchesQuery(ep.showTitle, query)
     );
+  }
+  function membershipOpts2() {
+    const data2 = getData();
+    return {
+      currentSongId: currentSongId(),
+      queueSongs: data2.queueSongs
+    };
   }
   function renderFavorites() {
     const box = $("favList");
@@ -3996,17 +5151,12 @@
       syncClearButton();
       return;
     }
-    const queueIndex = buildQueueIndex(getData().queueSongs);
+    const qOpts = membershipOpts2();
+    const queueIndex = buildQueueIndex(qOpts.queueSongs);
     box.innerHTML = items.map((ep, idx) => {
-      const queueState = queueButtonState(ep, queueIndex);
+      const queueState = queueButtonState(ep, queueIndex, qOpts);
       const more = moreMenuHtml(
         [
-          {
-            key: "queue",
-            label: queueState.label,
-            iconName: queueState.iconName,
-            attrs: queueMenuAttrs(ep, queueIndex, idx)
-          },
           { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
           { key: "unfav", label: "\u53D6\u6D88\u6536\u85CF", iconName: "star", danger: true, attrs: `data-idx="${idx}"` }
         ],
@@ -4021,7 +5171,7 @@
             iconName: queueState.iconName,
             title: queueState.label,
             cls: queueState.inQueue ? "is-in-queue" : "",
-            attrs: queueButtonAttrs(ep, queueIndex)
+            attrs: queueButtonAttrs(ep, queueIndex, qOpts)
           }
         ],
         moreHtml: more
@@ -4029,8 +5179,9 @@
     }).join("");
     bindRowInteractions(box, items, {
       unfav: async (ep) => {
+        closePopovers();
+        if (!ep) return;
         await toggleFavorite({ ...ep, favorited: true }, null);
-        await reloadFavorites();
         renderFavorites();
       }
     });
@@ -4040,13 +5191,13 @@
     const clear = $("favSearchClear");
     if (clear) clear.classList.toggle("hidden", !query.trim());
   }
-  var unbindQueueRepaint2 = null;
+  var unbindQueueRepaint3 = null;
   function bindFavoritesQueueState() {
-    if (unbindQueueRepaint2) return;
-    unbindQueueRepaint2 = onQueueChange((index) => {
+    if (unbindQueueRepaint3) return;
+    unbindQueueRepaint3 = onQueueChange((index, opts) => {
       const box = $("favList");
       if (!box) return;
-      repaintQueueButtons(box, index);
+      repaintQueueButtons(box, index, opts);
     });
   }
   function bindFavoritesToolbar() {
@@ -4150,9 +5301,9 @@
         [
           {
             key: "refresh",
-            label: isFeedRefreshing() ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL,
+            label: isChannelRefreshBusy(s.id) ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL,
             iconName: "rotateCcw",
-            attrs: `data-idx="${idx}"`
+            attrs: `data-idx="${idx}" data-sub-id="${escapeHtml(s.id)}"`
           },
           {
             key: "index-history",
@@ -4238,21 +5389,31 @@
           ev.stopPropagation();
           closePopovers();
           if (act === "refresh") {
-            if (isFeedRefreshing()) return;
+            if (isChannelRefreshBusy(sub.id)) return;
             try {
               const r = await runFeedRefreshOne({
+                subscriptionId: sub.id,
                 refreshOne: () => api.refreshOne(sub.id),
                 afterRefresh: async (result) => {
                   if (!result || result.noop) return;
-                  if (!result.ok && (result.skipped || isSkippedBusy(result))) {
+                  const wait = await awaitRefreshAccept(result, api, { subscriptionId: sub.id });
+                  if (wait.skipped) {
                     notify(REFRESH_BUSY_TOAST, "warn");
-                    await trackRemoteRefreshBusy(api);
                     return;
                   }
-                  if (result.ok) {
+                  if (wait.timedOut) {
+                    notify(REFRESH_STILL_RUNNING_TOAST, "warn");
+                    return;
+                  }
+                  await reloadSubs();
+                  renderSubs();
+                  const fresh = (getData().subs || []).find((s) => s.id === sub.id);
+                  if (fresh && fresh.lastError) {
+                    notify(humanizeRefreshFailure(fresh.lastError), "err");
+                    return;
+                  }
+                  if (result.ok || result.started) {
                     notify("\u5DF2\u5237\u65B0\uFF08\u672A\u6539\u64AD\u653E\u5217\u8868\uFF09", "ok");
-                    await reloadSubs();
-                    renderSubs();
                   } else {
                     notify(humanizeRefreshFailure(result), "err");
                   }
@@ -4319,8 +5480,14 @@
     await openChannelDialog(id);
   }
   function bindSubsToolbar() {
-    onFeedRefreshState((busy) => {
-      applyRefreshMenuBusy(document.getElementById("subList") || document, busy);
+    onFeedRefreshState(() => {
+      const root = document.getElementById("subList") || document;
+      const busyIds = [];
+      root.querySelectorAll('[data-more-act="refresh"][data-sub-id]').forEach((el2) => {
+        const id = el2.getAttribute("data-sub-id");
+        if (id && isChannelRefreshBusy(id)) busyIds.push(id);
+      });
+      applyRefreshMenuBusy(root, busyIds);
     });
     const input = $("subSearch");
     const clear = $("subSearchClear");
@@ -5089,8 +6256,15 @@
       const lockedId = currentFrontLock();
       const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
       const lead = pending ? `<span class="q-pending-lead" aria-hidden="true"></span>` : selectState2.mode ? `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${selected ? "checked" : ""} aria-label="\u9009\u62E9" />` : frontLocked ? `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>` : `<span class="drag-handle" title="\u62D6\u62FD\u6392\u5E8F" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
+      const canFav = !!(s.feedUrl && s.guid);
       const more = pending ? "" : moreMenuHtml(
         [
+          {
+            key: "fav",
+            label: s.favorited ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
+            iconName: "star",
+            attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`
+          },
           { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
           {
             key: "remove",
@@ -5107,7 +6281,8 @@
           ...s,
           songId: s.id,
           durationSec: s.duration,
-          showTitle: s.artist || s.album || ""
+          showTitle: s.artist || s.album || "",
+          progress: s.progress || null
         },
         idx,
         {
@@ -5116,15 +6291,7 @@
           pending,
           fromWaitlist: true,
           leadHtml: lead,
-          actions: [
-            {
-              act: "fav",
-              iconName: "star",
-              title: "\u6536\u85CF",
-              cls: "icon-btn--star",
-              attrs: `aria-pressed="${s.favorited ? "true" : "false"}" ` + (pending || !(s.feedUrl && s.guid) ? "disabled" : "")
-            }
-          ],
+          actions: [],
           moreHtml: pending || selectState2.mode ? "" : more
         }
       );
@@ -6129,7 +7296,6 @@
   }
 
   // ui/views/history.js
-  var COMPLETED_NEAR_END_SEC = 3;
   var query2 = "";
   var filter = "all";
   var selectState3 = { mode: false, keys: /* @__PURE__ */ new Set() };
@@ -6147,7 +7313,7 @@
     if (entry && entry.completed) return true;
     const pos = Number(entry && entry.positionSec) || 0;
     const dur = Number(entry && entry.durationSec) || 0;
-    return dur > 0 && pos >= dur - COMPLETED_NEAR_END_SEC;
+    return isNearEnd(pos, dur);
   }
   function withEpisodeMeta(entry) {
     return enrichHistoryEntry(entry, getData().subs || []);
@@ -6228,19 +7394,17 @@
     }
     const rows = items.map(toRowItem);
     const subs = getData().subs || [];
-    const queueIndex = buildQueueIndex(getData().queueSongs);
+    const qOpts = {
+      currentSongId: currentSongId(),
+      queueSongs: getData().queueSongs
+    };
+    const queueIndex = buildQueueIndex(qOpts.queueSongs);
     box.innerHTML = rows.map((entry, idx) => {
       const key = entryKey(entry);
       const lead = selectState3.mode ? `<input type="checkbox" class="sel-box" data-sel-key="${escapeHtml(key)}" ${selectState3.keys.has(key) ? "checked" : ""} aria-label="\u9009\u62E9" />` : "";
-      const queueState = queueButtonState(entry, queueIndex);
+      const queueState = queueButtonState(entry, queueIndex, qOpts);
       const more = moreMenuHtml(
         [
-          {
-            key: "queue",
-            label: queueState.label,
-            iconName: queueState.iconName,
-            attrs: queueMenuAttrs(entry, queueIndex, idx)
-          },
           { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
           {
             key: "remove-history",
@@ -6261,6 +7425,13 @@
         }),
         leadHtml: lead,
         actions: selectState3.mode ? [] : [
+          {
+            act: "queue",
+            iconName: queueState.iconName,
+            title: queueState.label,
+            cls: queueState.inQueue ? "is-in-queue" : "",
+            attrs: queueButtonAttrs(entry, queueIndex, qOpts)
+          },
           {
             act: "fav",
             iconName: "star",
@@ -6313,13 +7484,13 @@
     });
     syncSelectUi2();
   }
-  var unbindQueueRepaint3 = null;
+  var unbindQueueRepaint4 = null;
   function bindHistoryQueueState() {
-    if (unbindQueueRepaint3) return;
-    unbindQueueRepaint3 = onQueueChange((index) => {
+    if (unbindQueueRepaint4) return;
+    unbindQueueRepaint4 = onQueueChange((index, opts) => {
       const box = $("historyList");
       if (!box) return;
-      repaintQueueButtons(box, index);
+      repaintQueueButtons(box, index, opts);
     });
   }
   function bindHistoryToolbar() {
@@ -6591,6 +7762,7 @@
     setProgressCapable(true);
     onChange((snap) => {
       paintRows(snap);
+      refreshQueueMembershipButtons();
       refreshBackToTopTargets();
     });
     const caps2 = await getCapabilities();

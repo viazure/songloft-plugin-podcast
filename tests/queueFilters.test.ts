@@ -11,6 +11,19 @@ describe("pickPlayedSongIds", () => {
     expect(ids).toEqual([1]);
   });
 
+  it("treats near-end with healed episode duration as played", () => {
+    // Progress duration poisoned by next track (2:07:03) while episode is ~32:21.
+    const ids = pickPlayedSongIds([
+      {
+        id: 7,
+        duration: 1941,
+        progress: { positionSec: 1939, durationSec: 7623, completed: false },
+      },
+      { id: 8, duration: 3600, progress: { positionSec: 10, durationSec: 3600, completed: false } },
+    ]);
+    expect(ids).toEqual([7]);
+  });
+
   it("also honours completed progress rows keyed by lastSongId", () => {
     const ids = pickPlayedSongIds(
       [{ id: 7 }, { id: 8 }, { id: 9 }],

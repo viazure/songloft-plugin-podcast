@@ -13,14 +13,70 @@
 import type { PlayEvent } from "@songloft/plugin-sdk";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
 import { usableCoverUrl } from "./coverUrl";
+import { removeFromPodcastQueue } from "./podcastQueue";
+import { resumeSeekSec } from "./progressMath";
 import {
+  getProgress,
+  isNearEnd,
   recordHistory,
   rememberSongMapping,
+  resolveDurationSec,
   touchHistoryProgress,
   upsertProgress,
 } from "./store";
 
 const DEDUPE_MS = 2500;
+const RESUME_RETRY = 5;
+const RESUME_GAP_MS = 400;
+
+type HostPlayer = {
+  seek?: (seconds: number) => unknown | Promise<unknown>;
+  getState?: () =>
+    | Promise<{ current_time?: number; current_song?: { id?: number } | null }>
+    | { current_time?: number; current_song?: { id?: number } | null };
+};
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function hostPlayer(): HostPlayer | null {
+  const p = (songloft as { player?: HostPlayer }).player;
+  return p && typeof p.seek === "function" ? p : null;
+}
+
+/**
+ * After host auto-advance / bar play, seek saved mid-progress.
+ * Retries because seek often no-ops until the new track has actually loaded.
+ */
+async function resumePlaybackPosition(songId: number): Promise<void> {
+  const player = hostPlayer();
+  if (!player || typeof player.seek !== "function") return;
+
+  const id = await resolveEpisodeIdentity(songId, { remember: true });
+  if (!id) return;
+  const prog = await getProgress(id.feedUrl, id.guid);
+  const target = resumeSeekSec(prog, id.durationSec ?? prog?.durationSec ?? null);
+  if (target == null) return;
+
+  for (let i = 0; i < RESUME_RETRY; i++) {
+    await sleep(i === 0 ? 500 : RESUME_GAP_MS);
+    try {
+      await player.seek(target);
+      if (typeof player.getState !== "function") return;
+      const st = await player.getState();
+      const curId = st && st.current_song && st.current_song.id;
+      if (curId != null && Number(curId) !== Number(songId)) return;
+      const t = st && typeof st.current_time === "number" ? st.current_time : 0;
+      if (t >= target - 3) {
+        songloft.log.info(`[podcast] resumed songId=${songId} @ ${Math.round(target)}s`);
+        return;
+      }
+    } catch (e) {
+      songloft.log.warn(`[podcast] resume seek songId=${songId}: ${String(e ?? "")}`);
+    }
+  }
+}
 
 type DedupeKey = string;
 const recent = new Map<DedupeKey, number>();
@@ -42,7 +98,39 @@ function dedupe(key: DedupeKey, now: number): boolean {
   return false;
 }
 
+/** When the host advances to the next track, complete+drop the previous if near end. */
+async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
+  const prev = await resolveEpisodeIdentity(prevSongId, { remember: true });
+  if (!prev) return;
+  const prog = await getProgress(prev.feedUrl, prev.guid);
+  const pos = prog ? prog.positionSec : 0;
+  // Prefer episode/song duration — progress.durationSec may be poisoned by the next track.
+  // If position already passed a too-short episode duration, keep the longer value.
+  const dur = resolveDurationSec(prog?.durationSec, prev.durationSec, pos);
+  // Position must actually be near the end — sticky completed alone is not enough.
+  if (!isNearEnd(pos, dur)) return;
+
+  await upsertProgress({
+    feedUrl: prev.feedUrl,
+    guid: prev.guid,
+    completed: true,
+    positionSec: dur && dur > 0 ? dur : pos,
+    durationSec: dur ?? undefined,
+    lastSongId: prevSongId,
+    lastPlayedAt: Date.now(),
+  }).catch(() => {});
+
+  try {
+    await removeFromPodcastQueue(songloft.playlists, [prevSongId]);
+  } catch (e) {
+    songloft.log.warn(
+      `[podcast] advance auto-remove songId=${prevSongId} failed: ${String(e ?? "")}`
+    );
+  }
+}
+
 async function applyPlay(songId: number, at: number): Promise<void> {
+  const prevId = lastSongId;
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) {
     songloft.log.info(`[podcast] play event songId=${songId}: no feedUrl+guid — skip write`);
@@ -74,7 +162,19 @@ async function applyPlay(songId: number, at: number): Promise<void> {
     durationSec: id.durationSec ?? undefined,
   }).catch(() => {});
 
+  if (prevId != null && prevId !== songId) {
+    await completePreviousIfNearEnd(prevId).catch(() => {});
+  }
+
   lastSongId = songId;
+
+  // New track (or first play this session): restore bookmark. Same-song pause/play
+  // keeps prevId === songId and must not jump back to an old bookmark.
+  if (prevId == null || prevId !== songId) {
+    void resumePlaybackPosition(songId).catch((e) => {
+      songloft.log.warn(`[podcast] resumePlaybackPosition: ${String(e ?? "")}`);
+    });
+  }
 }
 
 async function applyFinish(songId: number): Promise<void> {
@@ -115,6 +215,15 @@ async function applyFinish(songId: number): Promise<void> {
     completed: true,
     positionSec: durationSec && durationSec > 0 ? durationSec : undefined,
   }).catch(() => {});
+
+  // Auto-drop from「播客」so users need not tap「移除已听完」after each episode.
+  try {
+    await removeFromPodcastQueue(songloft.playlists, [songId]);
+  } catch (e) {
+    songloft.log.warn(
+      `[podcast] finish auto-remove songId=${songId} failed: ${String(e ?? "")}`
+    );
+  }
 }
 
 async function applySkip(songId: number): Promise<void> {

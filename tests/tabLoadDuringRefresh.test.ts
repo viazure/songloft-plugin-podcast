@@ -34,7 +34,10 @@ describe("tab loads stay independent of feed refresh", () => {
   });
 
   it("wires the recent refresh button to the shared busy emitter", () => {
-    expect(recent).toMatch(/onFeedRefreshState\(\(busy\) => \{[\s\S]*applyRefreshButtonBusy\(btn, busy\)/);
+    expect(recent).toMatch(
+      /onFeedRefreshState\(\(\) => \{[\s\S]*isFullRefreshBusy\(\)[\s\S]*applyRefreshButtonBusy\(btn, busy\)/
+    );
     expect(recent).toMatch(/requestFeedRefresh/);
   });
 });
+

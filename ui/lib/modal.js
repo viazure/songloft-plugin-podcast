@@ -136,6 +136,28 @@ export function openModal(opts = {}) {
     if (action.ariaPressed != null) {
       btn.setAttribute("aria-pressed", action.ariaPressed ? "true" : "false");
     }
+    if (action.ariaDisabled != null) {
+      btn.setAttribute("aria-disabled", action.ariaDisabled ? "true" : "false");
+    }
+    if (action.dataset && typeof action.dataset === "object") {
+      for (const [k, v] of Object.entries(action.dataset)) {
+        if (v == null || v === "") continue;
+        btn.setAttribute(`data-${k}`, String(v));
+      }
+    }
+    if (typeof action.attrs === "string" && action.attrs.trim()) {
+      // Trusted internal attrs (queue markers); not user HTML.
+      const tmp = document.createElement("div");
+      tmp.innerHTML = `<button ${action.attrs}></button>`;
+      const probe = tmp.firstElementChild;
+      if (probe) {
+        for (const attr of probe.attributes) {
+          if (attr.name === "type") continue;
+          btn.setAttribute(attr.name, attr.value);
+        }
+      }
+    }
+    if (action.inQueue) btn.classList.add("is-in-queue");
     const iconHtml = action.iconName ? icon(action.iconName, 15) : "";
     if (action.shortLabel) {
       btn.innerHTML =
@@ -147,9 +169,11 @@ export function openModal(opts = {}) {
     }
     btn.addEventListener("click", async () => {
       if (action.onClick) {
-        const keepOpen = await action.onClick();
+        const keepOpen = await action.onClick(btn);
         if (keepOpen === true) return;
       }
+      // Live attribute wins over the snapshot taken when the foot was built.
+      if (btn.getAttribute("aria-disabled") === "true") return;
       const shouldClose = action.close !== false;
       if (shouldClose) closeModal(action.value);
     });

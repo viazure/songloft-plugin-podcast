@@ -30,11 +30,19 @@ describe("refresh busy UX copy and wiring", () => {
     expect(css).not.toMatch(/\.icon-btn\.is-refreshing\s*\{[^}]*pointer-events:\s*none/s);
     expect(html).toMatch(/id="recentRefreshHint"/);
     expect(recent).toMatch(/applyRefreshHint/);
-    expect(recent).toMatch(/if \(isFeedRefreshing\(\)\) return/);
+    expect(recent).toMatch(/isFullRefreshBusy/);
     expect(channel).toMatch(/runFeedRefreshOne/);
+    expect(channel).toMatch(/isChannelRefreshBusy/);
+    expect(channel).toMatch(/subscriptionId:\s*subId/);
+    expect(channel).toMatch(/awaitRefreshAccept/);
     expect(subs).toMatch(/REFRESH_MENU_BUSY_LABEL/);
     expect(subs).toMatch(/applyRefreshMenuBusy/);
     expect(subs).toMatch(/runFeedRefreshOne/);
+    expect(subs).toMatch(/subscriptionId:\s*sub\.id/);
+    expect(subs).toMatch(/awaitRefreshAccept/);
+    expect(feed).toMatch(/export async function awaitRefreshAccept/);
+    expect(feed).toMatch(/waitUntilFullRefreshIdle/);
+    expect(feed).toMatch(/waitUntilSubscriptionRefreshIdle/);
   });
 });
 

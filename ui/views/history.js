@@ -1,7 +1,7 @@
 /** 「历史」tab（页内标题「收听历史」）: 你听过的记录，不是频道新上架. */
 
 import { $, escapeHtml, setHidden } from "../lib/dom.js";
-import { matchesQuery } from "../lib/format.js";
+import { matchesQuery, isNearEnd } from "../lib/format.js";
 import { getData } from "../lib/store.js";
 import { enrichHistoryEntry } from "../lib/episodeMeta.js";
 import { setButtonIcon } from "../lib/icons.js";
@@ -9,10 +9,11 @@ import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
 import { bindHistoryCoverRoot, channelCoverFromSubs, historyCoverHtml } from "../lib/historyCover.js";
 import {
   buildQueueIndex,
+  queueButtonAttrs,
   queueButtonState,
-  queueMenuAttrs,
   repaintQueueButtons,
 } from "../lib/queueMembership.js";
+import * as Playback from "../lib/playback.js";
 import { bindRowInteractions } from "./row-events.js";
 import {
   batchDeleteHistoryItems,
@@ -23,12 +24,6 @@ import {
   setHistoryChangeHandler,
   notify,
 } from "../lib/actions.js";
-
-/**
- * "已听完" matches the list badge / progress SoT:
- * sticky `completed`, or position within COMPLETED_NEAR_END_SEC (3s) of duration.
- */
-const COMPLETED_NEAR_END_SEC = 3;
 
 let query = "";
 /** @type {"all" | "completed"} */
@@ -47,11 +42,12 @@ function entryKey(entry) {
   return `${entry.feedUrl}::${entry.guid}`;
 }
 
+/** "已听完" matches list badge / progress SoT (30s or ≥95%). */
 function isCompletedEntry(entry) {
   if (entry && entry.completed) return true;
   const pos = Number(entry && entry.positionSec) || 0;
   const dur = Number(entry && entry.durationSec) || 0;
-  return dur > 0 && pos >= dur - COMPLETED_NEAR_END_SEC;
+  return isNearEnd(pos, dur);
 }
 
 function withEpisodeMeta(entry) {
@@ -154,7 +150,11 @@ export function renderHistory() {
 
   const rows = items.map(toRowItem);
   const subs = getData().subs || [];
-  const queueIndex = buildQueueIndex(getData().queueSongs);
+  const qOpts = {
+    currentSongId: Playback.currentSongId(),
+    queueSongs: getData().queueSongs,
+  };
+  const queueIndex = buildQueueIndex(qOpts.queueSongs);
 
   box.innerHTML = rows
     .map((entry, idx) => {
@@ -165,15 +165,10 @@ export function renderHistory() {
           } aria-label="选择" />`
         : "";
 
-      const queueState = queueButtonState(entry, queueIndex);
+      const queueState = queueButtonState(entry, queueIndex, qOpts);
+      // Queue membership is the inline icon only; 更多 keeps cast / remove.
       const more = moreMenuHtml(
         [
-          {
-            key: "queue",
-            label: queueState.label,
-            iconName: queueState.iconName,
-            attrs: queueMenuAttrs(entry, queueIndex, idx),
-          },
           { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
           {
             key: "remove-history",
@@ -196,6 +191,13 @@ export function renderHistory() {
         actions: selectState.mode
           ? []
           : [
+              {
+                act: "queue",
+                iconName: queueState.iconName,
+                title: queueState.label,
+                cls: queueState.inQueue ? "is-in-queue" : "",
+                attrs: queueButtonAttrs(entry, queueIndex, qOpts),
+              },
               {
                 act: "fav",
                 iconName: "star",
@@ -253,14 +255,14 @@ export function renderHistory() {
   syncSelectUi();
 }
 
-/** In-place queue button state (history rows only expose it in the 更多 menu). */
+/** In-place queue button state (no full list re-render). */
 let unbindQueueRepaint = null;
 export function bindHistoryQueueState() {
   if (unbindQueueRepaint) return;
-  unbindQueueRepaint = onQueueChange((index) => {
+  unbindQueueRepaint = onQueueChange((index, opts) => {
     const box = $("historyList");
     if (!box) return;
-    repaintQueueButtons(box, index);
+    repaintQueueButtons(box, index, opts);
   });
 }
 

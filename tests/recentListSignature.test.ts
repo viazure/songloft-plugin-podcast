@@ -27,12 +27,18 @@ describe("recentListSignature", () => {
     expect(a).toBe(b);
   });
 
-  it("changes when title, favorite, cover, progress or identity changes", () => {
+  it("stays stable when only live positionSec changes (paging must not reset)", () => {
+    const a = recentListSignature([ep({ progress: { positionSec: 0, completed: false } })]);
+    const b = recentListSignature([ep({ progress: { positionSec: 90, completed: false } })]);
+    expect(a).toBe(b);
+  });
+
+  it("changes when title, favorite, cover, completed or identity changes", () => {
     const base = recentListSignature([ep()]);
     expect(recentListSignature([ep({ title: "改了" })])).not.toBe(base);
     expect(recentListSignature([ep({ favorited: true })])).not.toBe(base);
     expect(recentListSignature([ep({ coverUrl: "https://img.example/b.jpg" })])).not.toBe(base);
-    expect(recentListSignature([ep({ progress: { positionSec: 30, completed: false } })])).not.toBe(
+    expect(recentListSignature([ep({ progress: { positionSec: 0, completed: true } })])).not.toBe(
       base
     );
     expect(recentListSignature([ep({ guid: "other" })])).not.toBe(base);

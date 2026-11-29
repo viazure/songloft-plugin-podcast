@@ -3,13 +3,17 @@ import {
   REFRESH_BUSY_TOAST,
   __resetFeedRefreshForTests,
   applyRefreshButtonBusy,
+  awaitRefreshAccept,
   humanizeRefreshFailure,
+  isChannelRefreshBusy,
   isFeedRefreshing,
+  isFullRefreshBusy,
   isSkippedBusy,
   onFeedRefreshState,
   runFeedRefresh,
   runFeedRefreshOne,
-  waitUntilFeedRefreshIdle,
+  waitUntilFullRefreshIdle,
+  waitUntilSubscriptionRefreshIdle,
 } from "../ui/lib/feedRefresh.js";
 
 afterEach(() => {
@@ -17,7 +21,7 @@ afterEach(() => {
 });
 
 describe("runFeedRefresh", () => {
-  it("returns noop when a refresh is already in flight instead of starting another", async () => {
+  it("returns noop when a full refresh is already in flight instead of starting another", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => {
       release = r;
@@ -28,12 +32,12 @@ describe("runFeedRefresh", () => {
     });
     const p1 = runFeedRefresh({ refreshAll });
     const p2 = runFeedRefresh({ refreshAll });
-    expect(isFeedRefreshing()).toBe(true);
+    expect(isFullRefreshBusy()).toBe(true);
     expect(refreshAll).toHaveBeenCalledTimes(1);
     await expect(p2).resolves.toEqual({ noop: true });
     release();
     await p1;
-    expect(isFeedRefreshing()).toBe(false);
+    expect(isFullRefreshBusy()).toBe(false);
   });
 
   it("clears busy after refreshAll throws a real error", async () => {
@@ -64,12 +68,12 @@ describe("runFeedRefresh", () => {
     expect(humanizeRefreshFailure(result)).not.toMatch(/skipped_busy/);
   });
 
-  it("waits for refreshBusy to clear when the accept path returns started", async () => {
-    let busy = true;
+  it("waits for refreshFull to clear when the accept path returns started", async () => {
+    let full = true;
     const api = {
       status: vi.fn(async () => {
-        const snapshot = { refreshBusy: busy };
-        busy = false;
+        const snapshot = { refreshBusy: full, refreshFull: full, refreshOneIds: [] as string[] };
+        full = false;
         return snapshot;
       }),
     };
@@ -77,7 +81,7 @@ describe("runFeedRefresh", () => {
     await runFeedRefresh({
       refreshAll: async () => ({ ok: true, started: true }),
       afterRefresh: async (r) => {
-        const wait = await waitUntilFeedRefreshIdle(api, { pollMs: 1, timeoutMs: 1000 });
+        const wait = await waitUntilFullRefreshIdle(api, { pollMs: 1, timeoutMs: 1000 });
         expect(wait.timedOut).toBe(false);
         await after(r);
       },
@@ -86,7 +90,7 @@ describe("runFeedRefresh", () => {
     expect(api.status.mock.calls.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("shares busy across full refresh and single refresh", async () => {
+  it("allows a channel refresh while a full refresh is in flight", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => {
       release = r;
@@ -98,11 +102,105 @@ describe("runFeedRefresh", () => {
       },
     });
     const one = await runFeedRefreshOne({
-      refreshOne: async () => ({ ok: true }),
+      subscriptionId: "sub-a",
+      refreshOne: async () => ({ ok: true, started: true }),
     });
-    expect(one).toEqual({ noop: true });
+    expect(one).not.toEqual({ noop: true });
+    expect(isFullRefreshBusy()).toBe(true);
+    expect(isChannelRefreshBusy("sub-a")).toBe(false); // finished immediately
     release();
     await p1;
+  });
+
+  it("coalesces the same channel id but not different channels", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const refreshOne = vi.fn(async () => {
+      await gate;
+      return { ok: true, started: true };
+    });
+    const p1 = runFeedRefreshOne({ subscriptionId: "a", refreshOne });
+    const dup = await runFeedRefreshOne({ subscriptionId: "a", refreshOne });
+    expect(dup).toEqual({ noop: true });
+    expect(refreshOne).toHaveBeenCalledTimes(1);
+
+    const other = vi.fn(async () => ({ ok: true, started: true }));
+    const p2 = runFeedRefreshOne({ subscriptionId: "b", refreshOne: other });
+    expect(other).toHaveBeenCalledTimes(1);
+    release();
+    await p1;
+    await p2;
+  });
+
+  it("awaits refreshOneIds for a one-channel accept", async () => {
+    let ids = ["sub-a"];
+    const api = {
+      status: vi.fn(async () => {
+        const snapshot = { refreshBusy: ids.length > 0, refreshFull: false, refreshOneIds: ids.slice() };
+        ids = [];
+        return snapshot;
+      }),
+    };
+    const after = vi.fn(async () => undefined);
+    await runFeedRefreshOne({
+      subscriptionId: "sub-a",
+      refreshOne: async () => ({ ok: true, started: true }),
+      afterRefresh: async (r) => {
+        const wait = await awaitRefreshAccept(r, api, {
+          subscriptionId: "sub-a",
+          pollMs: 1,
+          timeoutMs: 1000,
+        });
+        expect(wait.timedOut).toBe(false);
+        expect(wait.started).toBe(true);
+        await after(r);
+      },
+    });
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(api.status.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("awaitRefreshAccept scopes", () => {
+  it("full wait ignores unrelated oneIds; one wait ignores refreshFull", async () => {
+    let n = 0;
+    const api = {
+      status: vi.fn(async () => {
+        n += 1;
+        if (n === 1) {
+          return { refreshBusy: true, refreshFull: true, refreshOneIds: ["other"] };
+        }
+        return { refreshBusy: true, refreshFull: false, refreshOneIds: ["other"] };
+      }),
+    };
+    const full = await awaitRefreshAccept({ ok: true, started: true }, api, {
+      pollMs: 1,
+      timeoutMs: 1000,
+    });
+    expect(full).toMatchObject({ timedOut: false, started: true });
+    expect(n).toBe(2);
+
+    n = 0;
+    const api2 = {
+      status: vi.fn(async () => {
+        n += 1;
+        if (n === 1) {
+          return { refreshBusy: true, refreshFull: true, refreshOneIds: ["mine"] };
+        }
+        return { refreshBusy: true, refreshFull: true, refreshOneIds: [] };
+      }),
+    };
+    const one = await awaitRefreshAccept({ ok: true, started: true }, api2, {
+      subscriptionId: "mine",
+      pollMs: 1,
+      timeoutMs: 1000,
+    });
+    expect(one).toMatchObject({ timedOut: false, started: true });
+    expect(await waitUntilSubscriptionRefreshIdle(api2, "mine", { pollMs: 1, timeoutMs: 100 })).toMatchObject({
+      timedOut: false,
+    });
   });
 });
 

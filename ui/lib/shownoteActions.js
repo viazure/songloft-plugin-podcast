@@ -6,24 +6,53 @@
  * are not redefined here.
  */
 
+import {
+  QUEUE_ADD_ICON,
+  QUEUE_ADD_LABEL,
+  QUEUE_IN_ICON,
+  QUEUE_IN_LABEL,
+  queueButtonState,
+} from "./queueMembership.js";
+
 export const SHOWNNOTE_FOOT_CLASS = "modal__foot--episode-actions";
 export const EPISODE_ACTION_MIN_HIT_PX = 44;
 export const EPISODE_ACTION_GAP_PX = 8;
 export const EPISODE_ACTION_FOOT_PAD_X_PX = 32;
-/** Matches the existing mobile sheet breakpoint in static/css/app.css. */
-export const EPISODE_ACTION_WRAP_MAX_WIDTH_PX = 720;
+/** Shownote foot 2×2 wrap; keep other mobile chrome on the 720px sheet breakpoint. */
+export const EPISODE_ACTION_WRAP_MAX_WIDTH_PX = 480;
 export const EPISODE_ACTION_ORDER = ["play", "queue", "cast", "favorite"];
 
-export const QUEUE_ADD_LABEL = "加入「播客」列表";
+export { QUEUE_ADD_LABEL, QUEUE_IN_LABEL };
 export const QUEUE_ADD_SHORT_LABEL = "加入列表";
+export const QUEUE_IN_SHORT_LABEL = "已在列表";
 export const PLAY_THROUGH_HINT = "从这一集开始，顺序播完「播客」列表";
 
 /**
- * @param {{ favorited?: boolean } | null | undefined} ep
+ * @param {{ favorited?: boolean, songId?: number | null, feedUrl?: string, guid?: string } | null | undefined} ep
+ * @param {{
+ *   fromWaitlist?: boolean,
+ *   queueIndex?: { ids: Set<number>, keys: Set<string> } | null,
+ *   currentSongId?: number | null,
+ *   queueSongs?: Array<object>,
+ * }} [opts]
  */
 export function shownoteFootActions(ep, opts = {}) {
   const favorited = !!(ep && ep.favorited);
   const playHint = opts.fromWaitlist ? PLAY_THROUGH_HINT : "播放这一集";
+  const queueState = opts.queueIndex
+    ? queueButtonState(ep, opts.queueIndex, {
+        currentSongId: opts.currentSongId,
+        queueSongs: opts.queueSongs,
+      })
+    : {
+        inQueue: false,
+        removeBlocked: false,
+        label: QUEUE_ADD_LABEL,
+        iconName: QUEUE_ADD_ICON,
+        ariaPressed: false,
+        ariaDisabled: false,
+      };
+  const queueShort = queueState.inQueue ? QUEUE_IN_SHORT_LABEL : QUEUE_ADD_SHORT_LABEL;
   return [
     {
       key: "play",
@@ -37,12 +66,16 @@ export function shownoteFootActions(ep, opts = {}) {
     },
     {
       key: "queue",
-      label: QUEUE_ADD_LABEL,
-      shortLabel: QUEUE_ADD_SHORT_LABEL,
-      ariaLabel: QUEUE_ADD_LABEL,
-      title: QUEUE_ADD_LABEL,
+      label: queueState.label,
+      shortLabel: queueShort,
+      ariaLabel: queueState.label,
+      title: queueState.label,
       kind: "tonal",
-      iconName: "listPlus",
+      iconName: queueState.inQueue ? QUEUE_IN_ICON : QUEUE_ADD_ICON,
+      ariaPressed: queueState.ariaPressed,
+      ariaDisabled: queueState.ariaDisabled,
+      inQueue: queueState.inQueue,
+      removeBlocked: queueState.removeBlocked,
       close: true,
     },
     {
@@ -64,7 +97,8 @@ export function shownoteFootActions(ep, opts = {}) {
       ariaPressed: favorited,
       kind: "ghost",
       iconName: "star",
-      close: true,
+      // Stay open so the foot can flip 收藏 ↔ 取消收藏 in place (like queue).
+      close: false,
     },
   ];
 }

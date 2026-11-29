@@ -257,7 +257,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 440px);
   gap: var(--space-4);
   align-items: stretch;
   margin-top: 10px;
@@ -523,14 +523,22 @@ main > section > .card:not(.card--fill) {
   cursor: pointer;
 }
 .channel-link:hover,
-.cover-btn:hover + div .ep-title--tap { color: inherit; }
-.channel-link:hover { color: var(--brand); }
+.channel-link:focus-visible {
+  background: transparent;
+  color: var(--brand);
+}
+/* Title / cover → episode details: colour + weight only (no grey button chrome). */
+.cover-btn:hover + div .ep-title--tap {
+  color: var(--brand);
+  font-weight: 800;
+}
 .ep-title--tap {
   cursor: pointer;
   text-align: left;
   padding: 0;
   background: transparent;
   border: 0;
+  border-radius: 0;
   font: inherit;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -544,51 +552,131 @@ main > section > .card:not(.card--fill) {
   line-height: 1.35;
   max-height: calc(1.35em * 2);
 }
-.ep-title--tap:hover { color: var(--brand); }
-
-/* Queue cards: head (title/meta) and actions stay stacked; the row grows with content. */
-.q-row {
-  display: flex;
-  flex-direction: column;
+.ep-title--tap:hover,
+.ep-title--tap:focus-visible {
+  background: transparent;
+  color: var(--brand);
+  font-weight: 800;
 }
-.q-row .ep-head {
-  flex: 0 0 auto;
-  min-width: 0;
-  min-height: var(--cover-size);
-  overflow: visible;
+
+/*
+ * Queue row: one horizontal strip — [grip] cover | title | play | more.
+ * display:contents lifts head/actions children onto the row grid.
+ */
+.q-row {
+  display: grid;
+  grid-template-columns: 18px var(--q-cover, 48px) minmax(0, 1fr) var(--action-size) var(--action-size);
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+}
+.q-row .ep-head,
+.q-row .actions-row {
+  display: contents;
 }
 .q-row .ep-head > :last-child {
   min-width: 0;
+  grid-column: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  justify-content: center;
 }
+.q-row .cover-btn,
+.q-row .ep-cover,
+.q-row .cover-ph {
+  width: var(--q-cover, 48px);
+  height: var(--q-cover, 48px);
+}
+.q-row .drag-handle,
+.q-row .sel-box,
+.q-row .q-pending-lead {
+  margin-top: 0;
+  align-self: center;
+  grid-column: 1;
+}
+.q-row .cover-btn { grid-column: 2; }
 .q-row .ep-title--tap {
   -webkit-line-clamp: 2;
   line-clamp: 2;
+  font-size: 0.88rem;
+  font-weight: 650;
 }
 .q-row .meta-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   flex-wrap: nowrap;
+  gap: 3px;
+  max-width: 100%;
   overflow: hidden;
-  white-space: nowrap;
+}
+.q-row .meta-line > .channel-link,
+.q-row .meta-line > span:not([data-prog-slot]):not([data-now-badge]) {
+  font-size: 0.72rem;
+  color: var(--muted-soft);
+  max-width: 100%;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-row .meta-line [data-now-badge] {
+  display: none;
+}
+.q-row .meta-line [data-prog-slot] {
   max-width: 100%;
 }
-.q-row .meta-line > * {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.q-row .prog-badge {
+  align-items: flex-start;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  gap: 4px;
+  max-width: 100%;
 }
-.q-row .meta-line [data-prog-slot],
-.q-row .meta-line [data-now-badge] {
-  flex: 0 0 auto;
+.q-row .prog-badge .t {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.7rem;
 }
-.q-row .actions-row {
-  flex: 0 0 auto;
-  position: static;
-  align-self: stretch;
-  width: 100%;
-  margin-top: 10px;
-  padding-top: 0;
+.q-row .prog-badge.done {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+}
+.q-row .prog-badge.done .t { color: var(--brand); }
+.q-row .prog-badge .bar {
+  width: min(112px, 100%);
+  height: 3px;
+  background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+.q-row .prog-badge .bar > i {
+  background: var(--brand);
+}
+.q-row .icon-btn--play {
+  grid-column: 4;
+  width: var(--action-size);
+  height: var(--action-size);
+}
+.q-row .more-wrap {
+  grid-column: 5;
+  justify-self: end;
+}
+.q-row .more-wrap > .icon-btn {
+  width: var(--action-size);
+  height: var(--action-size);
+}
+.q-row.select-mode {
+  grid-template-columns: 18px var(--q-cover, 48px) minmax(0, 1fr);
+}
+.q-row.select-mode .icon-btn--play,
+.q-row.select-mode .more-wrap {
+  display: none;
+}
+.q-row.is-pending {
+  grid-template-columns: 18px var(--q-cover, 48px) minmax(0, 1fr) var(--action-size);
 }
 
 .meta-line {
@@ -1667,7 +1755,8 @@ main > section > .card:not(.card--fill) {
   flex-wrap: wrap;
 }
 
-/* ShowNote episode actions (3.3): 44x44 hit targets, 8px gap, safe-area. */
+/* ShowNote episode actions (3.3): 44x44 hit targets, 8px gap, safe-area.
+   Wide: single row of four. Narrow (≤480px): intentional 2×2 — see dedicated media query. */
 #appModalFoot.modal__foot--episode-actions {
   gap: 8px;
   justify-content: stretch;
@@ -1678,9 +1767,23 @@ main > section > .card:not(.card--fill) {
   min-width: 44px;
   min-height: 44px;
   flex: 1 0 calc(25% - 6px);
+  white-space: nowrap;
 }
 #appModalFoot.modal__foot--episode-actions .btn-label-short { display: none; }
 #appModalFoot.modal__foot--episode-actions .btn-label-full { display: inline; }
+
+@media (max-width: 480px) {
+  /* Shownote foot only: equal 2×2 + short labels. Do not move the global 720px chrome here. */
+  #appModalFoot.modal__foot--episode-actions .btn {
+    flex: 1 0 calc(50% - 4px);
+    max-width: calc(50% - 4px);
+    min-width: 44px;
+    min-height: 44px;
+    white-space: nowrap;
+  }
+  #appModalFoot.modal__foot--episode-actions .btn-label-full { display: none; }
+  #appModalFoot.modal__foot--episode-actions .btn-label-short { display: inline; }
+}
 
 .modal--wide { max-width: min(760px, calc(100vw - 24px)); }
 .modal--sheet { max-width: 100vw; width: 100%; margin: auto auto 0; }
@@ -1693,7 +1796,25 @@ main > section > .card:not(.card--fill) {
 /* ---------- show note ---------- */
 .sn-frame { display: flex; flex-direction: column; min-height: 0; max-height: inherit; }
 .sn-head { padding: 16px 18px 10px; border-bottom: 1px solid var(--border); }
-.sn-meta { font-size: 0.78rem; color: var(--muted); margin-bottom: 6px; }
+.sn-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.15em;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.sn-meta .channel-link {
+  font-size: inherit;
+  color: var(--muted);
+  max-width: 100%;
+}
+.sn-meta .channel-link:hover,
+.sn-meta .channel-link:focus-visible {
+  background: transparent;
+  color: var(--brand);
+}
 .sn-title { font-size: 1.1rem; font-weight: 700; line-height: 1.35; }
 .sn-body {
   padding: 14px 18px;
@@ -1799,13 +1920,29 @@ main > section > .card:not(.card--fill) {
     --row-gap: 8px;
     --action-size: 34px;
   }
-  .ep-head, .fav-head, .ep-head.q-head { grid-template-columns: var(--cover-size) minmax(0, 1fr); }
-  .ep-head.q-head { grid-template-columns: 18px var(--cover-size) minmax(0, 1fr); }
+  .ep-head, .fav-head { grid-template-columns: var(--cover-size) minmax(0, 1fr); }
   .ep-list, .q-list, .fav-list { padding: 8px; }
   .actions-row { gap: 6px; margin-top: 8px; }
   .meta-line .hide-sm { display: none; }
   .prog-badge { padding: 3px 9px 4px; }
   .prog-badge .bar { width: 42px; }
+
+  /* queue sheet: same cover|title|play|more strip, larger hit targets */
+  .q-row {
+    --q-cover: 44px;
+    --action-size: 40px;
+    grid-template-columns: 16px var(--q-cover) minmax(0, 1fr) var(--action-size) var(--action-size);
+    gap: 8px;
+    padding: 10px;
+  }
+  .q-row .ep-title--tap {
+    font-size: 0.86rem;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .q-row.select-mode {
+    grid-template-columns: 18px var(--q-cover) minmax(0, 1fr);
+  }
 
   /* queue as bottom sheet */
   .queue-panel {
@@ -1905,17 +2042,6 @@ main > section > .card:not(.card--fill) {
     max-height: 92vh;
   }
   .sn-body img { max-width: 46%; }
-
-  /* ShowNote foot: short labels + forced 2x2 so 44px targets are never shrunk. */
-  #appModalFoot.modal__foot--episode-actions .btn {
-    flex: 1 0 calc(50% - 4px);
-    max-width: calc(50% - 4px);
-    min-width: 44px;
-    min-height: 44px;
-  }
-  #appModalFoot.modal__foot--episode-actions .btn-label-full { display: none; }
-  #appModalFoot.modal__foot--episode-actions .btn-label-short { display: inline; }
-
 
   .fab { right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 

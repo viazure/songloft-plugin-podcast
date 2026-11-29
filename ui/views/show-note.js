@@ -4,73 +4,352 @@ import { $, escapeHtml } from "../lib/dom.js";
 import { fmtSec, fmtTime } from "../lib/format.js";
 import { sanitizeShowNote, looksLikeHtml } from "../lib/sanitize.js";
 import { openModal, closeModal } from "../lib/modal.js";
-import { showNoteAvailable } from "../lib/rows.js";
-import { episodePayload, playEpisode, addToQueue, toggleFavorite } from "../lib/actions.js";
+import {
+  episodePayload,
+  playEpisode,
+  toggleQueueMembership,
+  toggleFavorite,
+  onQueueChange,
+  castToSpeaker,
+} from "../lib/actions.js";
 import { api } from "../lib/api.js";
-import { castToSpeaker } from "../lib/actions.js";
+import { getData } from "../lib/store.js";
+import * as Playback from "../lib/playback.js";
+import {
+  buildQueueIndex,
+  episodeKey,
+  normalizeFeedKey,
+  queueButtonAttrs,
+  repaintQueueButtons,
+} from "../lib/queueMembership.js";
 import { shownoteFootActions, SHOWNNOTE_FOOT_CLASS } from "../lib/shownoteActions.js";
+import { openChannelDialog } from "./channel-dialog.js";
 
 let context = null;
+let unbindQueueRepaint = null;
+let unbindPlayback = null;
+/** Monotonic token so a late progress response cannot paint into a newer ShowNote. */
+let shownoteGen = 0;
 
-function metaLine(ep) {
+function disposeShownoteQueueBindings() {
+  if (typeof unbindQueueRepaint === "function") {
+    unbindQueueRepaint();
+    unbindQueueRepaint = null;
+  }
+  if (typeof unbindPlayback === "function") {
+    unbindPlayback();
+    unbindPlayback = null;
+  }
+}
+
+/**
+ * Prefer row-level duration so opening ShowNote never blocks on HTTP.
+ * @returns {number | null}
+ */
+export function resolveEpisodeDurationSec(ep) {
+  if (!ep) return null;
+  const top = Number(ep.durationSec);
+  if (Number.isFinite(top) && top > 0) return top;
+  const fromProg = ep.progress != null ? Number(ep.progress.durationSec) : NaN;
+  if (Number.isFinite(fromProg) && fromProg > 0) return fromProg;
+  const dur = Number(ep.duration);
+  if (Number.isFinite(dur) && dur > 0) return dur;
+  return null;
+}
+
+function noteBodyOf(ep) {
+  if (!ep) return "";
+  const raw = ep.showNote || ep.description || "";
+  return typeof raw === "string" ? raw : "";
+}
+
+/**
+ * uiCache slims showNote bodies; soft reload may have fresher copies in the
+ * store. Copy any missing note/duration onto `ep` (same object the row holds).
+ */
+export function hydrateEpisodeFromStore(ep) {
+  if (!ep) return ep;
+  const key = episodeKey(ep.feedUrl, ep.guid);
+  if (!key) return ep;
+  const data = getData();
+  for (const list of [data.recent, data.episodes, data.favorites, data.history, data.queueSongs]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || episodeKey(item.feedUrl, item.guid) !== key) continue;
+      if (!noteBodyOf(ep) && noteBodyOf(item)) {
+        ep.showNote = item.showNote || item.description;
+        ep.hasShowNote = true;
+      }
+      if (ep.durationSec == null && item.durationSec != null) ep.durationSec = item.durationSec;
+      if (!ep.subscriptionId && item.subscriptionId) ep.subscriptionId = item.subscriptionId;
+      if (!ep.showTitle && (item.showTitle || item.album || item.artist)) {
+        ep.showTitle = item.showTitle || item.album || item.artist;
+      }
+      return ep;
+    }
+  }
+  return ep;
+}
+
+function renderShowNoteHtml(ep) {
+  const note = noteBodyOf(ep);
+  if (note.trim() || /<img\b/i.test(note)) {
+    return looksLikeHtml(note)
+      ? sanitizeShowNote(note)
+      : `<p>${escapeHtml(note).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br />")}</p>`;
+  }
+  if (ep && ep.hasShowNote) {
+    return `<p class="muted">正在加载 ShowNote…</p>`;
+  }
+  return `<p class="muted">暂无 ShowNote。可在「订阅」中刷新该节目后再试。</p>`;
+}
+
+function paintShownoteBody(root, ep) {
+  const snBody = root && root.querySelector ? root.querySelector("#snBody") : null;
+  if (!snBody) return;
+  snBody.innerHTML = renderShowNoteHtml(ep);
+}
+
+function resolveShownoteSubscriptionId(ep) {
+  if (!ep) return "";
+  if (ep.subscriptionId) return String(ep.subscriptionId);
+  const feed = normalizeFeedKey(ep.feedUrl);
+  if (!feed) return "";
+  const hit = (getData().subs || []).find((s) => s && normalizeFeedKey(s.url) === feed);
+  return hit && hit.id ? String(hit.id) : "";
+}
+
+/** Plain meta for tests / duration-only updates. */
+export function metaLine(ep) {
   const bits = [];
   const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
   if (ms && Number.isFinite(ms)) bits.push(fmtTime(ms));
   const show = ep.showTitle || ep.album || ep.artist;
   if (show) bits.push(show);
-  const dur = ep.durationSec || ep.duration;
+  const dur = resolveEpisodeDurationSec(ep);
   if (dur) bits.push(fmtSec(dur));
   return bits.join(" · ");
 }
 
-/** Open the ShowNote dialog for an episode. */
-export async function openShowNote(ep, opts = {}) {
+/** Meta HTML with a tappable channel name when we know the subscription. */
+export function metaLineHtml(ep) {
+  const parts = [];
+  const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
+  if (ms && Number.isFinite(ms)) parts.push(`<span>${escapeHtml(fmtTime(ms))}</span>`);
+  const show = ep.showTitle || ep.album || ep.artist;
+  if (show) {
+    const subId = resolveShownoteSubscriptionId(ep);
+    parts.push(
+      subId
+        ? `<button type="button" class="channel-link sn-channel" data-sn-channel="${escapeHtml(
+            subId
+          )}" title="查看频道">${escapeHtml(show)}</button>`
+        : `<span>${escapeHtml(show)}</span>`
+    );
+  }
+  const dur = resolveEpisodeDurationSec(ep);
+  if (dur) parts.push(`<span>${escapeHtml(fmtSec(dur))}</span>`);
+  return parts.join(`<span class="sn-meta-sep" aria-hidden="true"> · </span>`);
+}
+
+function paintShownoteMeta(root, ep) {
+  const meta = root && root.querySelector ? root.querySelector(".sn-meta") : null;
+  if (!meta) return;
+  meta.innerHTML = metaLineHtml(ep);
+  bindShownoteChannel(meta);
+}
+
+function bindShownoteChannel(root) {
+  if (!root) return;
+  root.querySelectorAll("[data-sn-channel]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const id = btn.getAttribute("data-sn-channel");
+      if (!id) return;
+      closeShowNote();
+      void openChannelDialog(id);
+    });
+  });
+}
+
+function queueOpts() {
+  const data = getData();
+  return {
+    queueIndex: buildQueueIndex(data.queueSongs),
+    currentSongId: Playback.currentSongId(),
+    queueSongs: data.queueSongs,
+  };
+}
+
+function paintShownoteQueueFoot() {
+  const foot = $("appModalFoot");
+  if (!foot || !context) return;
+  const opts = queueOpts();
+  repaintQueueButtons(foot, opts.queueIndex, opts);
+}
+
+/** Flip the favourite foot control after a toggle (labels + aria-pressed). */
+function paintShownoteFavoriteFoot() {
+  const foot = $("appModalFoot");
+  if (!foot || !context) return;
+  const btn = foot.querySelector("[data-shownote-fav]");
+  if (!btn) return;
+  const favAct = shownoteFootActions(context, queueOpts()).find((a) => a.key === "favorite");
+  if (!favAct) return;
+  btn.setAttribute("aria-pressed", favAct.ariaPressed ? "true" : "false");
+  btn.setAttribute("aria-label", favAct.ariaLabel);
+  btn.title = favAct.title || favAct.ariaLabel;
+  const full = btn.querySelector(".btn-label-full");
+  const short = btn.querySelector(".btn-label-short");
+  if (full) full.textContent = favAct.label;
+  if (short) short.textContent = favAct.shortLabel;
+}
+
+/**
+ * Optional duration enrich after paint. Never gates openModal.
+ * Discarded when the user already closed or opened another episode.
+ */
+async function enrichShownoteDuration(ep, body, gen) {
+  if (!ep || !ep.feedUrl || !ep.guid) return;
+  if (resolveEpisodeDurationSec(ep)) return;
+  try {
+    const pr = await api.getProgressOne(ep.feedUrl, ep.guid);
+    if (gen !== shownoteGen || context !== ep) return;
+    const next = pr && pr.ok && pr.progress ? Number(pr.progress.durationSec) : NaN;
+    if (!Number.isFinite(next) || next <= 0) return;
+    ep.durationSec = next;
+    paintShownoteMeta(body, ep);
+  } catch (_) {
+    /* progress lookup is optional */
+  }
+}
+
+/**
+ * Recover a slimmed-away ShowNote body from the store or one page of the
+ * channel index. Never gates openModal.
+ */
+async function enrichShownoteBody(ep, body, gen) {
   if (!ep) return;
+  if (noteBodyOf(ep).trim() || /<img\b/i.test(noteBodyOf(ep))) return;
+
+  hydrateEpisodeFromStore(ep);
+  if (noteBodyOf(ep).trim() || /<img\b/i.test(noteBodyOf(ep))) {
+    if (gen !== shownoteGen || context !== ep) return;
+    paintShownoteBody(body, ep);
+    return;
+  }
+
+  let subId = ep.subscriptionId || "";
+  if (!subId && ep.feedUrl) {
+    const feed = normalizeFeedKey(ep.feedUrl);
+    const match = (getData().subs || []).find((s) => s && normalizeFeedKey(s.url) === feed);
+    if (match) subId = match.id;
+  }
+  if (!subId) {
+    if (gen !== shownoteGen || context !== ep) return;
+    ep.hasShowNote = false;
+    paintShownoteBody(body, ep);
+    return;
+  }
+
+  try {
+    const key = episodeKey(ep.feedUrl, ep.guid);
+    let found = null;
+    let offset = 0;
+    let exhausted = true;
+    // Walk a few newest pages; deep-index tails stay optional until refresh.
+    for (let page = 0; page < 4; page += 1) {
+      const r = await api.getEpisodes(subId, { limit: 80, offset });
+      if (gen !== shownoteGen || context !== ep) return;
+      if (!r || !r.ok) {
+        exhausted = true;
+        break;
+      }
+      const batch = Array.isArray(r.episodes) ? r.episodes : [];
+      found =
+        batch.find((item) => item && episodeKey(item.feedUrl || ep.feedUrl, item.guid) === key) ||
+        null;
+      if (found) break;
+      if (!r.hasMore) {
+        exhausted = true;
+        break;
+      }
+      exhausted = false;
+      const next = Number(r.nextOffset);
+      if (!Number.isFinite(next) || next <= offset) break;
+      offset = next;
+    }
+    if (found && noteBodyOf(found)) {
+      ep.showNote = found.showNote || found.description;
+      ep.hasShowNote = true;
+      if (found.durationSec != null && ep.durationSec == null) ep.durationSec = found.durationSec;
+      paintShownoteBody(body, ep);
+    } else {
+      // Only claim「暂无」when we finished the index (or failed); partial scans
+      // must not clear hasShowNote and lie about a slim-cache hit.
+      if (exhausted || found) ep.hasShowNote = false;
+      paintShownoteBody(body, { ...ep, hasShowNote: false });
+    }
+    paintShownoteMeta(body, ep);
+  } catch (_) {
+    if (gen !== shownoteGen || context !== ep) return;
+    paintShownoteBody(body, { ...ep, hasShowNote: false });
+  }
+}
+
+/** Open the ShowNote dialog for an episode. Never awaits network before paint. */
+export function openShowNote(ep, opts = {}) {
+  if (!ep) return;
+  disposeShownoteQueueBindings();
+  shownoteGen += 1;
+  const gen = shownoteGen;
+  hydrateEpisodeFromStore(ep);
   context = ep;
   const fromWaitlist = !!opts.fromWaitlist;
+
+  // Seed duration from the row / progress blob before paint (no HTTP).
+  const known = resolveEpisodeDurationSec(ep);
+  if (known != null && (ep.durationSec == null || ep.durationSec === "")) {
+    ep.durationSec = known;
+  }
 
   const body = document.createElement("div");
   body.className = "sn-frame";
 
-  let note = ep.showNote || ep.description || "";
-  const hasNote = showNoteAvailable(ep);
-
-  // Fall back to persisted progress when the caller only supplied a row.
-  if (ep.feedUrl && ep.guid && !ep.durationSec) {
-    try {
-      const pr = await api.getProgressOne(ep.feedUrl, ep.guid);
-      if (pr && pr.ok && pr.progress && pr.progress.durationSec) {
-        ep.durationSec = pr.progress.durationSec;
-      }
-    } catch (_) {
-      /* progress lookup is optional */
-    }
-  }
-
   // ShowNote content is untrusted feed HTML: always re-sanitize right before
   // rendering, even though the backend sanitized it at ingest time.
-  const safeNote = hasNote
-    ? looksLikeHtml(note)
-      ? sanitizeShowNote(note)
-      : `<p>${escapeHtml(note).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br />")}</p>`
-    : `<p class="muted">暂无 ShowNote。可在「订阅」中刷新该节目后再试。</p>`;
-
   const html =
     `<div class="sn-head">` +
-    `<div class="sn-meta">${escapeHtml(metaLine(ep))}</div>` +
+    `<div class="sn-meta">${metaLineHtml(ep)}</div>` +
     `<div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div>` +
     `</div>` +
     `<div class="sn-body" id="snBody">` +
-    safeNote +
+    renderShowNoteHtml(ep) +
     `</div>`;
   body.innerHTML = html;
+  bindShownoteChannel(body);
 
-  const [playAct, queueAct, castAct, favAct] = shownoteFootActions(ep, { fromWaitlist });
+  const membership = queueOpts();
+  const [playAct, queueAct, castAct, favAct] = shownoteFootActions(ep, {
+    fromWaitlist,
+    ...membership,
+  });
+  const queueAttrs = queueButtonAttrs(ep, membership.queueIndex, membership);
+  const key = episodeKey(ep.feedUrl, ep.guid);
+
   openModal({
     title: "",
     body,
     size: "wide",
     footClass: SHOWNNOTE_FOOT_CLASS,
+    onClose: () => {
+      disposeShownoteQueueBindings();
+      context = null;
+      shownoteGen += 1;
+    },
     actions: [
       {
         ...playAct,
@@ -80,8 +359,21 @@ export async function openShowNote(ep, opts = {}) {
       },
       {
         ...queueAct,
+        attrs: queueAttrs,
+        dataset: {
+          "shownote-queue": "1",
+          ...(key ? { "queue-key": key } : {}),
+          ...(ep.songId != null && ep.songId !== "" ? { "queue-song": String(ep.songId) } : {}),
+          ...(queueAct.inQueue ? { "in-queue": "1" } : {}),
+        },
         close: true,
-        onClick: () => addToQueue(ep),
+        onClick: async (btn) => {
+          const r = await toggleQueueMembership(ep, btn);
+          paintShownoteQueueFoot();
+          // Keep open after remove / blocked so the foot can flip in place.
+          if (r && (r.blocked || r.removed || r.missing || r.already)) return true;
+          return undefined;
+        },
       },
       {
         ...castAct,
@@ -89,17 +381,39 @@ export async function openShowNote(ep, opts = {}) {
       },
       {
         ...favAct,
-        onClick: () => toggleFavorite(ep, null),
+        dataset: { "shownote-fav": "1" },
+        onClick: async (btn) => {
+          await toggleFavorite(ep, btn);
+          paintShownoteFavoriteFoot();
+          return true;
+        },
       },
     ],
   });
 
+  unbindQueueRepaint = onQueueChange(() => {
+    paintShownoteQueueFoot();
+  });
+  unbindPlayback = Playback.onChange(() => {
+    paintShownoteQueueFoot();
+  });
+
   const snBody = body.querySelector("#snBody");
   if (snBody) snBody.scrollTop = 0;
+
+  // Background enrich: note body (uiCache may have slimmed it) and duration.
+  if (!noteBodyOf(ep).trim() && !/<img\b/i.test(noteBodyOf(ep))) {
+    void enrichShownoteBody(ep, body, gen);
+  }
+  if (!resolveEpisodeDurationSec(ep)) {
+    void enrichShownoteDuration(ep, body, gen);
+  }
 }
 
 export function closeShowNote() {
+  disposeShownoteQueueBindings();
   context = null;
+  shownoteGen += 1;
   closeModal();
 }
 

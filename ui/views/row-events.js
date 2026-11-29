@@ -2,16 +2,16 @@
  * Row interaction wiring shared by every list view.
  *
  * Handles the common contract produced by `episodeRowHtml`:
- * title tap → ShowNote, play button → play/pause, `data-act` buttons, and the
- * `data-more-act` popover items. Views can override individual actions through
- * the `handlers` map.
+ * cover/title tap → ShowNote, channel name → channel dialog, play button →
+ * play/pause, `data-act` buttons, and the `data-more-act` popover items. Views
+ * can override individual actions through the `handlers` map.
  */
 
 import { togglePopover, closePopovers } from "../lib/modal.js";
 import {
   notify,
   playEpisode,
-  addToQueue,
+  toggleQueueMembership,
   toggleFavorite,
   castToSpeaker,
   episodePayload,
@@ -66,7 +66,7 @@ export function bindRowInteractions(box, items, handlers = {}) {
     });
   });
 
-  // Cover / channel name → channel episode list (same affordance everywhere).
+  // Channel name → channel episode list.
   box.querySelectorAll("[data-channel-tap]").forEach((btn) => {
     const idx = Number(btn.getAttribute("data-idx"));
     const ep = items[idx];
@@ -98,7 +98,7 @@ export function bindRowInteractions(box, items, handlers = {}) {
       ev.stopPropagation();
       closePopovers();
       if (handlers[act]) return handlers[act](ep, idx, btn);
-      if (act === "queue") await addToQueue(ep, btn);
+      if (act === "queue") await toggleQueueMembership(ep, btn);
       else if (act === "fav") await toggleFavorite(ep, btn);
     });
   });
@@ -115,14 +115,11 @@ export function bindRowInteractions(box, items, handlers = {}) {
     const idx = Number(btn.getAttribute("data-idx"));
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      if (handlers[act]) {
-        const ep = Number.isFinite(idx) ? items[idx] : null;
-        return handlers[act](ep, idx, btn);
-      }
-      const ep = Number.isFinite(idx) ? items[idx] : null;
       closePopovers();
+      const ep = Number.isFinite(idx) ? items[idx] : null;
+      if (handlers[act]) return handlers[act](ep, idx, btn);
       if (!ep) return;
-      if (act === "queue") await addToQueue(ep, btn);
+      if (act === "queue") await toggleQueueMembership(ep, btn);
       else if (act === "cast") await castToSpeaker(ep.songId, { prepareIfMissing: ep });
       else if (act === "fav") await toggleFavorite(ep, null);
     });

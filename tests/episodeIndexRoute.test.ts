@@ -78,6 +78,9 @@ describe("episode index routes", () => {
     expect(page.status).toBe(200);
     expect(page.json.ok).toBe(true);
     expect(page.json.title).toBe("Deep Feed");
+    expect(Object.prototype.hasOwnProperty.call(page.json, "lastError")).toBe(true);
+    // Read path must not nest RSS enrichment; description may be null until a refresh writes it.
+    expect(page.json.description === null || typeof page.json.description === "string").toBe(true);
     expect(page.json.total).toBe(3);
     expect(page.json.episodes).toHaveLength(2);
     expect(page.json.hasMore).toBe(true);

@@ -15,15 +15,28 @@
 
 import { escapeHtml } from "./dom.js";
 import { icon } from "./icons.js";
-import { fmtSec, fmtTime, absoluteCoverUrl, colorFromString, progressRatio } from "./format.js";
+import {
+  fmtSec,
+  fmtTime,
+  absoluteCoverUrl,
+  colorFromString,
+  progressRatio,
+  resolveDurationSec,
+  effectiveProgress,
+} from "./format.js";
 import { currentSongId, phaseLabel, liveProgressFor, get as getSnap } from "./playback.js";
 import { playButtonLabel } from "./playThrough.js";
 
-/** Progress badge styled like the reference (time above a thin bar / check when done). */
+/**
+ * Progress badge: `pos / dur` above a thin bar (reference playlist style),
+ * or duration-only when not started; checkmark when completed.
+ */
 export function progressBadgeHtml(prog, durationSec) {
-  const dur = (prog && prog.durationSec) || durationSec;
+  const healed = effectiveProgress(prog, durationSec);
+  const dur = healed ? healed.durationSec : resolveDurationSec(null, durationSec);
   const durText = dur ? fmtSec(dur) : "";
-  if (prog && prog.completed) {
+  const pos = healed ? healed.positionSec : 0;
+  if (healed && healed.completed) {
     return (
       `<span class="prog-badge done" title="已听完">` +
       (durText ? `<span class="t">${escapeHtml(durText)}</span>` : "") +
@@ -34,9 +47,10 @@ export function progressBadgeHtml(prog, durationSec) {
   const ratio = progressRatio(prog, durationSec);
   if (ratio > 0 && durText) {
     const pct = Math.max(2, Math.round(ratio * 100));
+    const timeLabel = `${fmtSec(pos)} / ${durText}`;
     return (
       `<span class="prog-badge" title="进度 ${pct}%">` +
-      `<span class="t">${escapeHtml(durText)}</span>` +
+      `<span class="t">${escapeHtml(timeLabel)}</span>` +
       `<span class="bar" style="--p:${pct}"><i></i></span>` +
       `</span>`
     );
@@ -101,7 +115,7 @@ function readRowProgress(row) {
  * @param {string}  [opts.leadHtml]  leading slot (drag handle / checkbox)
  * @param {Array<{act:string,iconName:string,title:string,attrs?:string,cls?:string}>} [opts.actions]
  * @param {string}  [opts.moreHtml]  trailing「更多」popover markup
- * @param {boolean} [opts.channelLink] make the cover + channel name open the show
+ * @param {boolean} [opts.channelLink] make the channel name open the show
  * @param {string}  [opts.coverHtml]   optional pre-rendered cover (history chain)
  * @param {boolean} [opts.pending]     loading placeholder in the queue
  */
@@ -122,14 +136,14 @@ export function episodeRowHtml(ep, idx, opts = {}) {
   const fromWaitlist = !!opts.fromWaitlist;
   const headGrid = lead ? "ep-head q-head" : "ep-head";
 
-  // Channel affordance: both the artwork and the show name open the channel.
+  // Cover + title → episode details; channel name → channel (when enabled).
   const channelAttr = opts.channelLink ? `data-channel-tap data-idx="${idx}"` : "";
+  const titleAttr = `data-title-tap data-idx="${idx}"`;
   const art = opts.coverHtml || coverHtml(ep.coverUrl, ep.title || ep.showTitle);
-  const cover = opts.channelLink
-    ? `<button type="button" class="cover-btn" ${channelAttr} title="查看频道">` +
-      art +
-      `</button>`
-    : art;
+  const cover =
+    `<button type="button" class="cover-btn" ${titleAttr} title="查看详情">` +
+    art +
+    `</button>`;
   const showName = ep.showTitle
     ? opts.channelLink
       ? `<button type="button" class="channel-link" ${channelAttr}>${escapeHtml(ep.showTitle)}</button>`
@@ -177,9 +191,9 @@ export function episodeRowHtml(ep, idx, opts = {}) {
  * Popover markup for「更多」.
  *
  * Every item keeps `data-more-act`, so its click path is unchanged even when the
- * control reports「已在播放列表」. That state is expressed with `aria-disabled`
- * (inside `attrs`) instead of a native `disabled` attribute, which keeps the item
- * keyboard reachable and able to show its tooltip and its own explanation toast.
+ * control reports「已在「播客」列表」. Blocked remove (current song) is expressed
+ * with `aria-disabled` (inside `attrs`) instead of a native `disabled` attribute,
+ * which keeps the item keyboard reachable and able to show its tooltip / toast.
  */
 export function moreMenuHtml(items, wrapKey) {
   const body = items
@@ -203,6 +217,51 @@ export function moreMenuHtml(items, wrapKey) {
 }
 
 /**
+ * Update only the playing row's progress badge from the local clock.
+ * Other rows stay as bookmarks — no full-list thrash every tick.
+ */
+export function paintPlayingRowProgress(snap) {
+  const current = snap || getSnap();
+  if (current.phase !== "playing") return;
+  const playingId = currentSongId(current);
+  if (playingId == null) return;
+
+  document.querySelectorAll("[data-row]").forEach((row) => {
+    const rawId = row.getAttribute("data-song-id");
+    const songId = rawId != null ? Number(rawId) : null;
+    if (songId == null || songId !== playingId) return;
+    const slot = row.querySelector("[data-prog-slot]");
+    if (!slot) return;
+    const dur = Number(row.getAttribute("data-duration")) || null;
+    const base = readRowProgress(row);
+    const prog = liveProgressFor({ id: songId, progress: base, duration: dur }, current);
+    if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
+  });
+}
+
+/** ~1s tick while playing so the current row's bar moves with the player bar. */
+let rowProgressTick = null;
+function ensureRowProgressTick(phase) {
+  if (phase === "playing") {
+    if (rowProgressTick != null) return;
+    rowProgressTick = setInterval(() => {
+      const snap = getSnap();
+      if (snap.phase !== "playing") {
+        clearInterval(rowProgressTick);
+        rowProgressTick = null;
+        return;
+      }
+      paintPlayingRowProgress(snap);
+    }, 500);
+    return;
+  }
+  if (rowProgressTick != null) {
+    clearInterval(rowProgressTick);
+    rowProgressTick = null;
+  }
+}
+
+/**
  * Repaint every playable row from the current snapshot, so all tabs stay in sync.
  */
 export function paintRows(snap) {
@@ -219,10 +278,12 @@ export function paintRows(snap) {
     const rowFeed = row.getAttribute("data-feed") || "";
     const rowGuid = row.getAttribute("data-guid") || "";
 
-    // A song id match is authoritative; feed+guid covers rows not yet prepared.
-    const isCurrent =
-      (songId != null && playingId != null && playingId === songId) ||
-      (curFeed && curGuid && rowFeed === curFeed && rowGuid === curGuid);
+    // Song id is authoritative for "now playing". feed+guid only styles rows that
+    // are not prepared yet — never drive live progress overlay (that caused the
+    // previous row's badge to pick up the newly selected track's clock).
+    const idMatch = songId != null && playingId != null && playingId === songId;
+    const feedMatch = !!(curFeed && curGuid && rowFeed === curFeed && rowGuid === curGuid);
+    const isCurrent = idMatch || (!idMatch && feedMatch && (songId == null || playingId == null));
 
     row.classList.toggle("is-current", !!isCurrent);
 
@@ -248,9 +309,13 @@ export function paintRows(snap) {
     if (!slot) return;
     const dur = Number(row.getAttribute("data-duration")) || null;
     const base = readRowProgress(row);
-    const prog = isCurrent
+    // Live overlay only when this row's song id is the host current — never via
+    // stale feed+guid while another songId is already playing.
+    const prog = idMatch
       ? liveProgressFor({ id: songId, progress: base, duration: dur }, current)
       : base;
     if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
   });
+
+  ensureRowProgressTick(current.phase);
 }

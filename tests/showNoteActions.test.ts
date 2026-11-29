@@ -9,24 +9,56 @@ import {
   shownoteFootActions,
   SHOWNNOTE_FOOT_CLASS,
 } from "../ui/lib/shownoteActions.js";
+import { buildQueueIndex, QUEUE_ADD_LABEL, QUEUE_IN_LABEL } from "../ui/lib/queueMembership.js";
 
 describe("shownoteFootActions", () => {
-  it("keeps play / queue / cast / favorite order and close:true on add", () => {
+  it("keeps play / queue / cast / favorite order; favorite stays open to flip in place", () => {
     const actions = shownoteFootActions({ favorited: false });
     expect(actions.map((a) => a.key)).toEqual(EPISODE_ACTION_ORDER);
     expect(actions.map((a) => a.iconName)).toEqual(["play", "listPlus", "speaker", "star"]);
-    expect(actions.every((a) => a.close === true)).toBe(true);
     const play = actions.find((a) => a.key === "play");
     expect(play?.label).toBe("播放");
     expect(play?.shortLabel).toBe("播放");
     expect(play?.ariaLabel).toBe("播放这一集");
     expect(play?.title).toBe("播放这一集");
+    expect(play?.close).toBe(true);
     const add = actions.find((a) => a.key === "queue");
-    expect(add?.label).toBe("加入「播客」列表");
+    expect(add?.label).toBe(QUEUE_ADD_LABEL);
     expect(add?.shortLabel).toBe("加入列表");
-    expect(add?.ariaLabel).toBe("加入「播客」列表");
-    expect(add?.title).toBe("加入「播客」列表");
+    expect(add?.ariaLabel).toBe(QUEUE_ADD_LABEL);
+    expect(add?.title).toBe(QUEUE_ADD_LABEL);
     expect(add?.close).toBe(true);
+    expect(add?.ariaDisabled).toBe(false);
+    const cast = actions.find((a) => a.key === "cast");
+    expect(cast?.close).toBe(true);
+    const fav = actions.find((a) => a.key === "favorite");
+    expect(fav?.close).toBe(false);
+  });
+
+  it("flips queue control to 已在「播客」列表 + listChecks from membership", () => {
+    const queueSongs = [
+      { id: 7, feedUrl: "https://feed.example/show", guid: "ep-1" },
+    ];
+    const index = buildQueueIndex(queueSongs);
+    const idle = shownoteFootActions(
+      { favorited: false, songId: 7, feedUrl: "https://feed.example/show", guid: "ep-1" },
+      { queueIndex: index, currentSongId: null, queueSongs }
+    ).find((a) => a.key === "queue");
+    expect(idle?.label).toBe(QUEUE_IN_LABEL);
+    expect(idle?.shortLabel).toBe("已在列表");
+    expect(idle?.iconName).toBe("listChecks");
+    expect(idle?.ariaPressed).toBe(true);
+    expect(idle?.ariaDisabled).toBe(false);
+    expect(idle?.inQueue).toBe(true);
+
+    const playing = shownoteFootActions(
+      { favorited: false, songId: 7, feedUrl: "https://feed.example/show", guid: "ep-1" },
+      { queueIndex: index, currentSongId: 7, queueSongs }
+    ).find((a) => a.key === "queue");
+    expect(playing?.ariaDisabled).toBe(true);
+    expect(playing?.removeBlocked).toBe(true);
+    expect(playing?.label).toBe(QUEUE_IN_LABEL);
+    expect(playing?.iconName).toBe("listChecks");
   });
 
   it("uses queue-playback copy when opened from the queue", () => {
@@ -44,17 +76,19 @@ describe("shownoteFootActions", () => {
     expect(fav?.ariaLabel).toBe("取消收藏");
     expect(fav?.title).toBe("取消收藏");
     expect(fav?.ariaPressed).toBe(true);
+    expect(fav?.close).toBe(false);
 
     const idle = shownoteFootActions({}).find((a) => a.key === "favorite");
     expect(idle?.shortLabel).toBe("收藏");
     expect(idle?.ariaPressed).toBe(false);
+    expect(idle?.close).toBe(false);
   });
 });
 
 describe("episodeActionsLayout (CSS model, not measured UI)", () => {
-  const widths = [320, 360, 390];
+  const widths = [320, 360, 390, 480];
 
-  it("keeps >=44x44 cells and 8px gaps at 320/360/390 and 200% zoom", () => {
+  it("keeps >=44x44 cells and 8px gaps at ≤480 and 200% zoom (2×2)", () => {
     for (const width of widths) {
       for (const zoom of [1, 2]) {
         const layout = episodeActionsLayout(width, { zoom });
@@ -67,7 +101,12 @@ describe("episodeActionsLayout (CSS model, not measured UI)", () => {
     }
   });
 
-  it("prefers a single row of four full labels on a wide desktop viewport", () => {
+  it("stays a single row of four between 481 and wide desktop", () => {
+    const mid = episodeActionsLayout(600, { zoom: 1 });
+    expect(mid.rows).toBe(1);
+    expect(mid.cols).toBe(4);
+    expect(mid.hitAreaOk).toBe(true);
+
     const layout = episodeActionsLayout(1100, { zoom: 1 });
     expect(layout.rows).toBe(1);
     expect(layout.cols).toBe(4);
@@ -78,7 +117,7 @@ describe("episodeActionsLayout (CSS model, not measured UI)", () => {
 describe("shownote CSS contract", () => {
   const css = readFileSync(resolve(process.cwd(), "static/css/app.css"), "utf8");
 
-  it("scopes 44x44 / 8px / safe-area / 2x2 wrap to the episode-action foot", () => {
+  it("scopes 44x44 / 8px / safe-area / 2x2 wrap to the episode-action foot at 480px", () => {
     expect(css).toContain(`#appModalFoot.${SHOWNNOTE_FOOT_CLASS}`);
     expect(css).toMatch(
       /#appModalFoot\.modal__foot--episode-actions\s*\{[^}]*gap:\s*8px/s
@@ -93,13 +132,21 @@ describe("shownote CSS contract", () => {
       /#appModalFoot\.modal__foot--episode-actions[^}]*safe-area-inset-bottom/s
     );
     expect(css).toMatch(
+      /#appModalFoot\.modal__foot--episode-actions\s+\.btn\s*\{[^}]*white-space:\s*nowrap/s
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*#appModalFoot\.modal__foot--episode-actions\s+\.btn\s*\{[\s\S]*flex:\s*1 0 calc\(50% - 4px\)/
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*#appModalFoot\.modal__foot--episode-actions\s+\.btn-label-full\s*\{[\s\S]*display:\s*none/
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*#appModalFoot\.modal__foot--episode-actions\s+\.btn-label-short\s*\{[\s\S]*display:\s*inline/
+    );
+    // Global mobile chrome stays on 720; shownote 2×2 must not live only there.
+    expect(css).toMatch(/@media\s*\(max-width:\s*720px\)\s*\{/);
+    expect(css).not.toMatch(
       /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*#appModalFoot\.modal__foot--episode-actions\s+\.btn\s*\{[\s\S]*flex:\s*1 0 calc\(50% - 4px\)/
-    );
-    expect(css).toMatch(
-      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*#appModalFoot\.modal__foot--episode-actions\s+\.btn-label-full\s*\{[\s\S]*display:\s*none/
-    );
-    expect(css).toMatch(
-      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*#appModalFoot\.modal__foot--episode-actions\s+\.btn-label-short\s*\{[\s\S]*display:\s*inline/
     );
     expect(css).toMatch(/button:focus-visible/);
   });

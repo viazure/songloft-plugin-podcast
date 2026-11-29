@@ -184,11 +184,20 @@ const MAX_FAVORITES = 200;
 export const MAX_HISTORY = 200;
 /** Cap songId→episode bridges; stale ids are pruned opportunistically. */
 export const MAX_SONG_MAPPINGS = 500;
-/**
- * Same threshold as the live UI badge (`pos >= dur - 3`): within 3s of the end
- * counts as completed when duration is known.
- */
-export const COMPLETED_NEAR_END_SEC = 3;
+export {
+  COMPLETED_NEAR_END_SEC,
+  COMPLETED_NEAR_END_RATIO,
+  isEpisodeCompleted,
+  isNearEnd,
+  nearEndWindowSec,
+  effectiveProgress,
+  resolveDurationSec,
+} from "./progressMath";
+import {
+  COMPLETED_NEAR_END_SEC,
+  isEpisodeCompleted,
+  effectiveProgress,
+} from "./progressMath";
 export const DEFAULT_PODCAST_PLAYLIST_NAME = "播客";
 
 export const DEFAULT_CAST_ACTION = "play";
@@ -289,18 +298,6 @@ function preferShowTitle(incoming?: string | null, existing?: string | null): st
   if (a) return a;
   const b = existing && existing.trim() ? existing.trim() : "";
   return b;
-}
-
-/** True when the sticky flag is set, or live position is within COMPLETED_NEAR_END_SEC of duration. */
-export function isEpisodeCompleted(
-  positionSec: number,
-  durationSec: number | null | undefined,
-  completedFlag?: boolean
-): boolean {
-  if (completedFlag === true) return true;
-  const pos = Number(positionSec) || 0;
-  const dur = typeof durationSec === "number" && Number.isFinite(durationSec) ? durationSec : 0;
-  return dur > 0 && pos >= dur - COMPLETED_NEAR_END_SEC;
 }
 
 const DEFAULT_SETTINGS: PluginSettings = {
@@ -1122,19 +1119,53 @@ export async function upsertProgress(
     const key = episodeStorageKey(partial.feedUrl, partial.guid);
     const cur = map[key];
 
-    let positionSec = cur?.positionSec ?? 0;
-    if (partial.positionSec !== undefined) {
-      const incoming = Math.max(0, Number(partial.positionSec) || 0);
-      positionSec = mode === "seek" ? incoming : Math.max(positionSec, incoming);
+    let durationSec =
+      partial.durationSec !== undefined ? partial.durationSec : (cur?.durationSec ?? null);
+    // Host track-change races can report the *next* song's duration while still
+    // writing the previous episode's progress key. Keep / restore the shorter
+    // stable duration when position already fits that shorter length.
+    if (
+      cur &&
+      typeof cur.durationSec === "number" &&
+      cur.durationSec > 0 &&
+      typeof durationSec === "number" &&
+      durationSec > cur.durationSec * 1.25 &&
+      cur.positionSec >= cur.durationSec - COMPLETED_NEAR_END_SEC
+    ) {
+      durationSec = cur.durationSec;
     }
 
-    const durationSec =
-      partial.durationSec !== undefined ? partial.durationSec : (cur?.durationSec ?? null);
+    let positionSec = cur?.positionSec ?? 0;
+    let relisten = false;
+    if (partial.positionSec !== undefined) {
+      const incoming = Math.max(0, Number(partial.positionSec) || 0);
+      if (mode === "seek") {
+        positionSec = incoming;
+      } else {
+        // Re-listen after a prior finish: host reports a mid-track time while
+        // storage still sits at the tail (max-merge). Trust the live position so
+        // sticky `completed` does not keep 「移除已听完」 deleting in-progress rows.
+        const curDone =
+          !!cur &&
+          (cur.completed === true ||
+            isEpisodeCompleted(cur.positionSec, cur.durationSec ?? durationSec, false));
+        const incomingBeforeTail =
+          typeof durationSec === "number" &&
+          durationSec > 0 &&
+          incoming < durationSec - COMPLETED_NEAR_END_SEC;
+        if (curDone && incomingBeforeTail) {
+          positionSec = incoming;
+          relisten = true;
+        } else {
+          positionSec = Math.max(positionSec, incoming);
+        }
+      }
+    }
 
     let completedFlag =
       partial.completed !== undefined ? !!partial.completed : (cur?.completed ?? false);
-    if (mode === "seek" && partial.completed === undefined) {
-      // Seeking away from the tail clears a stale completed mark.
+    if ((mode === "seek" || relisten) && partial.completed === undefined) {
+      // Seeking / re-listening away from the tail clears a stale completed mark.
       completedFlag = false;
     }
 
@@ -1272,14 +1303,19 @@ export function publicSubscription(s: Subscription) {
 
 export function publicEpisode(feedUrl: string, ep: EpisodeSummary, progress?: EpisodeProgress | null) {
   const identity = episodeIdentityKey(feedUrl, ep.guid, ep.enclosureUrl);
+  // Prefer the identity guid (trimmed rss / enclosure fallback) so clients
+  // favourite-toggle with the same key used by favorited lookups.
+  const guid =
+    typeof ep.guid === "string" && ep.guid.trim() ? ep.guid.trim() : identity.guid;
+  const healed = effectiveProgress(progress, ep.durationSec);
   return {
     feedUrl,
     title: ep.title,
-    guid: ep.guid ?? identity.guid,
+    guid,
     guidSource: ep.guidSource || identity.guidSource,
     pubDate: ep.pubDate,
     pubDateMs: ep.pubDateMs,
-    durationSec: ep.durationSec,
+    durationSec: ep.durationSec ?? healed?.durationSec ?? null,
     coverUrl: ep.coverUrl,
     dedupKey: ep.dedupKey,
     songId: ep.songId ?? null,
@@ -1289,13 +1325,13 @@ export function publicEpisode(feedUrl: string, ep: EpisodeSummary, progress?: Ep
       ep.description &&
       ep.description.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
     ),
-    progress: progress
+    progress: healed
       ? {
-          positionSec: progress.positionSec,
-          durationSec: progress.durationSec,
-          completed: progress.completed,
-          lastPlayedAt: progress.lastPlayedAt,
-          updatedAt: progress.updatedAt,
+          positionSec: healed.positionSec,
+          durationSec: healed.durationSec,
+          completed: healed.completed,
+          lastPlayedAt: healed.lastPlayedAt,
+          updatedAt: healed.updatedAt,
         }
       : null,
   };

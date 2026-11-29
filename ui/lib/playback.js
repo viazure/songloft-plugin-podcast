@@ -6,6 +6,8 @@
  * guessing from the click.
  */
 
+import { isNearEnd, resolveDurationSec } from "./format.js";
+
 const listeners = new Set();
 
 const state = {
@@ -20,6 +22,48 @@ const state = {
   /** Host getState source_playlist_id; locks only plugin「播客」sessions. */
   sourcePlaylistId: null,
 };
+
+/**
+ * After a resume seek, host often still reports ~0 for a bit. Keep the bookmark
+ * visible on the current row until live position catches up (or the hold expires).
+ * @type {{ songId: number, sec: number, untilMs: number } | null}
+ */
+let resumeHold = null;
+const RESUME_HOLD_MS = 12000;
+const RESUME_HOLD_SLACK_SEC = 2;
+
+/** Remember a resume target so list progress does not flash 0:xx over the bookmark. */
+export function holdResumeProgress(songId, sec, holdMs = RESUME_HOLD_MS) {
+  const id = Number(songId);
+  const target = Number(sec);
+  if (!Number.isFinite(id) || !(target > 0)) {
+    resumeHold = null;
+    return;
+  }
+  resumeHold = { songId: id, sec: target, untilMs: Date.now() + Math.max(0, holdMs) };
+}
+
+export function clearResumeHold(songId) {
+  if (songId == null) {
+    resumeHold = null;
+    return;
+  }
+  if (resumeHold && Number(resumeHold.songId) === Number(songId)) resumeHold = null;
+}
+
+function resumeHoldSecFor(songId, livePos) {
+  if (!resumeHold || Number(resumeHold.songId) !== Number(songId)) return null;
+  if (Date.now() > resumeHold.untilMs) {
+    resumeHold = null;
+    return null;
+  }
+  const live = Number(livePos) || 0;
+  if (live + RESUME_HOLD_SLACK_SEC >= resumeHold.sec) {
+    resumeHold = null;
+    return null;
+  }
+  return resumeHold.sec;
+}
 
 /**
  * Host `onStateChange` often only fires on play/pause/seek — not every second.
@@ -97,7 +141,24 @@ export function prepareFailed(message) {
 }
 
 export function beginPlayRequest(episodeWithSongId) {
-  set({ phase: "play_request", current: episodeWithSongId, error: null });
+  // Drop the previous track's clock immediately — otherwise a progress flush
+  // between click and host switch can write the old position under the new
+  // feedUrl/guid (list badge「串台」).
+  const dur =
+    episodeWithSongId &&
+    typeof episodeWithSongId.durationSec === "number" &&
+    episodeWithSongId.durationSec > 0
+      ? episodeWithSongId.durationSec
+      : null;
+  clearResumeHold(null);
+  set({
+    phase: "play_request",
+    current: episodeWithSongId,
+    error: null,
+    positionSec: 0,
+    durationSec: dur,
+    hostSongId: episodeWithSongId && episodeWithSongId.songId != null ? episodeWithSongId.songId : null,
+  });
 }
 
 export function playFailed(message) {
@@ -110,6 +171,12 @@ export function setProgressCapable(v) {
 
 export function setPhase(phase, patch) {
   set({ phase, ...(patch || {}) });
+}
+
+/** Merge fields into `current` without changing phase (identity hydrate after host song change). */
+export function patchCurrent(fields) {
+  if (!state.current || !fields) return;
+  set({ current: { ...state.current, ...fields } });
 }
 
 export function markAudioFocusPause() {
@@ -146,14 +213,15 @@ export function applyHostState(hostState) {
   );
 
   // Keep the UI current in sync when the host reports a song (queue row / host bar).
+  // Never spread the previous episode's feedUrl/guid onto a new songId — that made
+  // progress flushes write the next track's host duration into the previous episode.
   let nextCurrent = state.current;
   if (cur && hostSongId != null) {
     if (!nextCurrent || nextCurrent.songId !== hostSongId) {
       nextCurrent = {
-        ...(nextCurrent || {}),
         songId: hostSongId,
-        title: cur.title || (nextCurrent && nextCurrent.title) || "#" + hostSongId,
-        showTitle: cur.album || cur.artist || (nextCurrent && nextCurrent.showTitle) || "",
+        title: cur.title || "#" + hostSongId,
+        showTitle: cur.album || cur.artist || "",
       };
     }
   }
@@ -213,7 +281,10 @@ export function applyHostState(hostState) {
     set({ hostSongId, current: nextCurrent || state.current });
   }
 
-  // Ended heuristic: host stops at the tail without a dedicated event.
+  // Ended heuristic: host stops at the true tail without a dedicated event.
+  // Keep this tight (≈1.5s) — the 30s/95% near-end window is for badges /
+  //「移除已听完」/ advance-complete, NOT for treating a mid-tail pause as ended
+  // (that would auto-remove the row while the user is still listening).
   if (
     !playing &&
     d != null &&
@@ -252,26 +323,42 @@ export function phaseLabel(phase) {
 /**
  * Progress for one list row, overlaying live host position for the current song.
  *
- * Stored `completed` is sticky by design (it drives「移除已播放」), so it must not
+ * Stored `completed` is sticky by design (it drives「移除已听完」), so it must not
  * win while the same episode is actively playing again near the start —
  * otherwise a re-listen shows a checkmark at 5:19/16:09.
+ *
+ * While a resume seek is in flight, host time often stays near 0 — prefer the
+ * hold / stored mid bookmark so the list does not look like it restarted.
  */
 export function liveProgressFor(song, snap) {
   const playingId = currentSongId(snap);
   let prog = song && song.progress ? { ...song.progress } : null;
-  if (song && playingId != null && song.id === playingId && snap) {
-    const pos = livePositionSec(snap);
-    const dur =
-      (typeof snap.durationSec === "number" && snap.durationSec > 0
-        ? snap.durationSec
-        : prog && prog.durationSec) ||
-      song.duration ||
-      song.durationSec ||
-      null;
+  if (song && playingId != null && Number(song.id) === Number(playingId) && snap) {
+    let pos = livePositionSec(snap);
+    const epDur =
+      (typeof song.duration === "number" && song.duration > 0 ? song.duration : null) ||
+      (typeof song.durationSec === "number" && song.durationSec > 0 ? song.durationSec : null) ||
+      (snap.current && typeof snap.current.durationSec === "number" && snap.current.durationSec > 0
+        ? snap.current.durationSec
+        : null);
+    const hostDur =
+      typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null;
+    const storedPos = prog && Number(prog.positionSec) > 0 ? Number(prog.positionSec) : 0;
+    const holdSec = resumeHoldSecFor(song.id, pos);
+    if (holdSec != null) pos = Math.max(pos, holdSec);
+    else if (storedPos >= 5 && pos + RESUME_HOLD_SLACK_SEC < storedPos && !isNearEnd(storedPos, epDur || hostDur)) {
+      // No explicit hold (e.g. auto-advance) — still avoid flashing 0 over a bookmark.
+      pos = storedPos;
+    }
+    const dur = resolveDurationSec(
+      hostDur != null ? { durationSec: hostDur } : prog,
+      epDur,
+      pos
+    );
     const ended = snap.phase === "ended";
     // Replaying after a previous finish: only treat as completed when the live
-    // position really is at the tail.
-    const atTail = ended || (dur > 0 && pos >= dur - 3);
+    // position really is at the tail (same near-end SoT as the server).
+    const atTail = ended || isNearEnd(pos, dur);
     prog = {
       positionSec: ended && dur > 0 ? dur : pos,
       durationSec: dur,

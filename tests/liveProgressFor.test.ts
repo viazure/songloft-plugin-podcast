@@ -1,0 +1,61 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import * as Playback from "../ui/lib/playback.js";
+
+describe("liveProgressFor", () => {
+  beforeEach(() => {
+    Playback.clearResumeHold(null);
+    Playback.setPhase("idle", {
+      current: null,
+      hostSongId: null,
+      positionSec: 0,
+      durationSec: null,
+      error: null,
+      hostHint: null,
+      sourcePlaylistId: null,
+    });
+  });
+
+  it("keeps resume bookmark while host still reports near 0", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 1941 },
+      hostSongId: 7,
+      positionSec: 4,
+      durationSec: 7623,
+    });
+    Playback.holdResumeProgress(7, 1856);
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 1941,
+        progress: { positionSec: 1856, durationSec: 1941, completed: false },
+      },
+      Playback.get()
+    );
+
+    expect(prog?.positionSec).toBe(1856);
+    // Prefer episode duration over poisoned host duration.
+    expect(prog?.durationSec).toBe(1941);
+  });
+
+  it("does not overlay live progress onto a different song id", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 8, feedUrl: "https://ex/f", guid: "g8", durationSec: 3600 },
+      hostSongId: 8,
+      positionSec: 900,
+      durationSec: 3600,
+    });
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 1941,
+        progress: { positionSec: 120, durationSec: 1941, completed: false },
+      },
+      Playback.get()
+    );
+
+    expect(prog?.positionSec).toBe(120);
+    expect(prog?.durationSec).toBe(1941);
+  });
+});

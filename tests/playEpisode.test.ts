@@ -27,6 +27,7 @@ vi.mock("../ui/lib/api.js", () => ({
     prepare: vi.fn(),
     saveProgress: vi.fn(async () => ({ ok: true })),
     recordHistory: vi.fn(async () => ({ ok: true })),
+    getProgressOne: vi.fn(async () => ({ ok: true, progress: null })),
     queueReorder: vi.fn(),
     queuePlayFront: (...args: [number]) => queuePlayFront(...args),
     queue: vi.fn(),
@@ -111,6 +112,29 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.setPlayMode).toHaveBeenCalledWith("order");
     expect(host.setPlayMode).not.toHaveBeenCalledWith("autoAdvance");
     expect(host.play).not.toHaveBeenCalled();
+    expect(host.seek).not.toHaveBeenCalled();
+  });
+
+  it("seeks to saved mid-track progress after play starts", async () => {
+    host.getState
+      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
+      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
+
+    await playEpisode(
+      {
+        songId: 12,
+        title: "two",
+        feedUrl: "https://ex/2",
+        guid: "g2",
+        showTitle: "Show",
+        durationSec: 1800,
+        progress: { positionSec: 900, durationSec: 1800, completed: false },
+      },
+      { fromWaitlist: true }
+    );
+
+    await vi.waitFor(() => expect(host.seek).toHaveBeenCalledWith(900));
+    expect(host.replaceQueueAndPlay).toHaveBeenCalled();
   });
 
   it("behaves the same for a row outside the list (no single-episode fallback)", async () => {
@@ -181,6 +205,30 @@ describe("playEpisode starts from the front of「播客」", () => {
 
     expect(host.play).toHaveBeenCalled();
     expect(queuePlayFront).not.toHaveBeenCalled();
+    expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
+  });
+
+  it("seeks to bookmark when resuming a paused front episode stuck near 0", async () => {
+    host.getState.mockResolvedValue({
+      is_playing: false,
+      current_song: { id: 12 },
+      current_time: 0,
+      queue: [12, 11, 13],
+      current_index: 0,
+      source_playlist_id: 8,
+    });
+
+    await playEpisode({
+      songId: 12,
+      title: "two",
+      feedUrl: "https://ex/2",
+      guid: "g2",
+      durationSec: 1800,
+      progress: { positionSec: 900, durationSec: 1800, completed: false },
+    });
+
+    expect(host.play).toHaveBeenCalled();
+    expect(host.seek).toHaveBeenCalledWith(900);
     expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
   });
 

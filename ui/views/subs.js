@@ -11,9 +11,11 @@ import {
   REFRESH_BUSY_TOAST,
   REFRESH_MENU_BUSY_LABEL,
   REFRESH_MENU_IDLE_LABEL,
+  REFRESH_STILL_RUNNING_TOAST,
   applyRefreshMenuBusy,
+  awaitRefreshAccept,
   humanizeRefreshFailure,
-  isFeedRefreshing,
+  isChannelRefreshBusy,
   isSkippedBusy,
   onFeedRefreshState,
   runFeedRefreshOne,
@@ -109,9 +111,9 @@ export function renderSubs() {
             [
               {
                 key: "refresh",
-                label: isFeedRefreshing() ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL,
+                label: isChannelRefreshBusy(s.id) ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL,
                 iconName: "rotateCcw",
-                attrs: `data-idx="${idx}"`,
+                attrs: `data-idx="${idx}" data-sub-id="${escapeHtml(s.id)}"`,
               },
               {
                 key: "index-history",
@@ -215,21 +217,31 @@ export function renderSubs() {
         ev.stopPropagation();
         closePopovers();
         if (act === "refresh") {
-          if (isFeedRefreshing()) return;
+          if (isChannelRefreshBusy(sub.id)) return;
           try {
             const r = await runFeedRefreshOne({
+              subscriptionId: sub.id,
               refreshOne: () => api.refreshOne(sub.id),
               afterRefresh: async (result) => {
                 if (!result || result.noop) return;
-                if (!result.ok && (result.skipped || isSkippedBusy(result))) {
+                const wait = await awaitRefreshAccept(result, api, { subscriptionId: sub.id });
+                if (wait.skipped) {
                   notify(REFRESH_BUSY_TOAST, "warn");
-                  await trackRemoteRefreshBusy(api);
                   return;
                 }
-                if (result.ok) {
+                if (wait.timedOut) {
+                  notify(REFRESH_STILL_RUNNING_TOAST, "warn");
+                  return;
+                }
+                await reloadSubs();
+                renderSubs();
+                const fresh = (getData().subs || []).find((s) => s.id === sub.id);
+                if (fresh && fresh.lastError) {
+                  notify(humanizeRefreshFailure(fresh.lastError), "err");
+                  return;
+                }
+                if (result.ok || result.started) {
                   notify("已刷新（未改播放列表）", "ok");
-                  await reloadSubs();
-                  renderSubs();
                 } else {
                   notify(humanizeRefreshFailure(result), "err");
                 }
@@ -306,8 +318,14 @@ export async function openEpisodes(id) {
 }
 
 export function bindSubsToolbar() {
-  onFeedRefreshState((busy) => {
-    applyRefreshMenuBusy(document.getElementById("subList") || document, busy);
+  onFeedRefreshState(() => {
+    const root = document.getElementById("subList") || document;
+    const busyIds = [];
+    root.querySelectorAll('[data-more-act="refresh"][data-sub-id]').forEach((el) => {
+      const id = el.getAttribute("data-sub-id");
+      if (id && isChannelRefreshBusy(id)) busyIds.push(id);
+    });
+    applyRefreshMenuBusy(root, busyIds);
   });
 
   const input = $("subSearch");

@@ -25,6 +25,9 @@ describe("subscription refresh entry points", () => {
     expect(subs).toMatch(/REFRESH_MENU_BUSY_LABEL/);
     expect(channel).toMatch(/channelRefresh/);
     expect(channel).toMatch(/api\.refreshOne/);
+    expect(channel).toMatch(/awaitRefreshAccept/);
+    expect(subs).toMatch(/awaitRefreshAccept/);
+    expect(recent).toMatch(/awaitRefreshAccept/);
     expect(html).toMatch(/id="btnRecentRefresh"/);
     expect(recent).toMatch(/btnRecentRefresh/);
     expect(recent).toMatch(/applyRefreshButtonBusy\(btn, busy\)/);

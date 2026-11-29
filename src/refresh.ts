@@ -66,15 +66,40 @@ let mutationRunning = false;
 let drainingMutations: Promise<void> | null = null;
 
 let fullStartArm: Promise<void> | null = null;
+/** Ids accepted via startManualRefreshOne while fullStartArm is still loading the list. */
+const oneArmIds = new Set<string>();
 
 export function isRefreshJobBusy(): boolean {
-  return !!(fullJob || fullStartArm || oneJobs.size > 0 || mutationRunning || mutationQueue.length > 0);
+  return !!(fullJob || fullStartArm || oneJobs.size > 0 || oneArmIds.size > 0 || mutationRunning || mutationQueue.length > 0);
+}
+
+/**
+ * Snapshot for clients that wait on full vs per-channel refresh separately.
+ * `oneIds` = standalone oneJobs + channels still in a full pass + accept-arming ids.
+ */
+export function getRefreshJobSnapshot(): {
+  busy: boolean;
+  full: boolean;
+  oneIds: string[];
+} {
+  const oneIds = new Set<string>(oneArmIds);
+  for (const id of oneJobs.keys()) oneIds.add(id);
+  if (fullJob) {
+    for (const id of fullJob.activeIds) oneIds.add(id);
+    for (const id of fullJob.pendingIds) oneIds.add(id);
+  }
+  return {
+    busy: isRefreshJobBusy(),
+    full: !!(fullJob || fullStartArm),
+    oneIds: Array.from(oneIds),
+  };
 }
 
 export function __resetHistoryIndexLocksForTests(): void {
   historyIndexLocks.clear();
   fullJob = null;
   oneJobs.clear();
+  oneArmIds.clear();
   mutationQueue.length = 0;
   mutationRunning = false;
   drainingMutations = null;
@@ -820,6 +845,82 @@ export function startManualRefreshAll(): { skipped: false; started: true; joined
   return { skipped: false, started: true, joined: false };
 }
 
+/**
+ * Kick a single-subscription refresh without awaiting RSS settle.
+ * Mirrors `startManualRefreshAll`: HTTP returns immediately; clients poll refreshBusy.
+ */
+export async function startManualRefreshOne(
+  id: string
+): Promise<{ ok: true; started: true; joined: boolean } | { ok: false; reason: "not_found" }> {
+  if (!id) return { ok: false, reason: "not_found" };
+  const sub = await getSubscription(id);
+  if (!sub) return { ok: false, reason: "not_found" };
+
+  if (oneJobs.has(id)) {
+    return { ok: true, started: true, joined: true };
+  }
+
+  const job = fullJob;
+  if (job && (job.activeIds.has(id) || job.pendingIds.includes(id))) {
+    if (!job.activeIds.has(id)) {
+      job.pendingIds = [id, ...job.pendingIds.filter((x) => x !== id)];
+    }
+    // Attach to the full-job slot; do not await the channel promise.
+    ensureChannelSlot(job, id);
+    return { ok: true, started: true, joined: true };
+  }
+
+  if (fullStartArm) {
+    // Arm is loading the subscription list; schedule after it without holding HTTP.
+    // Keep id in oneArmIds so clients polling refreshOneIds do not think we finished early.
+    const arm = fullStartArm;
+    oneArmIds.add(id);
+    void (async () => {
+      try {
+        await arm;
+        if (oneJobs.has(id) || (fullJob && (fullJob.activeIds.has(id) || fullJob.pendingIds.includes(id)))) {
+          if (fullJob && (fullJob.activeIds.has(id) || fullJob.pendingIds.includes(id))) {
+            if (!fullJob.activeIds.has(id)) {
+              fullJob.pendingIds = [id, ...fullJob.pendingIds.filter((x) => x !== id)];
+            }
+            ensureChannelSlot(fullJob, id);
+          }
+          return;
+        }
+        if (oneJobs.has(id)) return;
+        const p = refreshSubscription(id, {});
+        oneJobs.set(id, p);
+        try {
+          const result = await p;
+          if (result.ok) await refreshScheduler.noteSuccess();
+        } finally {
+          oneJobs.delete(id);
+          kickMutationsIfIdle();
+        }
+      } catch {
+        /* ignore */
+      } finally {
+        oneArmIds.delete(id);
+      }
+    })();
+    return { ok: true, started: true, joined: true };
+  }
+
+  const p = refreshSubscription(id, {});
+  oneJobs.set(id, p);
+  void (async () => {
+    try {
+      const result = await p;
+      if (result.ok) await refreshScheduler.noteSuccess();
+    } finally {
+      oneJobs.delete(id);
+      kickMutationsIfIdle();
+    }
+  })();
+  return { ok: true, started: true, joined: false };
+}
+
+/** Await a single-subscription refresh (tests / internal callers). Prefer `startManualRefreshOne` on HTTP. */
 export async function runManualRefreshOne(id: string): Promise<
   | { skipped: false; result: RefreshResult; joined?: boolean }
   | { skipped: true; reason: "skipped_busy" }

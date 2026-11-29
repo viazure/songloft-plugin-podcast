@@ -2,16 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   buildQueueIndex,
   episodeKey,
+  isCurrentQueueEpisode,
   isInPodcastQueue,
   normalizeFeedKey,
   queueButtonAttrs,
   queueButtonState,
+  queueControlIsInQueue,
   queueMenuAttrs,
   QUEUE_ADD_LABEL,
   QUEUE_IN_LABEL,
   QUEUE_ADD_ICON,
   QUEUE_IN_ICON,
   repaintQueueButtons,
+  resolveQueueSongId,
 } from "../ui/lib/queueMembership.js";
 import { ICONS } from "../ui/lib/icons.js";
 
@@ -64,20 +67,60 @@ describe("queue membership lookup", () => {
     expect(episodeKey("https://a/b", "")).toBe("");
     expect(normalizeFeedKey(null)).toBe("");
   });
+
+  it("resolves song id from feedUrl+guid when the row has none", () => {
+    expect(
+      resolveQueueSongId(
+        { songId: null, feedUrl: "https://example.com/feed.xml", guid: "g-1" },
+        QUEUE
+      )
+    ).toBe(101);
+    expect(resolveQueueSongId({ songId: 202 }, QUEUE)).toBe(202);
+    expect(resolveQueueSongId({ feedUrl: "https://x", guid: "nope" }, QUEUE)).toBeNull();
+  });
+
+  it("detects the host's current song (incl. paused)", () => {
+    expect(isCurrentQueueEpisode({ songId: 101 }, 101, QUEUE)).toBe(true);
+    expect(
+      isCurrentQueueEpisode(
+        { songId: null, feedUrl: "https://example.com/feed.xml", guid: "g-1" },
+        101,
+        QUEUE
+      )
+    ).toBe(true);
+    expect(isCurrentQueueEpisode({ songId: 101 }, 202, QUEUE)).toBe(false);
+    expect(isCurrentQueueEpisode({ songId: 101 }, null, QUEUE)).toBe(false);
+  });
 });
 
 describe("queue button state", () => {
   const index = buildQueueIndex(QUEUE);
 
-  it("labels the control from membership and keeps it focusable", () => {
-    const added = queueButtonState({ songId: 101 }, index);
+  it("uses 「播客」 copy and keeps already-in clickable unless currently playing", () => {
+    expect(QUEUE_ADD_LABEL).toBe("加入「播客」列表");
+    expect(QUEUE_IN_LABEL).toBe("已在「播客」列表");
+
+    const added = queueButtonState({ songId: 101 }, index, {
+      currentSongId: null,
+      queueSongs: QUEUE,
+    });
     expect(added.inQueue).toBe(true);
     expect(added.label).toBe(QUEUE_IN_LABEL);
     expect(added.iconName).toBe(QUEUE_IN_ICON);
     expect(added.ariaPressed).toBe(true);
-    expect(added.ariaDisabled).toBe(true);
+    expect(added.ariaDisabled).toBe(false);
+    expect(added.removeBlocked).toBe(false);
     // No native `disabled`: it would drop the control out of the tab order.
     expect(added).not.toHaveProperty("disabled");
+
+    const playing = queueButtonState({ songId: 101 }, index, {
+      currentSongId: 101,
+      queueSongs: QUEUE,
+    });
+    expect(playing.ariaDisabled).toBe(true);
+    expect(playing.removeBlocked).toBe(true);
+    expect(playing.label).toBe(QUEUE_IN_LABEL);
+    expect(playing.iconName).toBe(QUEUE_IN_ICON);
 
     const pending = queueButtonState({ songId: 999, feedUrl: "https://x/y", guid: "z" }, index);
     expect(pending.inQueue).toBe(false);
@@ -88,7 +131,11 @@ describe("queue button state", () => {
   });
 
   it("emits markers that let the button be repainted in place", () => {
-    const attrs = queueButtonAttrs({ songId: 101, feedUrl: "https://e/f.xml", guid: "g" }, index);
+    const attrs = queueButtonAttrs(
+      { songId: 101, feedUrl: "https://e/f.xml", guid: "g" },
+      index,
+      { currentSongId: 101, queueSongs: QUEUE }
+    );
     expect(attrs).toContain('aria-pressed="true"');
     expect(attrs).toContain('aria-disabled="true"');
     expect(attrs).toContain('data-queue-song="101"');
@@ -98,9 +145,14 @@ describe("queue button state", () => {
   });
 
   it("menu attrs keep data-more-act reachable and carry the same markers", () => {
-    const attrs = queueMenuAttrs({ songId: 101, feedUrl: "https://e/f.xml", guid: "g" }, index, 3);
+    const attrs = queueMenuAttrs(
+      { songId: 101, feedUrl: "https://e/f.xml", guid: "g" },
+      index,
+      3,
+      { currentSongId: null, queueSongs: QUEUE }
+    );
     expect(attrs).toContain('data-idx="3"');
-    expect(attrs).toContain('aria-disabled="true"');
+    expect(attrs).toContain('aria-disabled="false"');
     expect(attrs).toContain("data-queue-song=");
     expect(attrs).not.toMatch(/\sdisabled/);
   });
@@ -110,7 +162,7 @@ describe("queue button state", () => {
 function fakeButton(attrs = {}, opts = {}) {
   const map = new Map(Object.entries(attrs));
   const classes = new Set();
-  const labelSpan = opts.icoOnly ? null : { textContent: "加入播放列表" };
+  const labelSpan = opts.icoOnly ? null : { textContent: "加入「播客」列表" };
   const icoSpan =
     opts.icoOnly || opts.withIco
       ? {
@@ -137,6 +189,7 @@ function fakeButton(attrs = {}, opts = {}) {
     querySelector: (sel) => {
       if (sel === "span:not(.ico)") return labelSpan;
       if (sel === ".ico") return icoSpan;
+      if (sel === ".btn-label-full" || sel === ".btn-label-short") return null;
       if (sel === "span") return labelSpan || icoSpan;
       return null;
     },
@@ -150,21 +203,44 @@ function fakeRoot(buttons) {
 }
 
 describe("repaintQueueButtons", () => {
-  it("flips a button to 已在播放列表 and back without a re-render", () => {
+  it("flips a button to 已在「播客」列表 and back without a re-render", () => {
     const btn = fakeButton({ "data-queue-song": "101", "data-queue-key": "x::y" });
     const root = fakeRoot([btn]);
 
-    expect(repaintQueueButtons(root, buildQueueIndex(QUEUE))).toBe(1);
-    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(repaintQueueButtons(root, buildQueueIndex(QUEUE), { currentSongId: null })).toBe(1);
+    expect(btn.getAttribute("aria-disabled")).toBe("false");
+    expect(btn.getAttribute("data-in-queue")).toBe("1");
     expect(btn.getAttribute("title")).toBe(QUEUE_IN_LABEL);
     expect(btn.span.textContent).toBe(QUEUE_IN_LABEL);
     expect(btn.has("is-in-queue")).toBe(true);
+    expect(queueControlIsInQueue(btn)).toBe(true);
 
     expect(repaintQueueButtons(root, buildQueueIndex([]))).toBe(1);
     expect(btn.getAttribute("aria-disabled")).toBe("false");
     expect(btn.getAttribute("title")).toBe(QUEUE_ADD_LABEL);
     expect(btn.span.textContent).toBe(QUEUE_ADD_LABEL);
     expect(btn.has("is-in-queue")).toBe(false);
+    expect(queueControlIsInQueue(btn)).toBe(false);
+  });
+
+  it("locks aria-disabled only while the host points at that song", () => {
+    const btn = fakeButton({ "data-queue-song": "101", "data-queue-key": "https://example.com/feed.xml::g-1" });
+    expect(
+      repaintQueueButtons(fakeRoot([btn]), buildQueueIndex(QUEUE), {
+        currentSongId: 101,
+        queueSongs: QUEUE,
+      })
+    ).toBe(1);
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(btn.getAttribute("title")).toBe(QUEUE_IN_LABEL);
+
+    expect(
+      repaintQueueButtons(fakeRoot([btn]), buildQueueIndex(QUEUE), {
+        currentSongId: 202,
+        queueSongs: QUEUE,
+      })
+    ).toBe(1);
+    expect(btn.getAttribute("aria-disabled")).toBe("false");
   });
 
   it("is safe with a missing root or index", () => {

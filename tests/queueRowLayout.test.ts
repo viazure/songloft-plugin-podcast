@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { episodeRowHtml, moreMenuHtml } from "../ui/lib/rows.js";
@@ -13,7 +13,7 @@ function ruleBody(css: string, selector: string): string {
 describe("waitlist card layout contract", () => {
   const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
 
-  it("keeps title/meta in the head and actions on their own following row", () => {
+  it("keeps cover/title/play/more in one row markup for queue cards", () => {
     const html = episodeRowHtml(
       {
         songId: 7,
@@ -28,52 +28,48 @@ describe("waitlist card layout contract", () => {
         extraClass: "q-row",
         fromWaitlist: true,
         leadHtml: `<span class="drag-handle" title="拖拽排序"></span>`,
-        actions: [{ act: "fav", iconName: "star", title: "收藏", cls: "icon-btn--star" }],
-        moreHtml: moreMenuHtml([{ key: "remove", label: "移出列表", iconName: "trash" }], "queue-0"),
+        actions: [],
+        moreHtml: moreMenuHtml(
+          [
+            { key: "fav", label: "收藏", iconName: "star" },
+            { key: "remove", label: "移出列表", iconName: "trash" },
+          ],
+          "queue-0"
+        ),
       }
     );
 
     expect(html).toContain('class="ep-row q-row"');
     expect(html).toContain("ep-head q-head");
     expect(html).toContain("drag-handle");
-    expect(html).toContain("meta-line");
-    expect(html).toContain("data-prog-slot");
-    expect(html).toContain("actions-row");
     expect(html).toContain("data-play-btn");
-    expect(html).toContain('data-act="fav"');
     expect(html).toContain("more-wrap");
+    expect(html).toContain('data-more-act="fav"');
+    expect(html).not.toContain('data-act="fav"');
 
     const headOpen = html.indexOf('<div class="ep-head q-head">');
     const actionsOpen = html.indexOf('<div class="actions-row">');
-    const metaAt = html.indexOf('<div class="meta-line">');
     expect(headOpen).toBeGreaterThan(-1);
     expect(actionsOpen).toBeGreaterThan(headOpen);
-    expect(metaAt).toBeGreaterThan(headOpen);
-    expect(metaAt).toBeLessThan(actionsOpen);
-
-    const beforeActions = html.slice(headOpen, actionsOpen);
-    const headCloses = (beforeActions.match(/<\/div>/g) || []).length;
-    const headOpens = (beforeActions.match(/<div/g) || []).length;
-    expect(headOpens).toBe(headCloses);
-    expect(beforeActions).not.toContain("actions-row");
-    expect(html.slice(actionsOpen)).not.toContain("meta-line");
   });
 
-  it("stacks queue actions below the head without absolute, negative margin, or shrinking the head", () => {
+  it("lays queue rows out as a horizontal cover|title|play|more grid with progress under the title", () => {
     const row = ruleBody(css, ".q-row");
-    const head = ruleBody(css, ".q-row .ep-head");
-    const actions = ruleBody(css, ".q-row .actions-row");
-
-    expect(row).toMatch(/display:\s*flex/);
-    expect(row).toMatch(/flex-direction:\s*column/);
-    expect(row).not.toMatch(/min-height:\s*calc\(\s*var\(--cover-size\)/);
-    expect(head).toMatch(/flex:\s*0 0 auto/);
-    expect(actions).toMatch(/flex:\s*0 0 auto/);
-    expect(actions).toMatch(/position:\s*static/);
-    expect(actions).not.toMatch(/position:\s*absolute/);
-    expect(actions).not.toMatch(/margin-[a-z]+:\s*-/);
-    expect(actions).not.toMatch(/grid-column:/);
-    expect(head).not.toMatch(/flex:\s*1 1 auto/);
+    expect(row).toMatch(/display:\s*grid/);
+    expect(row).toMatch(/grid-template-columns:/);
+    expect(css).toMatch(/\.q-row \.ep-head,\s*\.q-row \.actions-row\s*\{[^}]*display:\s*contents/s);
+    expect(css).toMatch(/\.q-row \.meta-line\s*\{[^}]*flex-direction:\s*column/s);
+    expect(css).toMatch(/\.q-row \.prog-badge \.bar\s*\{[^}]*height:\s*3px/s);
+    expect(css).toMatch(/\.layout\s*\{[^}]*minmax\(300px,\s*440px\)/s);
     expect(css).toMatch(/\.drag-handle[\s\S]{0,200}touch-action:\s*none/);
+  });
+
+  it("keeps the same strip on the mobile queue sheet with larger hit targets", () => {
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*\.q-row\s*\{[\s\S]*--action-size:\s*40px/
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*\.queue-panel\s*\{[\s\S]*position:\s*fixed/
+    );
   });
 });

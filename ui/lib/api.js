@@ -93,7 +93,7 @@ export const api = {
   queueAdd: (body) => post("/api/queue/add", body),
   queueAddShow: (subscriptionId) => post("/api/queue/add-show", { subscriptionId }),
   queueRemove: (songIds) => post("/api/queue/remove", { songIds }),
-  queueRemovePlayed: () => post("/api/queue/remove-played", {}),
+  queueRemovePlayed: (body = {}) => post("/api/queue/remove-played", body),
   queueMove: (songId, direction) => post("/api/queue/move", { songId, direction }),
   /** Move one episode to row 0 of「播客」before a play/cast. */
   queuePlayFront: (songId) => post("/api/queue/play-front", { songId }),
