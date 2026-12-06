@@ -7,6 +7,7 @@
 
 import {
   applyHistorySafetyCap,
+  episodeAliasKeys,
   episodeKey,
   pickEarliestFromFeed,
   retainedRangeOf,
@@ -55,6 +56,68 @@ export type MergeEpisodeIndexResult = {
   retainedRange: HistoryCapResult<EpisodeSummary>["retainedRange"];
 };
 
+
+function preferEpisode<T extends EpisodeSummary>(incoming: T, existing: T | undefined): T {
+  if (!existing) return incoming;
+  return {
+    ...incoming,
+    songId: typeof incoming.songId === "number" ? incoming.songId : existing.songId,
+    // Keep a previously probed / healed duration when the feed still omits it.
+    durationSec:
+      typeof incoming.durationSec === "number" && incoming.durationSec > 0
+        ? incoming.durationSec
+        : existing.durationSec,
+    description: incoming.description || existing.description,
+  };
+}
+
+/**
+ * Collapse rows that share guid or enclosure identity (history key drift,
+ * signed CDN URLs, or duplicate RSS items) into one map keyed by episodeKey.
+ */
+function collapseByAliases<T extends EpisodeSummary>(list: T[]): Map<string, T> {
+  const byPrimary = new Map<string, T>();
+  const aliasToPrimary = new Map<string, string>();
+
+  const rememberAliases = (primary: string, ep: T) => {
+    for (const alias of episodeAliasKeys(ep)) aliasToPrimary.set(alias, primary);
+  };
+
+  for (const ep of list) {
+    const aliases = episodeAliasKeys(ep);
+    let primary: string | null = null;
+    for (const alias of aliases) {
+      const hit = aliasToPrimary.get(alias);
+      if (hit) {
+        primary = hit;
+        break;
+      }
+    }
+    if (!primary) {
+      primary = episodeKey(ep);
+      const merged = preferEpisode(ep, byPrimary.get(primary));
+      byPrimary.set(primary, merged);
+      rememberAliases(primary, merged);
+      continue;
+    }
+    const existing = byPrimary.get(primary);
+    const merged = preferEpisode(ep, existing);
+    // If the preferred primary key changed (incoming has a better dedupKey), re-key.
+    const nextPrimary = episodeKey(merged);
+    if (nextPrimary !== primary) {
+      byPrimary.delete(primary);
+      primary = nextPrimary;
+    }
+    byPrimary.set(primary, merged);
+    rememberAliases(primary, merged);
+  }
+  return byPrimary;
+}
+
+export function uniqueEpisodes(list: EpisodeSummary[] | null | undefined): EpisodeSummary[] {
+  return Array.from(collapseByAliases(Array.isArray(list) ? list : []).values()).sort(sortNewest);
+}
+
 export function mergeEpisodeIndex(
   prev: EpisodeSummary[] | null | undefined,
   incoming: EpisodeSummary[] | null | undefined,
@@ -67,7 +130,7 @@ export function mergeEpisodeIndex(
   const prevList = Array.isArray(prev) ? prev : [];
   const incomingDocOrder = Array.isArray(incoming) ? incoming.slice() : [];
   const incomingList = incomingDocOrder.slice().sort(sortNewest);
-  const feedCount = incomingList.length;
+  const feedCount = incomingList.length; // raw wire count before alias collapse
 
   const emptyExtra = {
     capped: false,
@@ -77,39 +140,41 @@ export function mergeEpisodeIndex(
     retainedRange: null as MergeEpisodeIndexResult["retainedRange"],
   };
 
+  // Drop duplicate items inside the feed payload before merging (same guid /
+  // enclosure appearing twice in one RSS document).
+  const incomingUnique = Array.from(collapseByAliases(incomingList).values()).sort(sortNewest);
+  const feedCountUnique = incomingUnique.length;
+
   if (!keepPrevious) {
-    const slice = incomingList.slice(0, windowSize);
+    const slice = incomingUnique.slice(0, windowSize);
     return {
       episodes: mergeSongIds(prevList, slice),
-      truncated: feedCount > slice.length,
-      feedCount,
+      truncated: feedCountUnique > slice.length,
+      feedCount: feedCountUnique,
       keptPrevious: 0,
       ...emptyExtra,
     };
   }
 
-  const byKey = new Map<string, EpisodeSummary>();
-  for (const ep of prevList) byKey.set(episodeKey(ep), ep);
-  for (const ep of incomingList) {
-    const key = episodeKey(ep);
-    const old = byKey.get(key);
-    if (old) {
-      byKey.set(key, {
-        ...ep,
-        songId: typeof ep.songId === "number" ? ep.songId : old.songId,
-      });
-    } else {
-      byKey.set(key, ep);
+  const byKey = collapseByAliases([...prevList, ...incomingUnique]);
+
+  const findCollapsed = (key: string | null | undefined): EpisodeSummary | null => {
+    if (!key) return null;
+    const direct = byKey.get(key);
+    if (direct) return direct;
+    for (const ep of byKey.values()) {
+      if (episodeKey(ep) === key || episodeAliasKeys(ep).includes(key)) return ep;
     }
-  }
+    return null;
+  };
 
   let pinKey = opts.pinnedEarliestKey || null;
   let pinConfirmed = !!pinKey && opts.pinnedEarliestConfirmed !== false;
-  let pinEpisode: EpisodeSummary | null = pinKey ? byKey.get(pinKey) || null : null;
+  let pinEpisode: EpisodeSummary | null = findCollapsed(pinKey);
   if (!pinEpisode) {
     const picked = pickEarliestFromFeed(incomingDocOrder);
     if (picked.episode) {
-      pinEpisode = byKey.get(episodeKey(picked.episode)) || picked.episode;
+      pinEpisode = findCollapsed(episodeKey(picked.episode)) || picked.episode;
       pinKey = episodeKey(pinEpisode);
       pinConfirmed = picked.confirmed;
     } else {
@@ -130,8 +195,8 @@ export function mergeEpisodeIndex(
 
   return {
     episodes: mergeSongIds(prevList, cappedResult.episodes),
-    truncated: feedCount > cappedResult.episodes.length || cappedResult.capped,
-    feedCount,
+    truncated: feedCountUnique > cappedResult.episodes.length || cappedResult.capped,
+    feedCount: feedCountUnique,
     keptPrevious,
     capped: cappedResult.capped,
     earliestKept: cappedResult.earliestKept,

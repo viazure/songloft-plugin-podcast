@@ -110,7 +110,9 @@ describe("async POST /api/refresh", () => {
     });
     const SAMPLE = `<?xml version="1.0"?><rss version="2.0"><channel><title>Slow</title>
       <item><title>E</title><guid>g1</guid>
-      <enclosure url="https://cdn.example.com/e.mp3" type="audio/mpeg"/></item>
+      <enclosure url="https://cdn.example.com/e.mp3" type="audio/mpeg"/>
+      <itunes:duration>60</itunes:duration>
+      </item>
     </channel></rss>`;
     vi.stubGlobal("fetch", async () => {
       await hold;
@@ -242,7 +244,9 @@ describe("async POST /api/subscriptions/:id/refresh", () => {
     });
     const SAMPLE = `<?xml version="1.0"?><rss version="2.0"><channel><title>One Slow</title>
       <item><title>E</title><guid>g1</guid>
-      <enclosure url="https://cdn.example.com/e.mp3" type="audio/mpeg"/></item>
+      <enclosure url="https://cdn.example.com/e.mp3" type="audio/mpeg"/>
+      <itunes:duration>60</itunes:duration>
+      </item>
     </channel></rss>`;
     vi.stubGlobal("fetch", async () => {
       await hold;

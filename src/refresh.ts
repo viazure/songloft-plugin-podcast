@@ -6,6 +6,7 @@
 import { episodeDedupKey } from "./dedup";
 import { mergeEpisodeIndex } from "./episodeIndex";
 import { retainedRangeText } from "./historyCap";
+import { enrichEpisodeDurations } from "./audioDuration";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
 import { fetchRss, type RssEpisode, type RssChannel } from "./rss";
 import {
@@ -222,6 +223,26 @@ function toSummaries(feedId: string, feedUrl: string, eps: RssEpisode[]): Episod
   });
 }
 
+
+/** Probe MP3 Xing/Info for episodes the feed left without itunes:duration. */
+async function withProbedDurations(
+  episodes: EpisodeSummary[],
+  deps: RefreshDeps
+): Promise<EpisodeSummary[]> {
+  const missing = episodes.filter(
+    (ep) => !(typeof ep.durationSec === "number" && ep.durationSec > 0) && !!ep.enclosureUrl
+  );
+  if (!missing.length) return episodes;
+  return enrichEpisodeDurations(episodes, {
+    fetchImpl: deps.fetchImpl || fetch,
+    timeoutMs: Math.min(deps.fetchTimeoutMs || 8000, 8000),
+    delay: deps.fetchDelay,
+    // Newest window / retained index only — avoid hammering the CDN on deep history.
+    limit: Math.min(40, missing.length),
+    concurrency: 2,
+  });
+}
+
 function refreshIndexNote(
   historyIndexed: boolean,
   merged: {
@@ -342,6 +363,7 @@ export async function refreshSubscription(
     pinnedEarliestKey: sub.historyEarliestDedupKey,
     pinnedEarliestConfirmed: sub.historyEarliestConfirmed,
   });
+  const episodes = await withProbedDurations(merged.episodes, deps);
 
   const next: Subscription = {
     ...defaultHistoryIndexFields(),
@@ -354,7 +376,7 @@ export async function refreshSubscription(
     lastSuccessAt: now,
     lastError: null,
     lastSkippedNonAudio: channel.skippedNonAudio,
-    episodeCount: merged.episodes.length,
+    episodeCount: episodes.length,
     truncated: merged.truncated,
     feedEpisodeCount: merged.feedCount,
     historyIndexed: !!sub.historyIndexed,
@@ -368,12 +390,12 @@ export async function refreshSubscription(
     historyEarliestConfirmed: sub.historyIndexed
       ? merged.earliestConfirmed
       : sub.historyEarliestConfirmed,
-    episodes: merged.episodes,
+    episodes,
   };
   await upsertSubscription(next);
   await appendLog(
     "info",
-    `已刷新「${channel.title}」：${merged.episodes.length} 集` +
+    `已刷新「${channel.title}」：${episodes.length} 集` +
       refreshIndexNote(sub.historyIndexed, merged, maxEpisodes) +
       (channel.skippedNonAudio ? `；跳过非音频 ${channel.skippedNonAudio}` : "")
   );
@@ -457,6 +479,7 @@ export async function indexSubscriptionHistory(
       pinnedEarliestKey: sub.historyEarliestDedupKey,
       pinnedEarliestConfirmed: sub.historyEarliestConfirmed,
     });
+    const episodes = await withProbedDurations(merged.episodes, deps);
 
     const now = (deps.now || Date.now)();
     const next: Subscription = {
@@ -470,7 +493,7 @@ export async function indexSubscriptionHistory(
       lastSuccessAt: now,
       lastError: null,
       lastSkippedNonAudio: channel.skippedNonAudio,
-      episodeCount: merged.episodes.length,
+      episodeCount: episodes.length,
       truncated: merged.truncated,
       feedEpisodeCount: merged.feedCount,
       historyIndexed: true,
@@ -480,12 +503,12 @@ export async function indexSubscriptionHistory(
       historyIndexCapped: merged.capped,
       historyEarliestDedupKey: merged.earliestDedupKey || sub.historyEarliestDedupKey,
       historyEarliestConfirmed: merged.earliestConfirmed,
-      episodes: merged.episodes,
+      episodes,
     };
     await upsertSubscription(next);
     await appendLog(
       "info",
-      `深索引「${channel.title}」：${merged.episodes.length} 集` +
+      `深索引「${channel.title}」：${episodes.length} 集` +
         refreshIndexNote(true, merged, MAX_HISTORY_INDEX) +
         (channel.skippedNonAudio ? `；跳过非音频 ${channel.skippedNonAudio}` : "")
     );
@@ -493,7 +516,7 @@ export async function indexSubscriptionHistory(
     return {
       ok: true,
       subscription: next,
-      indexedCount: merged.episodes.length,
+      indexedCount: episodes.length,
       feedAvailableCount: merged.feedCount,
       truncated: merged.truncated,
       capped: merged.capped,

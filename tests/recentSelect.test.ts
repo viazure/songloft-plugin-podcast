@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectRecentRows } from "../src/recentSelect";
+import { dedupeRecentRows, selectRecentRows } from "../src/recentSelect";
 
 type Ep = { title: string; pubDateMs: number | null };
 
@@ -86,5 +86,47 @@ describe("selectRecentRows", () => {
     expect(rows).toHaveLength(40);
     expect(rows[0].episode.title).toBe("e199");
     expect(rows[39].episode.title).toBe("e160");
+  });
+});
+
+describe("dedupeRecentRows", () => {
+  it("keeps one row when two feeds carry the same enclosure leaf", () => {
+    const rows = selectRecentRows(
+      [
+        {
+          id: "http",
+          url: "http://keychange.xyz/feed/audio.xml",
+          title: "周末变奏 Key Change",
+          updatedAt: 1,
+          episodes: [
+            {
+              title: "孙晓凡：在日常的细流中，拼贴不宏大的爱",
+              guid: "http://keychange.xyz/episodes/xiaofan-not-grand-love-interview",
+              enclosureUrl: "https://r.typlog.com/token/keychangefm/8203887421_240255.mp3",
+              pubDateMs: 1000,
+            },
+          ],
+        },
+        {
+          id: "https",
+          url: "https://keychange.xyz/feed/audio.xml",
+          title: "周末变奏 Key Change",
+          updatedAt: 2,
+          episodes: [
+            {
+              title: "孙晓凡：在日常的细流中，拼贴不宏大的爱",
+              guid: "http://keychange.xyz/episodes/xiaofan-not-grand-love-interview",
+              enclosureUrl: "https://r.typlog.com/token2/keychangefm/8203887421_240255.mp3?x=1",
+              pubDateMs: 1000,
+            },
+          ],
+        },
+      ],
+      10,
+      (ep) => ep.pubDateMs ?? 0
+    );
+    expect(rows).toHaveLength(2);
+    expect(dedupeRecentRows(rows)).toHaveLength(1);
+    expect(dedupeRecentRows(rows)[0].subscriptionId).toBe("http");
   });
 });

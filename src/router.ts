@@ -10,7 +10,7 @@ import {
   getRefreshJobSnapshot,
   updateSubscriptionUrl,
 } from "./refresh";
-import { pageEpisodes, parseStaleHistoryIndex } from "./episodeIndex";
+import { pageEpisodes, parseStaleHistoryIndex, uniqueEpisodes } from "./episodeIndex";
 import { runOpmlImport, runOpmlPreview } from "./opmlImport";
 import {
   appendLog,
@@ -42,7 +42,7 @@ import {
 } from "./store";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
 import { isPlayEventsSubscribed } from "./playEvents";
-import { selectRecentRows } from "./recentSelect";
+import { dedupeRecentRows, selectRecentRows } from "./recentSelect";
 import { refreshScheduler, normalizeIntervalHours } from "./schedule";
 import { prepareEpisode, prepareEpisodes } from "./prepare";
 import {
@@ -115,9 +115,10 @@ async function recentEpisodes(limit: number) {
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
 
-  // Bounded selection: only the newest `limit` rows are kept, so a deep index
-  // no longer allocates one object per stored episode nor sorts them all.
-  const rows = selectRecentRows(subs, limit, (ep, sub) => ep.pubDateMs ?? sub.updatedAt);
+  // Over-fetch then collapse twin subscriptions (http/https / mirror URLs) so the
+  // visible page still has up to `limit` unique episodes.
+  const pooled = selectRecentRows(subs, Math.max(limit * 2, limit), (ep, sub) => ep.pubDateMs ?? sub.updatedAt);
+  const rows = dedupeRecentRows(pooled).slice(0, limit);
 
   // Progress reads are keyed by feedUrl+guid; index them once instead of
   // scanning the progress list per row.
@@ -127,10 +128,9 @@ async function recentEpisodes(limit: number) {
     const id = episodeIdentityKey(r.feedUrl, r.episode.guid, r.episode.enclosureUrl);
     const prog = lookupProgressIndex(progressByKey, r.feedUrl, id.guid);
     let episode = r.episode;
-    // RSS often omits duration; host song duration heals poisoned progress totals.
+    // RSS often omits duration; host song duration heals list badges (0.5.1:
+    // prefer the real file length once the song exists — even before progress).
     if (
-      prog &&
-      prog.positionSec > 0 &&
       !(typeof episode.durationSec === "number" && episode.durationSec > 0) &&
       episode.songId != null
     ) {
@@ -389,7 +389,8 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
   const progressList = await loadAllProgress();
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
-  const all = sub.episodes.map((ep) => {
+  // Collapse legacy alias rows so channel sheets do not paint the same episode twice.
+  const all = uniqueEpisodes(sub.episodes).map((ep) => {
     const identity = episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl);
     const prog = findProgress(progressList, sub.url, identity.guid);
     return {

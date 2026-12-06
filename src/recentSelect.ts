@@ -14,6 +14,8 @@
  * previous implementation: earlier subscription, then earlier episode wins.
  */
 
+import { recentContentKey } from "./historyCap";
+
 export interface RecentRow<T> {
   feedUrl: string;
   subscriptionId: string;
@@ -98,4 +100,25 @@ export function selectRecentRows<T>(
 
   top.sort((a, b) => (ranksBefore(a, b) ? -1 : ranksBefore(b, a) ? 1 : 0));
   return top.map((c) => c.row);
+}
+
+
+/**
+ * Drop cross-subscription duplicates of the same episode (http/https twin
+ * feeds, or the same show added under two URLs). Keeps the first / higher-
+ * ranked row from {@link selectRecentRows}.
+ */
+export function dedupeRecentRows<T extends { guid?: string | null; enclosureUrl?: string | null; title?: string | null; dedupKey?: string | null }>(
+  rows: RecentRow<T>[]
+): RecentRow<T>[] {
+  if (!Array.isArray(rows) || rows.length <= 1) return Array.isArray(rows) ? rows : [];
+  const seen = new Set<string>();
+  const out: RecentRow<T>[] = [];
+  for (const row of rows) {
+    const key = recentContentKey(row.feedUrl, row.episode as { guid?: string | null; enclosureUrl?: string | null; title?: string | null; dedupKey?: string | null });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out;
 }

@@ -147,3 +147,37 @@ describe("mergeSongIds and stale status", () => {
     expect(stale.error).toMatch(/重试/);
   });
 });
+
+describe("uniqueEpisodes / alias collapse", () => {
+  it("collapses alias rows that share guid or enclosure leaf", () => {
+    const prev = ep(1, {
+      guid: null,
+      guidSource: "enclosure",
+      enclosureUrl: "https://cdn.example.com/path/1.mp3?t=old",
+      dedupKey: "podcast:fid:oldhash",
+      songId: 42,
+      durationSec: null,
+    });
+    const incoming = [
+      ep(1, {
+        guid: "https://show.example/episodes/one",
+        enclosureUrl: "https://cdn.example.com/other/1.mp3?t=new",
+        dedupKey: "podcast:fid:https://show.example/episodes/one",
+        durationSec: 600,
+      }),
+      ep(2),
+    ];
+    const merged = mergeEpisodeIndex([prev], incoming, { mode: "history", windowSize: 50, cap: 10 });
+    expect(merged.episodes).toHaveLength(2);
+    const one = merged.episodes.find((e) => e.guid === "https://show.example/episodes/one");
+    expect(one?.songId).toBe(42);
+    expect(one?.durationSec).toBe(600);
+  });
+
+  it("drops duplicate items inside one RSS payload", () => {
+    const dup = [ep(3), ep(3, { enclosureUrl: "https://cdn.example.com/3.mp3?x=1" }), ep(2)];
+    // same guid g-3 → one row
+    const merged = mergeEpisodeIndex([], dup, { mode: "window", windowSize: 10 });
+    expect(merged.episodes.map((e) => e.guid)).toEqual(["g-3", "g-2"]);
+  });
+});

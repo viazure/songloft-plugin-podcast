@@ -17,12 +17,22 @@ export function stableHash(input: string, len: number = 16): string {
   return (a + b).slice(0, Math.max(8, len));
 }
 
+/**
+ * Canonical feed URL for identity / feedId.
+ * - trim, drop hash, drop trailing slash
+ * - lowercase host
+ * - treat http and https as the same feed (podcast CDNs almost always speak both)
+ */
 export function normalizeFeedUrl(raw: string): string {
   const t = String(raw || "").trim();
   if (!t) return "";
   try {
     const u = new URL(t);
     u.hash = "";
+    u.username = "";
+    u.password = "";
+    u.hostname = u.hostname.toLowerCase();
+    if (u.protocol === "http:") u.protocol = "https:";
     // strip trailing slash on pathname (except root)
     if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
       u.pathname = u.pathname.replace(/\/+$/, "");
@@ -39,4 +49,30 @@ export function feedIdFromUrl(url: string): string {
 
 export function urlHash(url: string): string {
   return stableHash(String(url || "").trim(), 12);
+}
+
+/**
+ * Stable enclosure identity across signed CDN query tokens / rotating path
+ * prefixes. Prefer host + final path segment when present.
+ */
+export function stableEnclosureKey(raw: string | null | undefined): string {
+  const t = String(raw || "").trim();
+  if (!t) return "";
+  try {
+    const u = new URL(t);
+    u.hash = "";
+    u.search = "";
+    u.username = "";
+    u.password = "";
+    u.hostname = u.hostname.toLowerCase();
+    if (u.protocol === "http:") u.protocol = "https:";
+    const parts = u.pathname.split("/").filter(Boolean);
+    const leaf = parts.length ? parts[parts.length - 1] : "";
+    if (leaf && /\.(mp3|m4a|aac|ogg|opus|flac|wav|mp4)$/i.test(leaf)) {
+      return `${u.hostname}/${leaf.toLowerCase()}`;
+    }
+    return `${u.hostname}${u.pathname}`.toLowerCase();
+  } catch {
+    return t.split("?")[0].split("#")[0].trim().toLowerCase();
+  }
 }

@@ -18,7 +18,8 @@ const SAMPLE = `<?xml version="1.0"?>
       <title>Morning</title>
       <guid>g-morning</guid>
       <enclosure url="https://cdn.example.com/morning.mp3" type="audio/mpeg"/>
-    </item>
+      <itunes:duration>60</itunes:duration>
+      </item>
   </channel>
 </rss>`;
 

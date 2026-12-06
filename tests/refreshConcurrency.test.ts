@@ -14,7 +14,9 @@ import { RSS_FETCH_TIMEOUT_REASON } from "../src/rss";
 const SAMPLE = `<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Ok</title>
   <item><title>E</title><guid>g1</guid>
-  <enclosure url="https://cdn.example.com/e.mp3" type="audio/mpeg"/></item>
+  <enclosure url="https://cdn.example.com/e.mp3" type="audio/mpeg"/>
+      <itunes:duration>60</itunes:duration>
+      </item>
 </channel></rss>`;
 
 function installStorage() {

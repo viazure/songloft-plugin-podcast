@@ -24,3 +24,12 @@ describe("dedup_key", () => {
     expect(b).toMatch(/^[0-9a-f]{12}$/);
   });
 });
+
+  it("treats http and https feed URLs as the same identity", () => {
+    expect(normalizeFeedUrl("http://keychange.xyz/feed/audio.xml")).toBe(
+      "https://keychange.xyz/feed/audio.xml"
+    );
+    expect(feedIdFromUrl("http://keychange.xyz/feed/audio.xml")).toBe(
+      feedIdFromUrl("https://keychange.xyz/feed/audio.xml")
+    );
+  });

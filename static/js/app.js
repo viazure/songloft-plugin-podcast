@@ -6969,6 +6969,8 @@
     try {
       const u = new URL(t);
       u.hash = "";
+      u.hostname = u.hostname.toLowerCase();
+      if (u.protocol === "http:") u.protocol = "https:";
       if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
         u.pathname = u.pathname.replace(/\/+$/, "");
       }

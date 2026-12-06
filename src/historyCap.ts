@@ -8,6 +8,8 @@
  * Never silently drop the first episode just because it is the oldest.
  */
 
+import { normalizeFeedUrl, stableEnclosureKey } from "./hash";
+
 export type CapEpisode = {
   dedupKey?: string | null;
   guid?: string | null;
@@ -17,8 +19,51 @@ export type CapEpisode = {
   pubDate?: string | null;
 };
 
+
 export function episodeKey(ep: CapEpisode): string {
   return ep.dedupKey || `${ep.guid || ""}::${ep.enclosureUrl || ""}`;
+}
+
+/** Guid key shared by alias rows of the same episode inside one feed. */
+export function episodeGuidKey(ep: CapEpisode): string {
+  const g = typeof ep.guid === "string" ? ep.guid.trim() : "";
+  if (!g) return "";
+  if (/^https?:\/\//i.test(g)) return `g:${normalizeFeedUrl(g) || g.toLowerCase()}`;
+  return `g:${g}`;
+}
+
+/** Enclosure key that survives CDN query tokens / rotating signed path prefixes. */
+export function episodeEnclosureKey(ep: CapEpisode): string {
+  const k = stableEnclosureKey(ep.enclosureUrl);
+  return k ? `e:${k}` : "";
+}
+
+/** All identity aliases used when collapsing duplicate index rows. */
+export function episodeAliasKeys(ep: CapEpisode): string[] {
+  const keys = [episodeKey(ep)];
+  const g = episodeGuidKey(ep);
+  const e = episodeEnclosureKey(ep);
+  if (g) keys.push(g);
+  if (e) keys.push(e);
+  return keys.filter(Boolean);
+}
+
+/**
+ * Cross-feed content identity for「最近更新」.
+ * Prefer stable enclosure (CDN leaf), then absolute guid URL, else feed+guid.
+ */
+export function recentContentKey(
+  feedUrl: string,
+  ep: CapEpisode
+): string {
+  const enc = episodeEnclosureKey(ep);
+  if (enc) return enc;
+  const g = typeof ep.guid === "string" ? ep.guid.trim() : "";
+  if (g && /^https?:\/\//i.test(g)) return `g:${normalizeFeedUrl(g) || g.toLowerCase()}`;
+  const feed = normalizeFeedUrl(feedUrl) || String(feedUrl || "").trim();
+  if (g) return `fg:${feed}::${g}`;
+  const title = typeof ep.title === "string" ? ep.title.trim() : "";
+  return `t:${feed}::${title}`;
 }
 
 export function sortNewest<T extends CapEpisode>(a: T, b: T): number {
