@@ -257,6 +257,36 @@ describe("casting plays the persistent「播客」queue", () => {
     expect(runtime.plays).toEqual([PODCAST_ID]);
   });
 
+  it("casts onto an empty「播客」list by seeding the episode at position 1", async () => {
+    const playlists = memoryPlaylists([podcastRow([])]);
+    const runtime = makeRuntime({ playlists });
+    const result = await executeCastToSpeaker(runtime, { songIds: [52], kind: "one", songId: 52 });
+
+    expect(result.ok).toBe(true);
+    expect(result.orderChanged).toBe(true);
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([52]);
+    expect(runtime.plays).toEqual([PODCAST_ID]);
+  });
+
+  it("does not call play when the host refuses to accept the episode into「播客」", async () => {
+    const playlists = memoryPlaylists([podcastRow([])]);
+    const rejected = {
+      ...playlists,
+      async addSongs() {
+        return { added: 0, skipped: 1 };
+      },
+      // Also disable the empty-list replaceSongs fallback used by moveEpisodeToFront.
+      replaceSongs: undefined,
+    };
+    const runtime = makeRuntime({ playlists: rejected as typeof playlists });
+    const result = await executeCastToSpeaker(runtime, { songIds: [52], kind: "one", songId: 52 });
+
+    expect(result.ok).toBe(false);
+    expect(result.playIssued).toBe(false);
+    expect(String(result.error || "")).toMatch(/无法把这一集/);
+    expect(runtime.plays).toEqual([]);
+  });
+
   it("does not reorder when the episode is already first", async () => {
     const playlists = memoryPlaylists([podcastRow([33, 11])]);
     const runtime = makeRuntime({ playlists });
@@ -307,7 +337,7 @@ describe("casting plays the persistent「播客」queue", () => {
 });
 
 describe("moveEpisodeToFront", () => {
-  it("reports the host order and refuses to lie when the add was rejected", async () => {
+  it("throws when the host rejects the add instead of pretending nothing changed", async () => {
     const playlists = memoryPlaylists([podcastRow([1, 2])]);
     const rejected = {
       ...playlists,
@@ -315,10 +345,39 @@ describe("moveEpisodeToFront", () => {
         return { added: 0, skipped: 1 };
       },
     };
-    const move = await moveEpisodeToFront(rejected, PODCAST_ID, "播客", 9);
-    expect(move.moved).toBe(false);
-    expect(move.songIds).toEqual([1, 2]);
+    await expect(moveEpisodeToFront(rejected, PODCAST_ID, "播客", 9)).rejects.toThrow(
+      /无法把这一集加入「播客」列表/
+    );
     expect(playlists.calls.some((c) => c.startsWith("reorder:"))).toBe(false);
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([1, 2]);
+  });
+
+  it("seeds an empty「播客」list so cast can start from position 1", async () => {
+    const playlists = memoryPlaylists([podcastRow([])]);
+    const move = await moveEpisodeToFront(playlists, PODCAST_ID, "播客", 42);
+    expect(move.moved).toBe(true);
+    expect(move.songIds).toEqual([42]);
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([42]);
+  });
+
+  it("falls back to replaceSongs when addSongs leaves an empty list unchanged", async () => {
+    const playlists = memoryPlaylists([podcastRow([])]);
+    const flaky = {
+      ...playlists,
+      async addSongs() {
+        return { added: 0, skipped: 1 };
+      },
+      async replaceSongs(playlistId: number, songIds: number[]) {
+        const row = playlists.rows.find((p) => p.id === playlistId);
+        if (!row) throw new Error("missing");
+        row.songs = songIds.slice();
+        playlists.calls.push(`replace:${playlistId}:${songIds.join(",")}`);
+      },
+    };
+    const move = await moveEpisodeToFront(flaky, PODCAST_ID, "播客", 7);
+    expect(move.moved).toBe(true);
+    expect(move.songIds).toEqual([7]);
+    expect(playlists.calls.some((c) => c.startsWith("replace:"))).toBe(true);
   });
 });
 

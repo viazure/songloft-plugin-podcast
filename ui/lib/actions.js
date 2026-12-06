@@ -1458,22 +1458,29 @@ function castUnavailableDialog(reason, errorText) {
 export async function castToSpeaker(songId, opts = {}) {
   let id = songId;
   try {
-    if (id == null && opts.prepareIfMissing) {
+    // Always re-prepare when the caller has episode identity. After「播客」
+    // empties (last track finished / Lynx remove, optionally from_library),
+    // a cached songId may point at a deleted library row; prepare() reuses a
+    // live row or creates a fresh one so empty-list cast can seed position 1.
+    if (opts.prepareIfMissing) {
       const ep = opts.prepareIfMissing;
       if (!ep.subscriptionId) {
-        notify("该集尚未入库，无法投放", "warn");
-        return;
+        if (id == null) {
+          notify("该集尚未入库，无法投放", "warn");
+          return;
+        }
+      } else {
+        const prep = await api.prepare({
+          subscriptionId: ep.subscriptionId,
+          guid: ep.guid,
+          dedupKey: ep.dedupKey,
+        });
+        if (!prep.ok) {
+          notify(prep.error || "准备音频失败", "err");
+          return;
+        }
+        id = prep.songId;
       }
-      const prep = await api.prepare({
-        subscriptionId: ep.subscriptionId,
-        guid: ep.guid,
-        dedupKey: ep.dedupKey,
-      });
-      if (!prep.ok) {
-        notify(prep.error || "准备音频失败", "err");
-        return;
-      }
-      id = prep.songId;
     }
     if (id == null) {
       notify("没有可投放的单集", "warn");
@@ -1514,21 +1521,26 @@ export async function castToSpeaker(songId, opts = {}) {
  */
 export async function castQueueToSpeaker(opts = {}) {
   const data = getData();
-  const songIds = (
+  let songIds = (
     Array.isArray(opts.songIds) && opts.songIds.length
       ? opts.songIds
       : (data.queueSongs || []).map((s) => s && s.id)
   )
     .map((id) => Number(id))
     .filter((id) => Number.isFinite(id) && id > 0);
-  if (!songIds.length) {
-    notify("「播客」列表为空，先添加几集再投放", "warn");
-    return;
-  }
   const songId =
     Number.isFinite(Number(opts.songId)) && Number(opts.songId) > 0
       ? Number(opts.songId)
       : songIds[0];
+  // Empty「播客」after finishing the queue is normal. A cast that names the
+  // episode must still seed position 1 instead of asking the user to pre-fill.
+  if (!songIds.length && Number.isFinite(songId) && songId > 0) {
+    songIds = [songId];
+  }
+  if (!songIds.length) {
+    notify("「播客」列表为空，请先选择一集再投放", "warn");
+    return;
+  }
   try {
     notify("正在把这一集移到「播客」第一位并投放…", "muted");
     const r = await api.castMiotPlaylist({

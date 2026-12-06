@@ -2633,22 +2633,25 @@
   async function castToSpeaker(songId, opts = {}) {
     let id = songId;
     try {
-      if (id == null && opts.prepareIfMissing) {
+      if (opts.prepareIfMissing) {
         const ep = opts.prepareIfMissing;
         if (!ep.subscriptionId) {
-          notify("\u8BE5\u96C6\u5C1A\u672A\u5165\u5E93\uFF0C\u65E0\u6CD5\u6295\u653E", "warn");
-          return;
+          if (id == null) {
+            notify("\u8BE5\u96C6\u5C1A\u672A\u5165\u5E93\uFF0C\u65E0\u6CD5\u6295\u653E", "warn");
+            return;
+          }
+        } else {
+          const prep = await api.prepare({
+            subscriptionId: ep.subscriptionId,
+            guid: ep.guid,
+            dedupKey: ep.dedupKey
+          });
+          if (!prep.ok) {
+            notify(prep.error || "\u51C6\u5907\u97F3\u9891\u5931\u8D25", "err");
+            return;
+          }
+          id = prep.songId;
         }
-        const prep = await api.prepare({
-          subscriptionId: ep.subscriptionId,
-          guid: ep.guid,
-          dedupKey: ep.dedupKey
-        });
-        if (!prep.ok) {
-          notify(prep.error || "\u51C6\u5907\u97F3\u9891\u5931\u8D25", "err");
-          return;
-        }
-        id = prep.songId;
       }
       if (id == null) {
         notify("\u6CA1\u6709\u53EF\u6295\u653E\u7684\u5355\u96C6", "warn");
@@ -2674,12 +2677,15 @@
   }
   async function castQueueToSpeaker(opts = {}) {
     const data2 = getData();
-    const songIds = (Array.isArray(opts.songIds) && opts.songIds.length ? opts.songIds : (data2.queueSongs || []).map((s) => s && s.id)).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
+    let songIds = (Array.isArray(opts.songIds) && opts.songIds.length ? opts.songIds : (data2.queueSongs || []).map((s) => s && s.id)).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
+    const songId = Number.isFinite(Number(opts.songId)) && Number(opts.songId) > 0 ? Number(opts.songId) : songIds[0];
+    if (!songIds.length && Number.isFinite(songId) && songId > 0) {
+      songIds = [songId];
+    }
     if (!songIds.length) {
-      notify("\u300C\u64AD\u5BA2\u300D\u5217\u8868\u4E3A\u7A7A\uFF0C\u5148\u6DFB\u52A0\u51E0\u96C6\u518D\u6295\u653E", "warn");
+      notify("\u300C\u64AD\u5BA2\u300D\u5217\u8868\u4E3A\u7A7A\uFF0C\u8BF7\u5148\u9009\u62E9\u4E00\u96C6\u518D\u6295\u653E", "warn");
       return;
     }
-    const songId = Number.isFinite(Number(opts.songId)) && Number(opts.songId) > 0 ? Number(opts.songId) : songIds[0];
     try {
       notify("\u6B63\u5728\u628A\u8FD9\u4E00\u96C6\u79FB\u5230\u300C\u64AD\u5BA2\u300D\u7B2C\u4E00\u4F4D\u5E76\u6295\u653E\u2026", "muted");
       const r = await api.castMiotPlaylist({
@@ -6940,7 +6946,8 @@
         try {
           await castToSpeaker(cur.songId, {
             deviceId: selectedDeviceId || void 0,
-            forceSingle: true
+            forceSingle: true,
+            prepareIfMissing: cur
           });
         } finally {
           testCast.disabled = false;

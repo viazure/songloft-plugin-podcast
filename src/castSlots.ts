@@ -357,10 +357,22 @@ export async function moveEpisodeToFront(
   }
   let ids = current;
   if (!current.includes(id)) {
+    if (typeof api.addSongs !== "function") {
+      throw new Error("宿主不支持写入「播客」列表，无法加入这一集");
+    }
     await api.addSongs(playlistId, [id]);
     ids = await readIds();
+    // Empty「播客」after the queue finishes is normal. If addSongs did not
+    // stick (e.g. host skipped a missing/deleted song id), try replaceSongs
+    // before giving up so cast can still seed position 1.
+    if (!ids.includes(id) && ids.length === 0 && typeof api.replaceSongs === "function") {
+      await api.replaceSongs(playlistId, [id]);
+      ids = await readIds();
+    }
     if (!ids.includes(id)) {
-      return { playlistId, playlistName, songIds: ids, moved: false };
+      throw new Error(
+        "无法把这一集加入「播客」列表（宿主未接受该曲，可能已从曲库删除）。请重新打开单集后再投放。"
+      );
     }
   }
   const next = [id, ...ids.filter((x) => x !== id)];
@@ -493,11 +505,36 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
     });
   }
 
-  const count = move.songIds.length || songIds.length;
+  // Never ask MIoT to start an empty / missing-target「播客」list. That is what
+  // produced HTTP 200 + {success:false,error:"failed to start playlist"} after
+  // the queue finished and the last row was removed.
+  if (!move.songIds.includes(targetSongId)) {
+    return fail({
+      reason: "cast_failed",
+      error:
+        "未能把这一集放到「播客」列表第一位，未向音箱发出播放请求。请重新打开该单集后再投放。",
+      playlistId: podcastPlaylistId,
+      playlistName: move.playlistName || exists.name,
+      deviceId: target.deviceId,
+      deviceName: target.deviceName,
+      accountId: target.accountId,
+      online: target.online,
+      targetKey: exec.key,
+      playIssued: false,
+      uncertain: false,
+      generation,
+      warning,
+      orderChanged: move.moved,
+      songIds: move.songIds,
+      count: move.songIds.length,
+    });
+  }
+
+  const count = move.songIds.length;
   const base = {
     playlistId: podcastPlaylistId,
     playlistName: move.playlistName || exists.name,
-    songIds: move.songIds.length ? move.songIds : songIds,
+    songIds: move.songIds,
     count,
     orderChanged: move.moved,
     deviceId: target.deviceId,

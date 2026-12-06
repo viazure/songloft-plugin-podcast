@@ -363,12 +363,13 @@ export function bindPlayerBar() {
     }
   });
 
-  $("btnPlayerCast").addEventListener("click", () => {    const cur = Playback.get().current;
-    if (!cur || cur.songId == null) {
+  $("btnPlayerCast").addEventListener("click", () => {
+    const cur = Playback.get().current;
+    if (!cur || (cur.songId == null && !cur.subscriptionId)) {
       notify("没有正在播放的单集", "warn");
       return;
     }
-    castToSpeaker(cur.songId);
+    castToSpeaker(cur.songId, { prepareIfMissing: cur });
   });
 
   // Tap the meta block to toggle between compact and expanded controls on

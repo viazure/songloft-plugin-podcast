@@ -197,6 +197,7 @@ export function bindSettings() {
         await castToSpeaker(cur.songId, {
           deviceId: selectedDeviceId || undefined,
           forceSingle: true,
+          prepareIfMissing: cur,
         });
       } finally {
         testCast.disabled = false;
