@@ -234,12 +234,23 @@ export async function uiConfirm(opts = {}) {
 
 let openPopover = null;
 
+/** Drop the inline fixed coordinates written by positionPopover. */
+function clearMenuPosition(wrap) {
+  const menu = wrap && typeof wrap.querySelector === "function" ? wrap.querySelector(".more-menu") : null;
+  if (!menu || !menu.style) return;
+  menu.style.top = "";
+  menu.style.left = "";
+  menu.style.right = "";
+  menu.style.bottom = "";
+}
+
 /** Close any open popover. */
 export function closePopovers(except) {
   document.querySelectorAll(".more-wrap.open, .more-wrap.is-open").forEach((wrap) => {
     if (except && wrap === except) return;
     wrap.classList.remove("open");
     wrap.classList.remove("is-open");
+    clearMenuPosition(wrap);
   });
   openPopover = null;
 }
@@ -251,6 +262,7 @@ export function togglePopover(wrap) {
   closePopovers(wrap);
   if (wasOpen) {
     wrap.classList.remove("open");
+    clearMenuPosition(wrap);
     openPopover = null;
     return;
   }
@@ -302,13 +314,47 @@ function clipBounds(wrap) {
  * The episode rows are short cards, so a menu opening downward at the bottom of
  * the list used to be clipped by the scroll container (reported as "操作区显示
  * 不完整"). Flip it up when the space below the trigger, measured against that
- * intersection, is smaller than the menu (leaving a 12px gutter) and there is
- * enough room above.
+ * intersection, is smaller than the menu (leaving a 12px gutter) and the space
+ * above is at least as large as the space below. In a one-row / short clipping
+ * container neither side may fit the full menu height, so we still prefer the
+ * side with more room (upward on ties) instead of always opening downward.
  *
  * Horizontally the menu is right-aligned with the 「…」 trigger. If opening
  * to the left would cross the viewport or a clipping ancestor's left edge,
  * flip it to --start. When both sides overflow, pick the side with more room.
  */
+/**
+ * Nearest ancestor that becomes the containing block for `position: fixed`
+ * descendants (transform / perspective / filter / backdrop-filter / contain /
+ * will-change). The mobile bottom-sheet `.queue-sheet` uses a transform, so a
+ * fixed menu inside it is laid out from the sheet's padding box, not the
+ * viewport.
+ */
+function createsFixedContainingBlock(style) {
+  if (!style) return false;
+  const set = (v) => v != null && v !== "" && v !== "none";
+  if (set(style.transform) || set(style.perspective) || set(style.filter)) return true;
+  if (set(style.backdropFilter) || set(style.webkitBackdropFilter)) return true;
+  if (set(style.translate) || set(style.rotate) || set(style.scale)) return true;
+  if (/\b(paint|layout|strict|content)\b/.test(String(style.contain || ""))) return true;
+  if (/\b(transform|perspective|filter|backdrop-filter)\b/.test(String(style.willChange || ""))) return true;
+  return false;
+}
+
+function fixedContainingOrigin(el) {
+  let node = el && el.parentElement;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const style = typeof window.getComputedStyle === "function" ? window.getComputedStyle(node) : null;
+    if (createsFixedContainingBlock(style) && typeof node.getBoundingClientRect === "function") {
+      const r = node.getBoundingClientRect();
+      // Fixed containing block = padding edge.
+      return { left: r.left + (Number(node.clientLeft) || 0), top: r.top + (Number(node.clientTop) || 0) };
+    }
+    node = node.parentElement;
+  }
+  return { left: 0, top: 0 };
+}
+
 function positionPopover(wrap) {
   const menu = wrap.querySelector(".more-menu");
   if (!menu) return;
@@ -319,7 +365,8 @@ function positionPopover(wrap) {
   const clip = clipBounds(wrap);
   const spaceBelow = clip.bottom - rect.bottom;
   const spaceAbove = rect.top - clip.top;
-  if (spaceBelow < menuHeight + 12 && spaceAbove > menuHeight + 12) {
+  const need = menuHeight + 12;
+  if (spaceBelow < need && spaceAbove >= spaceBelow) {
     menu.classList.add("more-menu--up");
   }
   const menuWidth = menu.offsetWidth || 148;
@@ -331,6 +378,20 @@ function positionPopover(wrap) {
     if (spaceRight > spaceLeft) menu.classList.add("more-menu--start");
   } else if (overflowsLeft) {
     menu.classList.add("more-menu--start");
+  }
+
+  // Fixed coordinates: viewport position of the trigger, minus the origin of
+  // the nearest fixed containing block (0,0 when the viewport is the block).
+  const up = menu.classList.contains("more-menu--up");
+  const start = menu.classList.contains("more-menu--start");
+  const top = up ? rect.top - 6 - menuHeight : rect.bottom + 6;
+  const left = start ? rect.left : rect.right - menuWidth;
+  if (menu.style) {
+    const origin = fixedContainingOrigin(menu);
+    menu.style.right = "auto";
+    menu.style.bottom = "auto";
+    menu.style.top = `${Math.round(top - origin.top)}px`;
+    menu.style.left = `${Math.round(left - origin.left)}px`;
   }
 }
 

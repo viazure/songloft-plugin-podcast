@@ -35,11 +35,15 @@ function installPopoverDom(opts: {
   innerWidth?: number;
   innerHeight?: number;
   clip?: Rect & { overflow?: string };
+  /** Ancestor that is the containing block for position:fixed (e.g. transformed sheet). */
+  fixedCb?: Rect & { transform?: string; clientLeft?: number; clientTop?: number };
 }) {
   const menu: any = {
     classList: classList(),
     offsetWidth: opts.menuWidth ?? 148,
     offsetHeight: opts.menuHeight ?? 160,
+    style: { top: "", left: "", right: "", bottom: "" },
+    parentElement: null,
   };
   const wrap: any = {
     classList: classList(),
@@ -59,6 +63,19 @@ function installPopoverDom(opts: {
       };
     },
   };
+  menu.parentElement = wrap;
+  let fixedCbEl: any = null;
+  if (opts.fixedCb) {
+    const f = opts.fixedCb;
+    fixedCbEl = {
+      parentElement: null,
+      clientLeft: f.clientLeft ?? 0,
+      clientTop: f.clientTop ?? 0,
+      getBoundingClientRect() {
+        return { left: f.left, right: f.right, top: f.top, bottom: f.bottom };
+      },
+    };
+  }
   let clipEl: any = null;
   if (opts.clip) {
     const c = opts.clip;
@@ -77,6 +94,10 @@ function installPopoverDom(opts: {
     };
     wrap.parentElement = clipEl;
   }
+  if (fixedCbEl) {
+    if (clipEl) clipEl.parentElement = fixedCbEl;
+    else wrap.parentElement = fixedCbEl;
+  }
   const doc = {
     body: {},
     documentElement: {},
@@ -94,16 +115,20 @@ function installPopoverDom(opts: {
     innerWidth,
     innerHeight,
     getComputedStyle(node: any) {
-      return node === clipEl ? clipping : visible;
+      if (node === clipEl) return clipping;
+      if (fixedCbEl && node === fixedCbEl) {
+        return { ...visible, transform: opts.fixedCb?.transform ?? "matrix(1, 0, 0, 1, 0, 0)" };
+      }
+      return visible;
     },
   };
   return { wrap, menu, innerWidth, innerHeight, clipEl };
 }
 
-function menuBox(wrap: any, menu: any) {
-  const rect = wrap.getBoundingClientRect();
+/** Horizontal extent of the menu, read from the inline fixed coordinates positionPopover writes. */
+function menuBox(_wrap: any, menu: any) {
   const width = menu.offsetWidth;
-  const left = menu.classList.contains("more-menu--start") ? rect.left : rect.right - width;
+  const left = parseFloat(menu.style.left);
   return { left, right: left + width };
 }
 
@@ -201,6 +226,95 @@ describe("more-menu popover alignment", () => {
     const box = menuBox(wrap, menu);
     expect(box.left).toBeGreaterThanOrEqual(clip.left);
     expect(box.right).toBeLessThanOrEqual(clip.right);
+  });
+
+  it("escapes .scroll-body with position:fixed instead of lifting the scroller's overflow", () => {
+    // The old .scroll-body:has(.more-wrap.open) { overflow: visible } hack let the
+    // menu out, but switching overflow on open reflowed the list (header row shifted).
+    expect(css).not.toMatch(/\.scroll-body:has\([^)]*more-wrap/);
+    const base = ruleBody(css, ".more-menu");
+    expect(base).toMatch(/position:\s*fixed/);
+    expect(base).not.toMatch(/position:\s*absolute/);
+    const scroller = ruleBody(css, ".scroll-body");
+    expect(scroller).toMatch(/overflow:\s*auto/);
+  });
+
+  it("writes inline fixed coordinates below and right-aligned with the trigger", async () => {
+    const rect = { left: 300, right: 332, top: 80, bottom: 112 };
+    const menuWidth = 148;
+    const { wrap, menu } = installPopoverDom({ rect, menuWidth });
+    const { togglePopover } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    expect(menu.style.top).toBe(`${rect.bottom + 6}px`);
+    expect(menu.style.left).toBe(`${rect.right - menuWidth}px`);
+    expect(menu.style.right).toBe("auto");
+    expect(menu.style.bottom).toBe("auto");
+  });
+
+  it("writes inline fixed coordinates above the trigger when flipped up and left-aligned when --start", async () => {
+    const menuHeight = 160;
+    const menuWidth = 148;
+    const rect = { left: 8, right: 40, top: 700, bottom: 740 };
+    const { wrap, menu } = installPopoverDom({ rect, menuHeight, menuWidth, innerHeight: 800 });
+    const { togglePopover } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    expect(menu.classList.contains("more-menu--up")).toBe(true);
+    expect(menu.classList.contains("more-menu--start")).toBe(true);
+    expect(menu.style.top).toBe(`${rect.top - 6 - menuHeight}px`);
+    expect(menu.style.left).toBe(`${rect.left}px`);
+  });
+
+  it("offsets inline coordinates by a transformed ancestor (mobile .queue-sheet)", async () => {
+    // Mobile bottom sheet: .queue-sheet has transform, so it is the containing
+    // block for the fixed menu. Viewport coords must be shifted by its padding edge.
+    const rect = { left: 330, right: 362, top: 540, bottom: 572 };
+    const menuWidth = 148;
+    const fixedCb = { left: 0, right: 390, top: 300, bottom: 780, clientLeft: 1, clientTop: 1 };
+    const { wrap, menu } = installPopoverDom({ rect, menuWidth, fixedCb });
+    const { togglePopover } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    expect(menu.style.top).toBe(`${rect.bottom + 6 - (300 + 1)}px`);
+    expect(menu.style.left).toBe(`${rect.right - menuWidth - (0 + 1)}px`);
+  });
+
+  it("clears inline coordinates when the menu closes", async () => {
+    const rect = { left: 300, right: 332, top: 80, bottom: 112 };
+    const { wrap, menu } = installPopoverDom({ rect });
+    const { togglePopover, closePopovers } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    expect(menu.style.top).not.toBe("");
+    togglePopover(wrap); // toggle closed
+    expect(wrap.classList.contains("open")).toBe(false);
+    expect(menu.style.top).toBe("");
+    expect(menu.style.left).toBe("");
+    expect(menu.style.right).toBe("");
+    expect(menu.style.bottom).toBe("");
+
+    togglePopover(wrap);
+    expect(menu.style.top).not.toBe("");
+    closePopovers();
+    expect(menu.style.top).toBe("");
+    expect(menu.style.left).toBe("");
+  });
+
+  it("flips upward in a short clipping ancestor when both sides are shorter than the menu", async () => {
+    // One-song mobile queue sheet: #queueList/.scroll-body is barely taller than
+    // the row, so neither side can fit menuHeight+12. Prefer the larger side
+    // (upward on ties) instead of always opening downward into the clip.
+    const menuHeight = 160;
+    const need = menuHeight + 12;
+    const innerHeight = 800;
+    const clip = { left: 0, right: 390, top: 520, bottom: 580, overflow: "auto" };
+    const rect = { left: 330, right: 362, top: 540, bottom: 572 };
+    const spaceBelow = clip.bottom - rect.bottom;
+    const spaceAbove = rect.top - clip.top;
+    expect(spaceBelow).toBeLessThan(need);
+    expect(spaceAbove).toBeLessThan(need);
+    expect(spaceAbove).toBeGreaterThanOrEqual(spaceBelow);
+    const { wrap, menu } = installPopoverDom({ rect, menuHeight, innerHeight, clip });
+    const { togglePopover } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    expect(menu.classList.contains("more-menu--up")).toBe(true);
   });
 
   it("picks the side with more room when both edges of a clipping ancestor overflow", async () => {

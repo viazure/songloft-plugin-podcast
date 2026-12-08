@@ -133,6 +133,12 @@ function renderAll() {
  * open in another window still shows the queue and progress written elsewhere.
  */
 async function refreshFromHost() {
+  // Progress first, then list re-read — visibility must not paint stale 0:18.
+  try {
+    await actions.resyncProgressFromHost();
+  } catch (_) {
+    /* best-effort; lists still refresh */
+  }
   const snapshotBeforeReload = {
     recent: (getData().recent || []).slice(),
     history: (getData().history || []).slice(),

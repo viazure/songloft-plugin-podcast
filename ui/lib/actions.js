@@ -64,6 +64,13 @@ const TOAST_DEDUPE_MS = 1200;
 
 let caps = { available: false, hasPlayer: false };
 let lastProgressFlush = 0;
+/** Same position/key within this window is not written again (visibility + timer + stateChange). */
+const PROGRESS_FLUSH_DEDUPE_MS = 4000;
+/** Foreground-only periodic flush while playing (Architect: 5–10s). */
+export const FOREGROUND_FLUSH_INTERVAL_MS = 8000;
+let lastProgressDedupeKey = "";
+/** Coalesce overlapping visibility / refreshFromHost resyncs. */
+let resyncProgressInFlight = null;
 
 export function setCapabilities(next) {
   caps = next;
@@ -99,14 +106,29 @@ function notify(text, kind) {
 /* progress                                                            */
 /* ------------------------------------------------------------------ */
 
+function progressDedupeKey(feedUrl, guid, positionSec, completed) {
+  return (
+    String(feedUrl || "") +
+    "\n" +
+    String(guid || "") +
+    "\n" +
+    String(Math.floor(Number(positionSec) || 0)) +
+    "\n" +
+    (completed ? "1" : "0")
+  );
+}
+
 /**
  * Persist current position. Default merges with Math.max on the server.
  * Pass `{ seek: true }` after an explicit scrub so rewinds stick.
+ * While playing, prefer the extrapolated live clock so sparse host snapshots
+ * do not under-report. Duplicate same-second writes within the dedupe window
+ * are skipped (visibility resync + foreground timer + onStateChange).
  */
 export async function flushProgress(opts = {}) {
   const snap = Playback.get();
   const cur = snap.current;
-  if (!cur || !cur.feedUrl || !cur.guid) return;
+  if (!cur || !cur.feedUrl || !cur.guid) return false;
   // Refuse to persist when UI current and host song disagree — that race wrote
   // the newly selected track's clock into the previous episode's progress key.
   const hostId = snap.hostSongId;
@@ -115,26 +137,103 @@ export async function flushProgress(opts = {}) {
     hostId != null &&
     Number(cur.songId) !== Number(hostId)
   ) {
-    return;
+    return false;
   }
-  lastProgressFlush = Date.now();
   const durationSec =
     (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) ||
     snap.durationSec;
+  const completed = snap.phase === "ended";
+  const positionSec =
+    typeof opts.positionSec === "number" && Number.isFinite(opts.positionSec)
+      ? Math.max(0, opts.positionSec)
+      : snap.phase === "playing"
+        ? Playback.livePositionSec(snap)
+        : snap.positionSec;
+  const key = progressDedupeKey(cur.feedUrl, cur.guid, positionSec, completed);
+  const now = Date.now();
+  if (
+    opts.force !== true &&
+    opts.seek !== true &&
+    key === lastProgressDedupeKey &&
+    now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS
+  ) {
+    return false;
+  }
+  lastProgressFlush = now;
+  lastProgressDedupeKey = key;
   try {
-    await api.saveProgress({
+    // Omit completed:false so max-mode upsert keeps sticky finish marks.
+    // completed:true still sent when phase === "ended"; seek clears via seek:true.
+    const body = {
       feedUrl: cur.feedUrl,
       guid: cur.guid,
-      positionSec: snap.positionSec,
+      positionSec,
       durationSec,
-      completed: snap.phase === "ended",
       lastSongId: cur.songId || undefined,
       lastPlayedAt: cur.songId ? Date.now() : undefined,
       seek: opts.seek === true,
-    });
+    };
+    if (completed) body.completed = true;
+    else if (opts.seek === true) body.completed = false;
+    await api.saveProgress(body);
+    return true;
   } catch (_) {
     /* progress is best-effort */
+    return false;
   }
+}
+
+/**
+ * Re-read host getState on return-to-foreground and persist only the current
+ * track. If the host already advanced, the previous episode is completed only
+ * via the existing near-end rule — never "track change ⇒ listened".
+ */
+export async function resyncProgressFromHost() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    return;
+  }
+  if (!caps.available || !caps.hasPlayer) return;
+  if (resyncProgressInFlight) return resyncProgressInFlight;
+
+  resyncProgressInFlight = (async () => {
+    const before = Playback.get();
+    const prevId = Playback.currentSongId(before);
+    const prevPos =
+      before.phase === "playing" ? Playback.livePositionSec(before) : before.positionSec;
+    const prevDur = before.durationSec;
+    const prevCurrent = before.current ? { ...before.current } : null;
+
+    let st;
+    try {
+      st = await Host.getState();
+    } catch (_) {
+      return;
+    }
+    if (!st) return;
+
+    Playback.applyHostState(st);
+    hydrateCurrentIdentityFromLists();
+
+    const snap = Playback.get();
+    const nextId = Playback.currentSongId(snap);
+    if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
+      await completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+    }
+    await flushProgress();
+  })();
+
+  try {
+    await resyncProgressInFlight;
+  } finally {
+    resyncProgressInFlight = null;
+  }
+}
+
+/** Test helper: clear flush dedupe / in-flight coalescing. */
+export function __resetProgressFlushForTests() {
+  lastProgressFlush = 0;
+  lastProgressDedupeKey = "";
+  resyncProgressInFlight = null;
 }
 
 /** Optimistically mirror a resume position onto the in-memory「播客」row. */
@@ -402,15 +501,18 @@ async function maybeResumeAfterTrackChange(songId) {
       guid: cur.guid,
       durationSec: cur.durationSec,
     };
-    const resumeSec = await resolveResumeSeekSec(
-      { progress: null, durationSec: cur.durationSec },
-      songId,
-      ctx
-    );
+    const plan = await resolveResumePlan({ progress: null, durationSec: cur.durationSec }, songId, ctx);
+    const resumeSec = plan.resumeSec;
     if (resumeSec == null) {
       // Only claim "done" when we had enough identity to decide there is no bookmark.
       if ((cur.feedUrl && cur.guid) || (queueSong && queueSong.progress)) {
         lastAutoResumeSongId = songId;
+      }
+      //「播客」queue auto-advanced onto an episode already「已听完」: it starts from
+      // 0, so this is a replay — clear completed (P2). playEpisode claims
+      // lastAutoResumeSongId before it plays, so its own start never lands here.
+      if (plan.finished && ctx.feedUrl && ctx.guid) {
+        await clearCompletedForRelisten(songId, ctx.feedUrl, ctx.guid, ctx.durationSec);
       }
       return;
     }
@@ -469,33 +571,63 @@ export function startProgressTracking() {
         (typeof st.duration === "number" && st.duration > 0 ? st.duration : null) ||
         snap.durationSec;
       const now = Date.now();
-      if (now - lastProgressFlush < 4000) return;
-      lastProgressFlush = now;
+      if (now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) return;
       const pos =
         typeof st.current_time === "number" ? st.current_time : snap.positionSec;
+      const completed = snap.phase === "ended";
+      const key = progressDedupeKey(cur.feedUrl, cur.guid, pos, completed);
+      if (key === lastProgressDedupeKey && now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) {
+        return;
+      }
+      lastProgressFlush = now;
+      lastProgressDedupeKey = key;
       // Never persist completed from the soft near-end window — wrong/short
       // metadata would sticky-mark「已听完」while lots of audio remained.
-      api
-        .saveProgress({
-          feedUrl: cur.feedUrl,
-          guid: cur.guid,
-          positionSec: pos,
-          durationSec,
-          completed: snap.phase === "ended",
-          lastSongId: cur.songId || undefined,
-          lastPlayedAt: cur.songId ? Date.now() : undefined,
-        })
-        .catch(() => {});
+      // Omit completed:false (same as flushProgress): this is a max-mode write,
+      // and only an explicit seek / explicit replay may clear「已听完」.
+      const body = {
+        feedUrl: cur.feedUrl,
+        guid: cur.guid,
+        positionSec: pos,
+        durationSec,
+        lastSongId: cur.songId || undefined,
+        lastPlayedAt: cur.songId ? Date.now() : undefined,
+      };
+      if (completed) body.completed = true;
+      api.saveProgress(body).catch(() => {});
     });
   } catch (e) {
     notify("无法订阅播放状态：" + e, "warn");
   }
+
+  const onVisibility = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      void resyncProgressFromHost();
+    }
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+
+  const flushTimer = setInterval(() => {
+    if (typeof document !== "undefined") {
+      if (document.visibilityState !== "visible" || document.hidden) return;
+    }
+    const snap = Playback.get();
+    if (snap.phase !== "playing") return;
+    void flushProgress();
+  }, FOREGROUND_FLUSH_INTERVAL_MS);
+
   return () => {
     try {
       if (off) off();
     } catch (_) {
       /* ignore */
     }
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+    clearInterval(flushTimer);
   };
 }
 
@@ -897,6 +1029,94 @@ async function resolveResumeSeekSec(ep, songId, ctx) {
   return best;
 }
 
+/**
+ * Resume decision for one start: `resumeSec` (null = start from 0) plus whether a
+ * stored row says「已听完」(healed completed, or position near the end).
+ * `known` is false when no progress source could be read, so callers do not
+ * mistake "unknown" for "nothing stored".
+ */
+async function resolveResumePlan(ep, songId, ctx) {
+  const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
+  const candidates = [];
+  if (ep && ep.progress) candidates.push(ep.progress);
+  if (queueSong && queueSong.progress) candidates.push(queueSong.progress);
+  let serverKnown = false;
+  if (ctx && ctx.feedUrl && ctx.guid && api.getProgressOne) {
+    try {
+      const r = await api.getProgressOne(ctx.feedUrl, ctx.guid);
+      serverKnown = true;
+      if (r && r.ok && r.progress) candidates.push(r.progress);
+    } catch (_) {
+      /* best-effort */
+    }
+  }
+  const dur =
+    (ctx && ctx.durationSec) ||
+    (ep && ep.durationSec) ||
+    (queueSong && (queueSong.durationSec != null ? queueSong.durationSec : queueSong.duration)) ||
+    null;
+  let best = null;
+  let finished = false;
+  for (const prog of candidates) {
+    const d = dur || (prog && prog.durationSec) || null;
+    const sec = resumeSeekSec(prog, d);
+    if (sec != null && (best == null || sec > best)) best = sec;
+    const healed = effectiveProgress(prog, d);
+    if (healed && (healed.completed || isNearEnd(healed.positionSec, healed.durationSec))) {
+      finished = true;
+    }
+  }
+  return { resumeSec: best, finished, known: candidates.length > 0 || serverKnown };
+}
+
+/** Optimistic: mirror "replay from 0, not completed" onto the in-memory「播客」row. */
+function patchQueueSongRelisten(songId) {
+  const id = Number(songId);
+  if (!Number.isFinite(id)) return;
+  const songs = getData().queueSongs || [];
+  let changed = false;
+  const next = songs.map((s) => {
+    if (!s || Number(s.id) !== id || !s.progress) return s;
+    changed = true;
+    return { ...s, progress: { ...s.progress, positionSec: 0, completed: false } };
+  });
+  if (changed) {
+    patch({ queueSongs: next });
+    notifyQueueViews();
+  }
+}
+
+/**
+ * P2 (川川 2026-12-08): replaying a finished episode clears「已听完」; afterwards the
+ * ledger follows this replay's position.
+ *
+ * Triggers: an explicit play from the plugin, or the「播客」queue auto-advancing
+ * onto a finished episode (seen by the plugin page), when that start begins from
+ * the beginning because there is no resume bookmark. Sent as mode=seek with
+ * positionSec 0 + completed:false, so progress and the history row both rewind.
+ * Mid-track max-mode flushes never clear completed.
+ */
+async function clearCompletedForRelisten(songId, feedUrl, guid, durationSec) {
+  if (!feedUrl || !guid) return false;
+  const body = {
+    feedUrl,
+    guid,
+    positionSec: 0,
+    completed: false,
+    seek: true,
+    lastSongId: songId || undefined,
+    lastPlayedAt: Date.now(),
+  };
+  if (typeof durationSec === "number" && durationSec > 0) body.durationSec = durationSec;
+  try {
+    await api.saveProgress(body);
+  } catch (_) {
+    return false;
+  }
+  patchQueueSongRelisten(songId);
+  return true;
+}
+
 async function confirmReplacePlayback() {
   return uiConfirm({
     title: REPLACE_PLAYBACK_TITLE,
@@ -1103,15 +1323,26 @@ export async function playEpisode(ep, opts = {}) {
     if (ctx.feedUrl && ctx.guid) {
       rememberMapping(songId, ctx.feedUrl, ctx.guid);
       if (resumeSec == null) {
-        api
-          .saveProgress({
-            feedUrl: ctx.feedUrl,
-            guid: ctx.guid,
-            lastSongId: songId,
-            lastPlayedAt: Date.now(),
-          })
-          .catch(() => {});
+        // Explicit play from the plugin that starts from the beginning. If the
+        // episode was「已听完」, this is a replay: clear completed and rewind the
+        // ledger to 0 (P2). Otherwise just touch lastSongId / lastPlayedAt.
+        const plan = await resolveResumePlan(ep, songId, ctx);
+        const cleared =
+          plan.resumeSec == null && plan.finished
+            ? await clearCompletedForRelisten(songId, ctx.feedUrl, ctx.guid, ctx.durationSec)
+            : false;
+        if (!cleared) {
+          api
+            .saveProgress({
+              feedUrl: ctx.feedUrl,
+              guid: ctx.guid,
+              lastSongId: songId,
+              lastPlayedAt: Date.now(),
+            })
+            .catch(() => {});
+        }
       }
+      // Recorded after the progress write so a stale history row is not re-saved.
       api
         .recordHistory({
           feedUrl: ctx.feedUrl,

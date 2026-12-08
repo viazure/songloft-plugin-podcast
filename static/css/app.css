@@ -819,7 +819,12 @@ main > section > .card:not(.card--fill) {
 /* ---------- more menu (popover) ---------- */
 .more-wrap { position: relative; display: inline-block; }
 .more-menu {
-  position: absolute;
+  /* Fixed so the open menu is not clipped by .scroll-body and opening it does
+     not change any scroller's overflow (which reflowed the list header).
+     positionPopover writes inline top/left from the trigger's viewport rect,
+     offset by the nearest fixed containing block (e.g. the mobile .queue-sheet
+     transform). The right/bottom values below are only a pre-JS fallback. */
+  position: fixed;
   /* The 「…」 trigger sits at the right of the action group, so align the
      menu to that edge and open leftward. positionPopover may add --start. */
   left: auto;

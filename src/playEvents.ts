@@ -8,6 +8,10 @@
  * queue or bottom bar without the plugin UI open.
  *
  * Without `events`, only in-page play/queue paths write history (see settings).
+ *
+ * Finish → ledger write uses `FINISH_LEDGER_WRITE` (default on) plus a
+ * source blacklist (`landing_failed` / empty). Mid-track seconds still rely
+ * on foreground flush / return-to-foreground getState.
  */
 
 import type { PlayEvent } from "@songloft/plugin-sdk";
@@ -28,6 +32,26 @@ import {
 const DEDUPE_MS = 2500;
 const RESUME_RETRY = 5;
 const RESUME_GAP_MS = 400;
+
+/**
+ * Finish → ledger write for trusted sources (incl. miot speaker Timer ends).
+ * Keep the override hook for tests/probes; default on so speaker natural-end
+ * marks completed again (HEAD behavior for non-blacklist finishes).
+ */
+export const FINISH_LEDGER_WRITE = true;
+
+let finishLedgerWriteOverride: boolean | null = null;
+
+export function isFinishLedgerWriteEnabled(): boolean {
+  return finishLedgerWriteOverride == null
+    ? FINISH_LEDGER_WRITE
+    : finishLedgerWriteOverride;
+}
+
+/** Test helper / probe flip without rebuild. */
+export function __setFinishLedgerWriteForTests(on: boolean | null): void {
+  finishLedgerWriteOverride = on;
+}
 
 type HostPlayer = {
   seek?: (seconds: number) => unknown | Promise<unknown>;
@@ -98,6 +122,20 @@ function dedupe(key: DedupeKey, now: number): boolean {
   return false;
 }
 
+/**
+ * Trusted finishes may auto-complete (completed + full duration + drop from「播客」).
+ * Allow miot (speaker natural end) and official-client sources.
+ * Reject empty source and landing_failed / other pseudo-finish labels — never
+ * blanket-reject source=miot.
+ */
+export function isTrustedFinishSource(source: unknown): boolean {
+  if (typeof source !== "string") return false;
+  const s = source.trim().toLowerCase();
+  if (!s) return false;
+  if (s.includes("landing_failed")) return false;
+  return true;
+}
+
 /** When the host advances to the next track, complete+drop the previous if near end. */
 async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
   const prev = await resolveEpisodeIdentity(prevSongId, { remember: true });
@@ -141,6 +179,7 @@ async function applyPlay(songId: number, at: number): Promise<void> {
 
   // Track change: previous song already has a history row from its play event;
   // ensure the new song is recorded (deduped by feedUrl+guid inside recordHistory).
+  // Do not invent mid-track position from play events (none in the payload).
   await recordHistory({
     feedUrl: id.feedUrl,
     guid: id.guid,
@@ -177,7 +216,18 @@ async function applyPlay(songId: number, at: number): Promise<void> {
   }
 }
 
-async function applyFinish(songId: number): Promise<void> {
+async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
+  const source = typeof event.source === "string" ? event.source : "";
+  const trusted = isTrustedFinishSource(source);
+  const ledgerOn = isFinishLedgerWriteEnabled();
+  songloft.log.info(
+    `[podcast] finish probe songId=${songId} source=${source || "(empty)"} ` +
+      `trusted=${trusted ? "yes" : "no"} ledger=${ledgerOn ? "write" : "log-only"}`
+  );
+
+  if (!trusted) return;
+  if (!ledgerOn) return;
+
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) {
     songloft.log.info(`[podcast] finish event songId=${songId}: no feedUrl+guid — skip write`);
@@ -185,6 +235,7 @@ async function applyFinish(songId: number): Promise<void> {
   }
 
   const durationSec = id.durationSec ?? null;
+  // Idempotent: re-finish keeps completed + full duration.
   await upsertProgress({
     feedUrl: id.feedUrl,
     guid: id.guid,
@@ -228,7 +279,8 @@ async function applyFinish(songId: number): Promise<void> {
 
 async function applySkip(songId: number): Promise<void> {
   // Skip = leaving this track early. Do not invent a position (events have none).
-  // Ensure a history row exists so the host-bar skip still surfaces in 收听历史.
+  // Do not mark completed from skip alone — near-end completion stays on
+  // foreground / already-stored progress paths.
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) return;
   await recordHistory({
@@ -250,12 +302,14 @@ export async function handlePlayEvent(event: PlayEvent): Promise<void> {
     const songId = event?.song?.id;
     if (!Number.isFinite(songId) || (songId as number) <= 0) return;
     const type = event.type;
+    // Refuse missing / unknown types (do not treat pseudo-finish as finish).
+    if (type !== "play" && type !== "finish" && type !== "skip") return;
     const now = typeof event.timestamp === "number" ? event.timestamp : Date.now();
     const key = `${type}:${songId}`;
     if (dedupe(key, now)) return;
 
     if (type === "play") await applyPlay(songId as number, now);
-    else if (type === "finish") await applyFinish(songId as number);
+    else if (type === "finish") await applyFinish(songId as number, event);
     else if (type === "skip") await applySkip(songId as number);
   } catch (e) {
     songloft.log.warn(`[podcast] play event handler failed: ${String(e ?? "")}`);
@@ -277,7 +331,11 @@ export function subscribePlayEvents(): boolean {
     void handlePlayEvent(ev);
   });
   subscribed = true;
-  songloft.log.info("[podcast] subscribed to songloft.events.onPlayEvent");
+  songloft.log.info(
+    `[podcast] subscribed to songloft.events.onPlayEvent; finishLedger=${
+      isFinishLedgerWriteEnabled() ? "on" : "off(probe)"
+    }`
+  );
   return true;
 }
 
@@ -303,4 +361,5 @@ export function __resetPlayEventStateForTests(): void {
   recent.clear();
   lastSongId = null;
   subscribed = false;
+  finishLedgerWriteOverride = null;
 }

@@ -697,12 +697,16 @@ export async function touchHistoryProgress(
         positionSec = mode === "seek" ? incoming : Math.max(h.positionSec, incoming);
       }
       const durationSec = patch.durationSec !== undefined ? patch.durationSec : h.durationSec;
-      const completedFlag =
-        patch.completed !== undefined
-          ? !!patch.completed
-          : mode === "seek"
-            ? isEpisodeCompleted(positionSec, durationSec, false)
-            : h.completed;
+      // Same rule as upsertProgress: completed:true always wins; an explicit seek /
+      // replay (mode "seek") clears completed unless the new position is near the
+      // end; a max-mode completed:false is ignored, so mid-track flushes cannot
+      // undo「已听完」(including when the duration is unknown).
+      let completedFlag = h.completed === true;
+      if (patch.completed === true) {
+        completedFlag = true;
+      } else if (mode === "seek") {
+        completedFlag = patch.completed !== undefined ? !!patch.completed : false;
+      }
       return {
         ...h,
         positionSec,
@@ -1107,7 +1111,9 @@ export async function getProgress(
  *
  * Default mode `"max"` only advances positionSec (short-time duplicate events
  * keep the highest position). Pass `mode: "seek"` after an explicit user seek
- * to allow rewinding and to recompute completed from the new position.
+ * or an explicit replay from the beginning: position may rewind, and a stored
+ * `completed` is cleared unless the new position is itself near the end.
+ * Mid-track max-mode flushes never clear `completed`.
  */
 export async function upsertProgress(
   partial: Partial<EpisodeProgress> & { feedUrl: string; guid: string },
@@ -1136,37 +1142,36 @@ export async function upsertProgress(
     }
 
     let positionSec = cur?.positionSec ?? 0;
-    let relisten = false;
     if (partial.positionSec !== undefined) {
       const incoming = Math.max(0, Number(partial.positionSec) || 0);
       if (mode === "seek") {
         positionSec = incoming;
       } else {
-        // Re-listen after a prior finish: host reports a mid-track time while
-        // storage still sits at the tail (max-merge). Trust the live position so
-        // sticky `completed` does not keep 「移除已听完」 deleting in-progress rows.
-        const curDone =
-          !!cur &&
-          (cur.completed === true ||
-            isEpisodeCompleted(cur.positionSec, cur.durationSec ?? durationSec, false));
-        const incomingBeforeTail =
-          typeof durationSec === "number" &&
-          durationSec > 0 &&
-          incoming < durationSec - COMPLETED_NEAR_END_SEC;
-        if (curDone && incomingBeforeTail) {
-          positionSec = incoming;
-          relisten = true;
-        } else {
-          positionSec = Math.max(positionSec, incoming);
-        }
+        // Max-merge only. Do NOT treat a mid-track flush as re-listen after
+        // finish — that let foreground timers undo a trusted finish mark.
+        // Intentional restart/scrub must pass mode "seek".
+        positionSec = Math.max(positionSec, incoming);
       }
     }
 
-    let completedFlag =
-      partial.completed !== undefined ? !!partial.completed : (cur?.completed ?? false);
-    if ((mode === "seek" || relisten) && partial.completed === undefined) {
-      // Seeking / re-listening away from the tail clears a stale completed mark.
-      completedFlag = false;
+    // Sticky completed: finish / manual complete stays until an explicit seek
+    // (or completed:true). Max-mode flush must not send completed:false and
+    // rewind the ledger to a half-progress row.
+    let completedFlag = cur?.completed === true;
+    if (partial.completed === true) {
+      completedFlag = true;
+    } else if (mode === "seek") {
+      if (partial.completed !== undefined) {
+        completedFlag = !!partial.completed;
+      } else {
+        // Explicit seek / replay without a flag: drop the stored completed mark.
+        // isEpisodeCompleted below still reports done if the new position is near
+        // the end.
+        completedFlag = false;
+      }
+    } else if (partial.completed === false) {
+      // Ignore max-mode completed:false — keep sticky true when already done.
+      completedFlag = cur?.completed === true;
     }
 
     const next: EpisodeProgress = {

@@ -19,7 +19,9 @@ import {
 import { identityFromSourceData, resolveEpisodeIdentity } from "../src/episodeIdentity";
 import {
   __resetPlayEventStateForTests,
+  __setFinishLedgerWriteForTests,
   handlePlayEvent,
+  isTrustedFinishSource,
 } from "../src/playEvents";
 
 type Bag = Record<string, unknown>;
@@ -115,7 +117,7 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(true);
   });
 
-  it("max mode re-listen behind a prior finish clears sticky completed", async () => {
+  it("max mode flush must not clear sticky completed after finish", async () => {
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -132,6 +134,29 @@ describe("progress accounting (P0)", () => {
       durationSec: 1919,
       completed: false,
     });
+    const p = await getProgress("https://ex.com/f.xml", "g1");
+    expect(p?.positionSec).toBe(1919);
+    expect(p?.completed).toBe(true);
+  });
+
+  it("seek mode can clear sticky completed for re-listen", async () => {
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 1919,
+      durationSec: 1919,
+      completed: true,
+    });
+    await upsertProgress(
+      {
+        feedUrl: "https://ex.com/f.xml",
+        guid: "g1",
+        positionSec: 432,
+        durationSec: 1919,
+        completed: false,
+      },
+      { mode: "seek" }
+    );
     const p = await getProgress("https://ex.com/f.xml", "g1");
     expect(p?.positionSec).toBe(432);
     expect(p?.completed).toBe(false);
@@ -256,6 +281,7 @@ describe("play events (P1)", () => {
     bag = installStorage();
     removedIds = [];
     __resetPlayEventStateForTests();
+    __setFinishLedgerWriteForTests(true);
     const songs = bag.__songs as Record<number, unknown>;
     songs[99] = {
       id: 99,
@@ -328,7 +354,35 @@ describe("play events (P1)", () => {
     expect(removedIds).toEqual([99]);
   });
 
-  it("marks completed on miot finish", async () => {
+  it("trusts miot / songloft-player; rejects landing_failed / empty finish", async () => {
+    expect(isTrustedFinishSource("miot")).toBe(true);
+    expect(isTrustedFinishSource("songloft-player")).toBe(true);
+    expect(isTrustedFinishSource("landing_failed")).toBe(false);
+    expect(isTrustedFinishSource("miot:landing_failed")).toBe(false);
+    expect(isTrustedFinishSource("")).toBe(false);
+
+    for (const source of ["landing_failed", "miot:landing_failed", ""]) {
+      __resetPlayEventStateForTests();
+      __setFinishLedgerWriteForTests(true);
+      await handlePlayEvent({
+        type: "finish",
+        song: { id: 99, title: "Ep", artist: "Show" },
+        source: source as string,
+        timestamp: 5000,
+      });
+    }
+    const p = await getProgress("https://pod.example/feed.xml", "ep-99");
+    expect(p?.completed).toBeFalsy();
+    expect(await loadHistory()).toEqual([]);
+  });
+
+  it("marks completed on miot finish and auto-removes from「播客」", async () => {
+    await handlePlayEvent({
+      type: "play",
+      song: { id: 99, title: "Ep", artist: "Show" },
+      source: "miot",
+      timestamp: 1000,
+    });
     await handlePlayEvent({
       type: "finish",
       song: { id: 99, title: "Ep", artist: "Show" },
@@ -337,8 +391,19 @@ describe("play events (P1)", () => {
     });
     const p = await getProgress("https://pod.example/feed.xml", "ep-99");
     expect(p?.completed).toBe(true);
-    const list = await loadHistory();
-    expect(list[0]).toMatchObject({ guid: "ep-99", completed: true });
+    expect(removedIds).toEqual([99]);
+  });
+
+  it("finish ledger gate blocks writes until enabled", async () => {
+    __setFinishLedgerWriteForTests(false);
+    await handlePlayEvent({
+      type: "finish",
+      song: { id: 99, title: "Ep", artist: "Show" },
+      source: "songloft-player",
+      timestamp: 5000,
+    });
+    expect(await getProgress("https://pod.example/feed.xml", "ep-99")).toBeFalsy();
+    expect(await loadHistory()).toEqual([]);
   });
 
   it("does not mark completed on skip", async () => {

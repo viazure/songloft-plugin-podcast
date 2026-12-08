@@ -303,11 +303,20 @@
     return result === true;
   }
   var openPopover = null;
+  function clearMenuPosition(wrap) {
+    const menu = wrap && typeof wrap.querySelector === "function" ? wrap.querySelector(".more-menu") : null;
+    if (!menu || !menu.style) return;
+    menu.style.top = "";
+    menu.style.left = "";
+    menu.style.right = "";
+    menu.style.bottom = "";
+  }
   function closePopovers(except) {
     document.querySelectorAll(".more-wrap.open, .more-wrap.is-open").forEach((wrap) => {
       if (except && wrap === except) return;
       wrap.classList.remove("open");
       wrap.classList.remove("is-open");
+      clearMenuPosition(wrap);
     });
     openPopover = null;
   }
@@ -317,6 +326,7 @@
     closePopovers(wrap);
     if (wasOpen) {
       wrap.classList.remove("open");
+      clearMenuPosition(wrap);
       openPopover = null;
       return;
     }
@@ -350,6 +360,28 @@
       bottom: Math.min(view.bottom, r.bottom)
     };
   }
+  function createsFixedContainingBlock(style) {
+    if (!style) return false;
+    const set2 = (v) => v != null && v !== "" && v !== "none";
+    if (set2(style.transform) || set2(style.perspective) || set2(style.filter)) return true;
+    if (set2(style.backdropFilter) || set2(style.webkitBackdropFilter)) return true;
+    if (set2(style.translate) || set2(style.rotate) || set2(style.scale)) return true;
+    if (/\b(paint|layout|strict|content)\b/.test(String(style.contain || ""))) return true;
+    if (/\b(transform|perspective|filter|backdrop-filter)\b/.test(String(style.willChange || ""))) return true;
+    return false;
+  }
+  function fixedContainingOrigin(el2) {
+    let node = el2 && el2.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = typeof window.getComputedStyle === "function" ? window.getComputedStyle(node) : null;
+      if (createsFixedContainingBlock(style) && typeof node.getBoundingClientRect === "function") {
+        const r = node.getBoundingClientRect();
+        return { left: r.left + (Number(node.clientLeft) || 0), top: r.top + (Number(node.clientTop) || 0) };
+      }
+      node = node.parentElement;
+    }
+    return { left: 0, top: 0 };
+  }
   function positionPopover(wrap) {
     const menu = wrap.querySelector(".more-menu");
     if (!menu) return;
@@ -360,7 +392,8 @@
     const clip = clipBounds(wrap);
     const spaceBelow = clip.bottom - rect.bottom;
     const spaceAbove = rect.top - clip.top;
-    if (spaceBelow < menuHeight + 12 && spaceAbove > menuHeight + 12) {
+    const need = menuHeight + 12;
+    if (spaceBelow < need && spaceAbove >= spaceBelow) {
       menu.classList.add("more-menu--up");
     }
     const menuWidth = menu.offsetWidth || 148;
@@ -372,6 +405,17 @@
       if (spaceRight > spaceLeft) menu.classList.add("more-menu--start");
     } else if (overflowsLeft) {
       menu.classList.add("more-menu--start");
+    }
+    const up = menu.classList.contains("more-menu--up");
+    const start = menu.classList.contains("more-menu--start");
+    const top = up ? rect.top - 6 - menuHeight : rect.bottom + 6;
+    const left = start ? rect.left : rect.right - menuWidth;
+    if (menu.style) {
+      const origin = fixedContainingOrigin(menu);
+      menu.style.right = "auto";
+      menu.style.bottom = "auto";
+      menu.style.top = `${Math.round(top - origin.top)}px`;
+      menu.style.left = `${Math.round(left - origin.left)}px`;
     }
   }
   function bindPopoverDismiss() {
@@ -1577,6 +1621,10 @@
   var TOAST_DEDUPE_MS = 1200;
   var caps = { available: false, hasPlayer: false };
   var lastProgressFlush = 0;
+  var PROGRESS_FLUSH_DEDUPE_MS = 4e3;
+  var FOREGROUND_FLUSH_INTERVAL_MS = 8e3;
+  var lastProgressDedupeKey = "";
+  var resyncProgressInFlight = null;
   function setCapabilities(next) {
     caps = next;
   }
@@ -1599,28 +1647,77 @@
     }
     toast(msg, kind);
   }
+  function progressDedupeKey(feedUrl, guid, positionSec, completed) {
+    return String(feedUrl || "") + "\n" + String(guid || "") + "\n" + String(Math.floor(Number(positionSec) || 0)) + "\n" + (completed ? "1" : "0");
+  }
   async function flushProgress(opts = {}) {
     const snap = get();
     const cur = snap.current;
-    if (!cur || !cur.feedUrl || !cur.guid) return;
+    if (!cur || !cur.feedUrl || !cur.guid) return false;
     const hostId = snap.hostSongId;
     if (cur.songId != null && hostId != null && Number(cur.songId) !== Number(hostId)) {
-      return;
+      return false;
     }
-    lastProgressFlush = Date.now();
     const durationSec = (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) || snap.durationSec;
+    const completed = snap.phase === "ended";
+    const positionSec = typeof opts.positionSec === "number" && Number.isFinite(opts.positionSec) ? Math.max(0, opts.positionSec) : snap.phase === "playing" ? livePositionSec(snap) : snap.positionSec;
+    const key = progressDedupeKey(cur.feedUrl, cur.guid, positionSec, completed);
+    const now = Date.now();
+    if (opts.force !== true && opts.seek !== true && key === lastProgressDedupeKey && now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) {
+      return false;
+    }
+    lastProgressFlush = now;
+    lastProgressDedupeKey = key;
     try {
-      await api.saveProgress({
+      const body = {
         feedUrl: cur.feedUrl,
         guid: cur.guid,
-        positionSec: snap.positionSec,
+        positionSec,
         durationSec,
-        completed: snap.phase === "ended",
         lastSongId: cur.songId || void 0,
         lastPlayedAt: cur.songId ? Date.now() : void 0,
         seek: opts.seek === true
-      });
+      };
+      if (completed) body.completed = true;
+      else if (opts.seek === true) body.completed = false;
+      await api.saveProgress(body);
+      return true;
     } catch (_) {
+      return false;
+    }
+  }
+  async function resyncProgressFromHost() {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    if (!caps.available || !caps.hasPlayer) return;
+    if (resyncProgressInFlight) return resyncProgressInFlight;
+    resyncProgressInFlight = (async () => {
+      const before = get();
+      const prevId = currentSongId(before);
+      const prevPos = before.phase === "playing" ? livePositionSec(before) : before.positionSec;
+      const prevDur = before.durationSec;
+      const prevCurrent = before.current ? { ...before.current } : null;
+      let st;
+      try {
+        st = await getState();
+      } catch (_) {
+        return;
+      }
+      if (!st) return;
+      applyHostState(st);
+      hydrateCurrentIdentityFromLists();
+      const snap = get();
+      const nextId = currentSongId(snap);
+      if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
+        await completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+      }
+      await flushProgress();
+    })();
+    try {
+      await resyncProgressInFlight;
+    } finally {
+      resyncProgressInFlight = null;
     }
   }
   function patchQueueSongProgress(songId, positionSec, durationSec) {
@@ -1839,14 +1936,14 @@
         guid: cur.guid,
         durationSec: cur.durationSec
       };
-      const resumeSec = await resolveResumeSeekSec(
-        { progress: null, durationSec: cur.durationSec },
-        songId,
-        ctx
-      );
+      const plan = await resolveResumePlan({ progress: null, durationSec: cur.durationSec }, songId, ctx);
+      const resumeSec = plan.resumeSec;
       if (resumeSec == null) {
         if (cur.feedUrl && cur.guid || queueSong && queueSong.progress) {
           lastAutoResumeSongId = songId;
+        }
+        if (plan.finished && ctx.feedUrl && ctx.guid) {
+          await clearCompletedForRelisten(songId, ctx.feedUrl, ctx.guid, ctx.durationSec);
         }
         return;
       }
@@ -1889,28 +1986,55 @@
         }
         const durationSec = (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) || (typeof st.duration === "number" && st.duration > 0 ? st.duration : null) || snap.durationSec;
         const now = Date.now();
-        if (now - lastProgressFlush < 4e3) return;
-        lastProgressFlush = now;
+        if (now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) return;
         const pos = typeof st.current_time === "number" ? st.current_time : snap.positionSec;
-        api.saveProgress({
+        const completed = snap.phase === "ended";
+        const key = progressDedupeKey(cur.feedUrl, cur.guid, pos, completed);
+        if (key === lastProgressDedupeKey && now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) {
+          return;
+        }
+        lastProgressFlush = now;
+        lastProgressDedupeKey = key;
+        const body = {
           feedUrl: cur.feedUrl,
           guid: cur.guid,
           positionSec: pos,
           durationSec,
-          completed: snap.phase === "ended",
           lastSongId: cur.songId || void 0,
           lastPlayedAt: cur.songId ? Date.now() : void 0
-        }).catch(() => {
+        };
+        if (completed) body.completed = true;
+        api.saveProgress(body).catch(() => {
         });
       });
     } catch (e) {
       notify("\u65E0\u6CD5\u8BA2\u9605\u64AD\u653E\u72B6\u6001\uFF1A" + e, "warn");
     }
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void resyncProgressFromHost();
+      }
+    };
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    const flushTimer = setInterval(() => {
+      if (typeof document !== "undefined") {
+        if (document.visibilityState !== "visible" || document.hidden) return;
+      }
+      const snap = get();
+      if (snap.phase !== "playing") return;
+      void flushProgress();
+    }, FOREGROUND_FLUSH_INTERVAL_MS);
     return () => {
       try {
         if (off) off();
       } catch (_) {
       }
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      clearInterval(flushTimer);
     };
   }
   async function reloadQueue() {
@@ -2214,6 +2338,69 @@
     }
     return best;
   }
+  async function resolveResumePlan(ep, songId, ctx) {
+    const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
+    const candidates = [];
+    if (ep && ep.progress) candidates.push(ep.progress);
+    if (queueSong && queueSong.progress) candidates.push(queueSong.progress);
+    let serverKnown = false;
+    if (ctx && ctx.feedUrl && ctx.guid && api.getProgressOne) {
+      try {
+        const r = await api.getProgressOne(ctx.feedUrl, ctx.guid);
+        serverKnown = true;
+        if (r && r.ok && r.progress) candidates.push(r.progress);
+      } catch (_) {
+      }
+    }
+    const dur = ctx && ctx.durationSec || ep && ep.durationSec || queueSong && (queueSong.durationSec != null ? queueSong.durationSec : queueSong.duration) || null;
+    let best = null;
+    let finished = false;
+    for (const prog of candidates) {
+      const d = dur || prog && prog.durationSec || null;
+      const sec = resumeSeekSec(prog, d);
+      if (sec != null && (best == null || sec > best)) best = sec;
+      const healed = effectiveProgress(prog, d);
+      if (healed && (healed.completed || isNearEnd(healed.positionSec, healed.durationSec))) {
+        finished = true;
+      }
+    }
+    return { resumeSec: best, finished, known: candidates.length > 0 || serverKnown };
+  }
+  function patchQueueSongRelisten(songId) {
+    const id = Number(songId);
+    if (!Number.isFinite(id)) return;
+    const songs = getData().queueSongs || [];
+    let changed = false;
+    const next = songs.map((s) => {
+      if (!s || Number(s.id) !== id || !s.progress) return s;
+      changed = true;
+      return { ...s, progress: { ...s.progress, positionSec: 0, completed: false } };
+    });
+    if (changed) {
+      patch({ queueSongs: next });
+      notifyQueueViews();
+    }
+  }
+  async function clearCompletedForRelisten(songId, feedUrl, guid, durationSec) {
+    if (!feedUrl || !guid) return false;
+    const body = {
+      feedUrl,
+      guid,
+      positionSec: 0,
+      completed: false,
+      seek: true,
+      lastSongId: songId || void 0,
+      lastPlayedAt: Date.now()
+    };
+    if (typeof durationSec === "number" && durationSec > 0) body.durationSec = durationSec;
+    try {
+      await api.saveProgress(body);
+    } catch (_) {
+      return false;
+    }
+    patchQueueSongRelisten(songId);
+    return true;
+  }
   async function confirmReplacePlayback() {
     return uiConfirm({
       title: REPLACE_PLAYBACK_TITLE,
@@ -2373,13 +2560,17 @@
       if (ctx.feedUrl && ctx.guid) {
         rememberMapping(songId, ctx.feedUrl, ctx.guid);
         if (resumeSec == null) {
-          api.saveProgress({
-            feedUrl: ctx.feedUrl,
-            guid: ctx.guid,
-            lastSongId: songId,
-            lastPlayedAt: Date.now()
-          }).catch(() => {
-          });
+          const plan = await resolveResumePlan(ep, songId, ctx);
+          const cleared = plan.resumeSec == null && plan.finished ? await clearCompletedForRelisten(songId, ctx.feedUrl, ctx.guid, ctx.durationSec) : false;
+          if (!cleared) {
+            api.saveProgress({
+              feedUrl: ctx.feedUrl,
+              guid: ctx.guid,
+              lastSongId: songId,
+              lastPlayedAt: Date.now()
+            }).catch(() => {
+            });
+          }
         }
         api.recordHistory({
           feedUrl: ctx.feedUrl,
@@ -7643,6 +7834,10 @@
     if (activeTab === "subs") renderSubs();
   }
   async function refreshFromHost() {
+    try {
+      await resyncProgressFromHost();
+    } catch (_) {
+    }
     const snapshotBeforeReload = {
       recent: (getData().recent || []).slice(),
       history: (getData().history || []).slice(),

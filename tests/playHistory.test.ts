@@ -250,3 +250,58 @@ describe("history title backfill", () => {
     expect(stored[0].title).toBe(title);
   });
 });
+describe("history sticky completed (P1-2 / P2)", () => {
+  beforeEach(() => installStorage());
+  const feedUrl = "https://example.com/feed1.xml";
+
+  it("max-mode completed:false does not clear sticky completed when duration is unknown", async () => {
+    await recordHistory({ ...entry(1), positionSec: 931, durationSec: null, completed: true });
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 931, completed: false });
+    const [h] = await loadHistory();
+    expect(h.durationSec).toBeNull();
+    expect(h.completed).toBe(true);
+  });
+
+  it("max-mode mid-track flush without a flag keeps sticky completed (unknown duration)", async () => {
+    await recordHistory({ ...entry(1), positionSec: 931, durationSec: null, completed: true });
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 400 });
+    const [h] = await loadHistory();
+    expect(h.completed).toBe(true);
+  });
+
+  it("explicit replay (seek mode, position 0, completed:false) clears completed and rewinds", async () => {
+    await recordHistory({ ...entry(1), positionSec: 600, durationSec: 600, completed: true });
+    await touchHistoryProgress(feedUrl, "guid-1", {
+      positionSec: 0,
+      completed: false,
+      mode: "seek",
+    });
+    let [h] = await loadHistory();
+    expect(h.completed).toBe(false);
+    expect(h.positionSec).toBe(0);
+
+    // Afterwards the replay's own mid-track progress is what the row follows.
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 45 });
+    [h] = await loadHistory();
+    expect(h.positionSec).toBe(45);
+    expect(h.completed).toBe(false);
+  });
+
+  it("seek mode without a flag clears completed unless the new position is near the end", async () => {
+    await recordHistory({ ...entry(1), positionSec: 600, durationSec: 600, completed: true });
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 120, mode: "seek" });
+    let [h] = await loadHistory();
+    expect(h.completed).toBe(false);
+
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 599, mode: "seek" });
+    [h] = await loadHistory();
+    expect(h.completed).toBe(true);
+  });
+
+  it("completed:true still marks the history row done in max mode", async () => {
+    await recordHistory({ ...entry(1), positionSec: 10, durationSec: null });
+    await touchHistoryProgress(feedUrl, "guid-1", { completed: true });
+    const [h] = await loadHistory();
+    expect(h.completed).toBe(true);
+  });
+});
