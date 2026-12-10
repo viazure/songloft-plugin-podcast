@@ -13,6 +13,7 @@ import {
   loadSettings,
   saveSettings,
 } from "./store";
+import { bumpQueueMembersRev, notePodcastQueueIds } from "./playlistSongsChange";
 
 export const ADD_CHUNK = 200;
 
@@ -134,6 +135,7 @@ export async function appendToPodcastQueue(
     return { playlistId: handle.playlistId, playlistName: handle.playlistName, added: 0, skipped: 0 };
   }
   const r = await addInChunks(api, handle.playlistId, unique);
+  bumpQueueMembersRev();
   return {
     playlistId: handle.playlistId,
     playlistName: handle.playlistName,
@@ -154,6 +156,7 @@ export async function removeFromPodcastQueue(
   // One call for the whole set: the host takes an id array, and chunking turned a
   // 29-track clear into 29 round trips (which is why clearing felt slow).
   await api.removeSongs(handle.playlistId, unique);
+  bumpQueueMembersRev();
   return {
     playlistId: handle.playlistId,
     playlistName: handle.playlistName,
@@ -178,10 +181,12 @@ export async function listPodcastQueue(
 ): Promise<{ playlistId: number; playlistName: string; songs: Song[] }> {
   const handle = await ensurePodcastPlaylist(api);
   const songs = await api.getSongs(handle.playlistId);
+  const list = songs || [];
+  notePodcastQueueIds(list);
   return {
     playlistId: handle.playlistId,
     playlistName: handle.playlistName,
-    songs: songs || [],
+    songs: list,
   };
 }
 
@@ -218,6 +223,8 @@ export async function moveInPodcastQueue(
   next[idx] = next[j];
   next[j] = tmp;
   await api.reorder(listed.playlistId, next);
+  bumpQueueMembersRev();
+  notePodcastQueueIds(next);
   return {
     playlistId: listed.playlistId,
     playlistName: listed.playlistName,
@@ -282,6 +289,8 @@ export async function moveToFrontInPodcastQueue(
   const songIds = songIdList(await api.getSongs(handle.playlistId));
   const moved = songIds[0] === id;
   await logPlayFront(id, moved, songIds[0]);
+  if (moved || added) bumpQueueMembersRev();
+  notePodcastQueueIds(songIds);
   return { ...base, songIds, moved, added };
 }
 
@@ -303,6 +312,8 @@ export async function reorderPodcastQueue(
     throw new Error("排序列表与播放列表长度不一致");
   }
   await api.reorder(listed.playlistId, next);
+  bumpQueueMembersRev();
+  notePodcastQueueIds(next);
   return {
     playlistId: listed.playlistId,
     playlistName: listed.playlistName,

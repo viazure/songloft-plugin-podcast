@@ -85,7 +85,11 @@ export function showNoteAvailable(ep) {
 
 function rowDataset(ep) {
   const attrs = [];
-  if (ep.songId != null) attrs.push(`data-song-id="${Number(ep.songId)}"`);
+  if (ep.songId != null && String(ep.songId) !== "") {
+    const n = Number(ep.songId);
+    const val = Number.isFinite(n) ? String(n) : escapeHtml(String(ep.songId));
+    attrs.push(`data-song-id="${val}"`);
+  }
   if (ep.feedUrl) attrs.push(`data-feed="${escapeHtml(ep.feedUrl)}"`);
   if (ep.guid) attrs.push(`data-guid="${escapeHtml(ep.guid)}"`);
   const dur = ep.durationSec || (ep.progress && ep.progress.durationSec) || null;

@@ -1,6 +1,6 @@
 {
   "name": "podcast",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "订阅公开播客 RSS；固定歌单「播客」为播放列表；按需入库，经 /api/music/url 解析后由宿主播放",
   "private": true,
   "scripts": {
@@ -13,8 +13,8 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "@songloft/plugin-builder": "^2.16.0",
-    "@songloft/plugin-sdk": "^2.16.0",
+    "@songloft/plugin-builder": "^2.28.1",
+    "@songloft/plugin-sdk": "^2.28.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
   }

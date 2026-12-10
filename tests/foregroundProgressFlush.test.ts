@@ -31,7 +31,7 @@ vi.mock("../ui/lib/host.js", () => host);
 vi.mock("../ui/lib/api.js", () => ({ api }));
 
 import * as Playback from "../ui/lib/playback.js";
-import { patch } from "../ui/lib/store.js";
+import { getData, patch } from "../ui/lib/store.js";
 import {
   FOREGROUND_FLUSH_INTERVAL_MS,
   __resetProgressFlushForTests,
@@ -261,6 +261,113 @@ describe("foreground progress flush (visibility + timer)", () => {
     // Current track may be flushed once hydrated; if identity missing, flush no-ops.
     const completedCurrent = api.saveProgress.mock.calls.filter((c) => c[0]?.completed === true);
     expect(completedCurrent).toHaveLength(0);
+  });
+
+  it("ended completed:true still writes after a recent position flush", async () => {
+    let listener: ((st: Record<string, unknown>) => void) | null = null;
+    host.onStateChange.mockImplementation((fn: (st: Record<string, unknown>) => void) => {
+      listener = fn;
+      return () => {};
+    });
+    Playback.setPhase("playing", {
+      current: {
+        songId: 11,
+        feedUrl: "https://ex/a",
+        guid: "agili",
+        title: "Agili",
+        durationSec: 994,
+      },
+      hostSongId: 11,
+      positionSec: 40,
+      durationSec: 994,
+    });
+    stopTracking = startProgressTracking();
+    expect(listener).toBeTypeOf("function");
+    listener!({
+      is_playing: true,
+      current_song: { id: 11, title: "Agili" },
+      current_time: 40,
+      duration: 994,
+      queue: [11, 12],
+    });
+    await Promise.resolve();
+    api.saveProgress.mockClear();
+    listener!({
+      is_playing: false,
+      current_song: { id: 11, title: "Agili" },
+      current_time: 994,
+      duration: 994,
+      queue: [11, 12],
+    });
+    await Promise.resolve();
+    const completed = api.saveProgress.mock.calls.filter((c) => c[0]?.completed === true);
+    expect(completed.length).toBeGreaterThan(0);
+  });
+
+  it("ended marks completed and keeps the playlist row", async () => {
+    let listener: ((st: Record<string, unknown>) => void) | null = null;
+    host.onStateChange.mockImplementation((fn: (st: Record<string, unknown>) => void) => {
+      listener = fn;
+      return () => {};
+    });
+    Playback.setPhase("playing", {
+      current: {
+        songId: 11,
+        feedUrl: "https://ex/a",
+        guid: "agili",
+        title: "Agili",
+        durationSec: 994,
+      },
+      hostSongId: 11,
+      positionSec: 992,
+      durationSec: 994,
+    });
+    stopTracking = startProgressTracking();
+    expect(listener).toBeTypeOf("function");
+    listener!({
+      is_playing: false,
+      current_song: { id: 11, title: "Agili" },
+      current_time: 994,
+      duration: 994,
+      queue: [11, 12],
+    });
+    await Promise.resolve();
+    expect(api.queueRemove).not.toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12]);
+    expect(getData().queueSongs[0].progress?.completed).toBe(true);
+    const completed = api.saveProgress.mock.calls.filter((c) => c[0]?.completed === true);
+    expect(completed.length).toBeGreaterThan(0);
+  });
+
+  it("near-end track change marks completed without dropping the previous row", async () => {
+    Playback.setPhase("playing", {
+      current: {
+        songId: 11,
+        feedUrl: "https://ex/a",
+        guid: "agili",
+        title: "Agili",
+        durationSec: 994,
+      },
+      hostSongId: 11,
+      positionSec: 992,
+      durationSec: 994,
+    });
+    host.getState.mockResolvedValue({
+      is_playing: true,
+      current_song: { id: 12, title: "Randy" },
+      current_time: 5,
+      duration: 600,
+      queue: [12],
+    });
+
+    await resyncProgressFromHost();
+
+    expect(api.queueRemove).not.toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12]);
+    const completedPrev = api.saveProgress.mock.calls.filter(
+      (c) => c[0]?.guid === "agili" && c[0]?.completed === true
+    );
+    expect(completedPrev.length).toBeGreaterThan(0);
   });
 
   it("skips resync entirely while hidden", async () => {

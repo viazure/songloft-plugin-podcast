@@ -282,9 +282,8 @@ export function applyHostState(hostState) {
   }
 
   // Ended heuristic: host stops at the true tail without a dedicated event.
-  // Keep this tight (≈1.5s) — the 30s/95% near-end window is for badges /
-  //「移除已听完」/ advance-complete, NOT for treating a mid-tail pause as ended
-  // (that would auto-remove the row while the user is still listening).
+  // Keep this tight (≈1.5s) — the ~3s near-end window is for badges /
+  //「移除已听完」/ advance-complete, NOT for treating a mid-tail pause as ended.
   if (
     !playing &&
     d != null &&

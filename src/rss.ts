@@ -38,7 +38,17 @@ export interface RssChannel {
 
 export interface ParseRssOk {
   ok: true;
+  notModified?: false;
   channel: RssChannel;
+  etag?: string | null;
+  lastModified?: string | null;
+}
+
+export interface ParseRssNotModified {
+  ok: true;
+  notModified: true;
+  etag: string | null;
+  lastModified: string | null;
 }
 
 export interface ParseRssFail {
@@ -46,7 +56,7 @@ export interface ParseRssFail {
   reason: string;
 }
 
-export type ParseRssResult = ParseRssOk | ParseRssFail;
+export type ParseRssResult = ParseRssOk | ParseRssNotModified | ParseRssFail;
 
 function decodeEntities(s: string): string {
   return s
@@ -557,7 +567,33 @@ export type FetchRssOptions = {
   /** Override wait budget (tests). Default {@link RSS_FETCH_TIMEOUT_MS}. */
   timeoutMs?: number;
   delay?: (ms: number) => Promise<void>;
+  /** Prior ETag → If-None-Match. */
+  etag?: string | null;
+  /** Prior Last-Modified → If-Modified-Since. */
+  lastModified?: string | null;
+  /** Fallback If-Modified-Since when the feed never sent Last-Modified. */
+  lastSuccessAt?: number | null;
 };
+
+function readResponseHeader(res: Response, name: string): string | null {
+  try {
+    const headers = res && res.headers;
+    const raw = headers && typeof headers.get === "function" ? headers.get(name) : null;
+    const t = raw != null ? String(raw).trim() : "";
+    return t || null;
+  } catch {
+    return null;
+  }
+}
+
+function httpDateFromMs(ms: number | null | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
+  try {
+    return new Date(ms).toUTCString();
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Fetch + parse one feed.
@@ -567,8 +603,9 @@ export type FetchRssOptions = {
  * caller can release per-channel in-flight (and, later, concurrency slots).
  * The underlying HTTP may still complete; late results are ignored.
  *
- * Index depth only affects how many episodes we *retain* after parse — we always
- * download the full XML response; we do not truncate the wire body to "go faster".
+ * Sends If-None-Match / If-Modified-Since when the caller has a prior ETag,
+ * Last-Modified, or lastSuccessAt so unchanged feeds can 304 without the XML.
+ * Index depth only affects how many episodes we *retain* after a 200 parse.
  */
 export async function fetchRss(
   url: string,
@@ -592,18 +629,37 @@ export async function fetchRss(
       ? options.timeoutMs
       : RSS_FETCH_TIMEOUT_MS;
 
+  const headers: Record<string, string> = {
+    Accept: "application/rss+xml, application/xml, text/xml, */*",
+    "User-Agent": "SongloftPodcastPlugin/0.1",
+  };
+  const etag = typeof options.etag === "string" && options.etag.trim() ? options.etag.trim() : "";
+  if (etag) headers["If-None-Match"] = etag;
+  const lastModified =
+    (typeof options.lastModified === "string" && options.lastModified.trim()
+      ? options.lastModified.trim()
+      : "") || httpDateFromMs(options.lastSuccessAt) || "";
+  if (lastModified) headers["If-Modified-Since"] = lastModified;
+
   try {
     const res = await fetchWithDeadline(
       trimmed,
       {
         method: "GET",
-        headers: {
-          Accept: "application/rss+xml, application/xml, text/xml, */*",
-          "User-Agent": "SongloftPodcastPlugin/0.1",
-        },
+        headers,
       },
       { timeoutMs, fetchImpl, delay: options.delay }
     );
+    const resEtag = readResponseHeader(res, "etag");
+    const resLastModified = readResponseHeader(res, "last-modified");
+    if (res.status === 304) {
+      return {
+        ok: true,
+        notModified: true,
+        etag: resEtag || etag || null,
+        lastModified: resLastModified || lastModified || null,
+      };
+    }
     if (!res.ok) {
       if (res.status === 403) {
         return { ok: false, reason: "HTTP 403：源站拒绝访问（可能被 CDN/IP 限制）" };
@@ -623,7 +679,14 @@ export async function fetchRss(
       if (isTimeoutError(e)) return { ok: false, reason: RSS_FETCH_TIMEOUT_REASON };
       return { ok: false, reason: "读取响应失败，请稍后再试" };
     }
-    return parseRssXml(text);
+    const parsed = parseRssXml(text);
+    if (!parsed.ok) return parsed;
+    return {
+      ...parsed,
+      notModified: false,
+      etag: resEtag,
+      lastModified: resLastModified,
+    };
   } catch (e) {
     if (isTimeoutError(e)) return { ok: false, reason: RSS_FETCH_TIMEOUT_REASON };
     return { ok: false, reason: "网络异常，请检查连接后重试" };

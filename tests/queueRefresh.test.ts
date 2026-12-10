@@ -58,4 +58,27 @@ describe("reloadQueue notifies the queue panel", () => {
     expect(views[views.length - 1]).toEqual([2, 1]);
     expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([2, 1]);
   });
+
+  it("keeps the last good order when the read fails", async () => {
+    api.queue.mockResolvedValue({ ok: false, error: "boom" });
+    await reloadQueue();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([1, 2]);
+  });
+
+  it("keeps the last good order when songs is missing (incomplete, not empty)", async () => {
+    api.queue.mockResolvedValue({ ok: true, playlistId: 8, playlistName: "播客" });
+    await reloadQueue();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([1, 2]);
+  });
+
+  it("accepts a successful empty playlist as the user having cleared it", async () => {
+    api.queue.mockResolvedValue({
+      ok: true,
+      playlistId: 8,
+      playlistName: "播客",
+      songs: [],
+    });
+    await reloadQueue();
+    expect(getData().queueSongs).toEqual([]);
+  });
 });

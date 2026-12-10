@@ -928,57 +928,6 @@
     syncButton();
   }
 
-  // ui/lib/sync.js
-  var DEFAULT_INTERVAL_MS = 2e4;
-  var MIN_GAP_MS = 3e3;
-  function hasOpenOverlay() {
-    if (document.querySelector("#appModal[open]")) return true;
-    if (document.querySelector(".more-wrap.open, .more-wrap.is-open")) return true;
-    return false;
-  }
-  function isTyping() {
-    const el2 = document.activeElement;
-    if (!el2) return false;
-    return el2.tagName === "INPUT" || el2.tagName === "TEXTAREA" || el2.tagName === "SELECT" || el2.isContentEditable === true;
-  }
-  function isDragging() {
-    return !!document.querySelector(".q-row.dragging");
-  }
-  function startDataSync(refresh, options = {}) {
-    const intervalMs = typeof options.intervalMs === "number" && options.intervalMs > 0 ? options.intervalMs : DEFAULT_INTERVAL_MS;
-    let lastAt = 0;
-    let running = false;
-    let stopped = false;
-    async function run(bypassGap) {
-      if (stopped || running) return;
-      if (document.visibilityState !== "visible") return;
-      if (hasOpenOverlay() || isTyping() || isDragging()) return;
-      const now = Date.now();
-      if (!bypassGap && now - lastAt < MIN_GAP_MS) return;
-      lastAt = now;
-      running = true;
-      try {
-        await refresh();
-      } catch (_) {
-      } finally {
-        running = false;
-      }
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") run(true);
-    };
-    const onFocus = () => run(true);
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("focus", onFocus);
-    const timer2 = setInterval(() => run(false), intervalMs);
-    return () => {
-      stopped = true;
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("focus", onFocus);
-      clearInterval(timer2);
-    };
-  }
-
   // ui/lib/castPlan.js
   function queueSongIds(queueSongs) {
     return (Array.isArray(queueSongs) ? queueSongs : []).map((s) => Number(s && (s.id != null ? s.id : s.songId))).filter((id) => Number.isFinite(id) && id > 0);
@@ -1114,6 +1063,99 @@
     castMiotPlaylist: (opts = {}) => post("/api/cast/miot-playlist", buildCastMiotPlaylistBody(opts)),
     castStatus: () => get2("/api/cast/status")
   };
+
+  // ui/lib/sync.js
+  var DEFAULT_INTERVAL_MS = 2e4;
+  var MIN_GAP_MS = 3e3;
+  var QUEUE_MEMBERS_POLL_MS = 2500;
+  function hasOpenOverlay() {
+    if (document.querySelector("#appModal[open]")) return true;
+    if (document.querySelector(".more-wrap.open, .more-wrap.is-open")) return true;
+    return false;
+  }
+  function isTyping() {
+    const el2 = document.activeElement;
+    if (!el2) return false;
+    return el2.tagName === "INPUT" || el2.tagName === "TEXTAREA" || el2.tagName === "SELECT" || el2.isContentEditable === true;
+  }
+  function isDragging() {
+    return !!document.querySelector(".q-row.dragging");
+  }
+  function startDataSync(refresh, options = {}) {
+    const intervalMs = typeof options.intervalMs === "number" && options.intervalMs > 0 ? options.intervalMs : DEFAULT_INTERVAL_MS;
+    let lastAt = 0;
+    let running = false;
+    let stopped = false;
+    async function run(bypassGap) {
+      if (stopped || running) return;
+      if (document.visibilityState !== "visible") return;
+      if (hasOpenOverlay() || isTyping() || isDragging()) return;
+      const now = Date.now();
+      if (!bypassGap && now - lastAt < MIN_GAP_MS) return;
+      lastAt = now;
+      running = true;
+      try {
+        await refresh();
+      } catch (_) {
+      } finally {
+        running = false;
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") run(true);
+    };
+    const onFocus = () => run(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    const timer2 = setInterval(() => run(false), intervalMs);
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      clearInterval(timer2);
+    };
+  }
+  function startQueueMembersSync(reloadQueue2, options = {}) {
+    const intervalMs = typeof options.intervalMs === "number" && options.intervalMs > 0 ? options.intervalMs : QUEUE_MEMBERS_POLL_MS;
+    const readSnapshot = typeof options.readSnapshot === "function" ? options.readSnapshot : async () => {
+      const status = await api.status();
+      const rev = status && status.queueMembersRev;
+      return {
+        rev: typeof rev === "number" && Number.isFinite(rev) ? rev : null
+      };
+    };
+    let lastRev = null;
+    let running = false;
+    let stopped = false;
+    async function tick() {
+      if (stopped || running) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (isTyping() || isDragging()) return;
+      if (hasOpenOverlay()) return;
+      running = true;
+      try {
+        const snap = await readSnapshot();
+        const rev = snap && snap.rev != null ? snap.rev : null;
+        const revBump = rev != null && lastRev != null && rev !== lastRev;
+        lastRev = rev != null ? rev : lastRev;
+        if (revBump) await reloadQueue2();
+      } catch (_) {
+      } finally {
+        running = false;
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer2 = setInterval(() => tick(), intervalMs);
+    tick();
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(timer2);
+    };
+  }
 
   // ui/lib/store.js
   var listeners2 = /* @__PURE__ */ new Set();
@@ -1710,7 +1752,7 @@
       const snap = get();
       const nextId = currentSongId(snap);
       if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
-        await completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+        await completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
       }
       await flushProgress();
     })();
@@ -1777,46 +1819,29 @@
       }
     }
   }
-  var lastAutoRemove = { id: null, at: 0 };
-  var AUTO_REMOVE_DEBOUNCE_MS = 5e3;
-  async function autoRemoveSongFromQueue(songId) {
-    if (songId == null) return;
-    const now = Date.now();
-    if (Number(lastAutoRemove.id) === Number(songId) && now - lastAutoRemove.at < AUTO_REMOVE_DEBOUNCE_MS) {
-      return;
-    }
-    const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === Number(songId));
-    if (!inQueue) return;
-    lastAutoRemove = { id: songId, at: now };
-    const before = snapshotQueue(getData());
-    const gen = beginQueueWrite();
-    patch({
-      queueSongs: before.queueSongs.filter((s) => Number(s && s.id) !== Number(songId)),
-      queueMeta: before.queueMeta
+  function markQueueSongCompleted(songId) {
+    const id = Number(songId);
+    if (!Number.isFinite(id) || id <= 0) return;
+    const songs = getData().queueSongs || [];
+    let changed = false;
+    const next = songs.map((s) => {
+      if (!s || Number(s.id) !== id) return s;
+      if (s.progress && s.progress.completed) return s;
+      changed = true;
+      return {
+        ...s,
+        progress: {
+          ...s.progress || {},
+          completed: true
+        }
+      };
     });
-    repaintQueueButtonsNow();
-    notifyQueueViews();
-    try {
-      const r = await api.queueRemove([songId]);
-      if (!r || !r.ok) {
-        rollbackQueue(before, gen);
-        lastAutoRemove = { id: null, at: 0 };
-        return;
-      }
-      await reloadQueueIfCurrent(gen);
-    } catch (_) {
-      rollbackQueue(before, gen);
-      lastAutoRemove = { id: null, at: 0 };
-    } finally {
-      queueWrites.end();
+    if (changed) {
+      patch({ queueSongs: next });
+      notifyQueueViews();
     }
   }
-  async function autoRemoveFinishedFromQueue() {
-    const snap = get();
-    if (snap.phase !== "ended") return;
-    await autoRemoveSongFromQueue(currentSongId(snap));
-  }
-  async function completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) {
+  async function completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) {
     if (prevId == null) return;
     const song = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(prevId));
     if (!song) return;
@@ -1849,7 +1874,7 @@
       }).catch(() => {
       });
     }
-    await autoRemoveSongFromQueue(prevId);
+    markQueueSongCompleted(prevId);
   }
   var lastAutoResumeSongId = null;
   var autoResumeInFlight = null;
@@ -1973,11 +1998,11 @@
         const snap = get();
         const nextId = currentSongId(snap);
         if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
-          void completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+          void completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
           void maybeResumeAfterTrackChange(nextId);
         }
         if (snap.phase === "ended") {
-          void autoRemoveFinishedFromQueue();
+          markQueueSongCompleted(currentSongId(snap));
         }
         const cur = snap.current;
         if (!cur || !cur.feedUrl || !cur.guid) return;
@@ -1985,11 +2010,10 @@
           return;
         }
         const durationSec = (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) || (typeof st.duration === "number" && st.duration > 0 ? st.duration : null) || snap.durationSec;
-        const now = Date.now();
-        if (now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) return;
         const pos = typeof st.current_time === "number" ? st.current_time : snap.positionSec;
         const completed = snap.phase === "ended";
         const key = progressDedupeKey(cur.feedUrl, cur.guid, pos, completed);
+        const now = Date.now();
         if (key === lastProgressDedupeKey && now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) {
           return;
         }
@@ -2037,6 +2061,19 @@
       clearInterval(flushTimer);
     };
   }
+  function isCompleteQueueListing(r) {
+    return !!(r && r.ok === true && Array.isArray(r.songs));
+  }
+  function applyHostQueueListing(r) {
+    if (!isCompleteQueueListing(r)) return false;
+    patch({
+      queueSongs: r.songs,
+      queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName }
+    });
+    repaintQueueButtonsNow();
+    notifyQueueViews();
+    return true;
+  }
   async function reloadQueue() {
     if (queueWrites.isPending()) return getData();
     const token = queueWrites.current();
@@ -2045,25 +2082,16 @@
       if (queueWrites.isPending() || !shouldApplyQueueResponse(token, queueWrites)) {
         return getData();
       }
-      if (!r.ok) {
-        patch({ queueSongs: [], queueMeta: null });
-        repaintQueueButtonsNow();
-        notifyQueueViews();
+      if (!r || r.ok === false) {
+        notify("\u8BFB\u53D6\u64AD\u653E\u5217\u8868\u5931\u8D25\uFF08\u9700\u5BBF\u4E3B playlists \u6743\u9650\uFF09", "warn");
         return getData();
       }
-      patch({
-        queueSongs: r.songs || [],
-        queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName }
-      });
-      repaintQueueButtonsNow();
-      notifyQueueViews();
+      if (!Array.isArray(r.songs)) return getData();
+      applyHostQueueListing(r);
     } catch (e) {
       if (queueWrites.isPending() || !shouldApplyQueueResponse(token, queueWrites)) {
         return getData();
       }
-      patch({ queueSongs: [], queueMeta: null });
-      repaintQueueButtonsNow();
-      notifyQueueViews();
       notify("\u8BFB\u53D6\u64AD\u653E\u5217\u8868\u5931\u8D25\uFF08\u9700\u5BBF\u4E3B playlists \u6743\u9650\uFF09", "warn");
     }
     return getData();
@@ -2296,6 +2324,21 @@
       coverUrl: ep.coverUrl || null
     };
   }
+  function prepareRequestBody(ep, songId) {
+    const id = songId != null ? Number(songId) : episodeSongId(ep);
+    return {
+      subscriptionId: ep.subscriptionId || void 0,
+      guid: ep.guid,
+      dedupKey: ep.dedupKey,
+      enclosureUrl: ep.enclosureUrl,
+      feedUrl: ep.feedUrl,
+      songId: Number.isFinite(id) && id > 0 ? id : void 0
+    };
+  }
+  function canPrepareEpisode(ep, songId) {
+    const id = songId != null ? Number(songId) : episodeSongId(ep);
+    return !!(ep && (ep.subscriptionId || ep.feedUrl || Number.isFinite(id) && id > 0));
+  }
   async function syncPlayStateAfterRequest(songId) {
     for (let i = 0; i < 10; i++) {
       try {
@@ -2456,16 +2499,12 @@
     };
     try {
       if (!songId || opts.forcePrepare) {
-        if (!ep.subscriptionId) {
+        if (!canPrepareEpisode(ep, songId)) {
           notify("\u7F3A\u5C11\u8BA2\u9605\u4FE1\u606F\uFF0C\u65E0\u6CD5\u51C6\u5907\u97F3\u9891", "err");
           return;
         }
         beginPrepare(ctx);
-        const prep = await api.prepare({
-          subscriptionId: ep.subscriptionId,
-          guid: ep.guid,
-          dedupKey: ep.dedupKey
-        });
+        const prep = await api.prepare(prepareRequestBody(ep, songId));
         if (!prep.ok) {
           prepareFailed(prep.error || "\u51C6\u5907\u97F3\u9891\u5931\u8D25");
           notify(prep.error || "\u51C6\u5907\u97F3\u9891\u5931\u8D25", "err");
@@ -2622,10 +2661,14 @@
     });
     notifyQueueViews();
     try {
+      const songId = episodeSongId(ep);
       const r = await api.queueAdd({
-        subscriptionId: ep.subscriptionId,
+        subscriptionId: ep.subscriptionId || "",
         guid: ep.guid,
-        dedupKey: ep.dedupKey
+        dedupKey: ep.dedupKey,
+        enclosureUrl: ep.enclosureUrl,
+        feedUrl: ep.feedUrl,
+        songId: songId || void 0
       });
       if (!r.ok) {
         rollbackQueue(before, gen);
@@ -2643,7 +2686,7 @@
       return { ok: true, already: (r.skipped || 0) > 0, added: (r.added || 0) > 0 };
     } catch (e) {
       rollbackQueue(before, gen);
-      notify(String(e), "err");
+      notify(String(e && e.message || e), "err");
       return { ok: false };
     } finally {
       queueWrites.end();
@@ -2826,17 +2869,13 @@
     try {
       if (opts.prepareIfMissing) {
         const ep = opts.prepareIfMissing;
-        if (!ep.subscriptionId) {
+        if (!canPrepareEpisode(ep, id)) {
           if (id == null) {
             notify("\u8BE5\u96C6\u5C1A\u672A\u5165\u5E93\uFF0C\u65E0\u6CD5\u6295\u653E", "warn");
             return;
           }
         } else {
-          const prep = await api.prepare({
-            subscriptionId: ep.subscriptionId,
-            guid: ep.guid,
-            dedupKey: ep.dedupKey
-          });
+          const prep = await api.prepare(prepareRequestBody(ep, id));
           if (!prep.ok) {
             notify(prep.error || "\u51C6\u5907\u97F3\u9891\u5931\u8D25", "err");
             return;
@@ -2935,13 +2974,9 @@
     if (isStaleQueueWrite(gen)) return;
     try {
       const r = await api.queue();
-      if (!r || !r.ok || !shouldApplyQueueResponse(gen, queueWrites)) return;
-      patch({
-        queueSongs: r.songs || [],
-        queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName }
-      });
-      repaintQueueButtonsNow();
-      notifyQueueViews();
+      if (!shouldApplyQueueResponse(gen, queueWrites)) return;
+      if (!isCompleteQueueListing(r)) return;
+      applyHostQueueListing(r);
     } catch (_) {
     }
   }
@@ -3191,7 +3226,7 @@
     queueSongs: 400
   };
   var LIST_KEYS = ["recent", "history", "favorites", "subs", "queueSongs"];
-  var ALLOW_EMPTY_LIST_KEYS = /* @__PURE__ */ new Set(["favorites", "history"]);
+  var ALLOW_EMPTY_LIST_KEYS = /* @__PURE__ */ new Set(["favorites", "history", "queueSongs"]);
   var EMPTY = () => ({
     version: 1,
     savedAt: 0,
@@ -3389,7 +3424,11 @@
   }
   function rowDataset(ep) {
     const attrs = [];
-    if (ep.songId != null) attrs.push(`data-song-id="${Number(ep.songId)}"`);
+    if (ep.songId != null && String(ep.songId) !== "") {
+      const n = Number(ep.songId);
+      const val = Number.isFinite(n) ? String(n) : escapeHtml(String(ep.songId));
+      attrs.push(`data-song-id="${val}"`);
+    }
     if (ep.feedUrl) attrs.push(`data-feed="${escapeHtml(ep.feedUrl)}"`);
     if (ep.guid) attrs.push(`data-guid="${escapeHtml(ep.guid)}"`);
     const dur = ep.durationSec || ep.progress && ep.progress.durationSec || null;
@@ -3527,6 +3566,20 @@
   var REFRESH_HINT_TEXT = "\u6B63\u5728\u5237\u65B0\u2026";
   var REFRESH_MENU_BUSY_LABEL = "\u6B63\u5728\u5237\u65B0\u2026";
   var REFRESH_MENU_IDLE_LABEL = "\u5237\u65B0";
+  var lastHint = REFRESH_HINT_TEXT;
+  function formatRefreshHint(status) {
+    const active = Array.isArray(status && status.refreshActive) ? status.refreshActive : [];
+    const names = active.map((row) => String(row && row.title || "").trim()).filter(Boolean);
+    const done = Number(status && status.refreshCompletedCount) || 0;
+    const total = Number(status && status.refreshTotalCount) || 0;
+    const progress = total > 1 ? `\uFF08${Math.min(done + Math.max(names.length, 1), total)}/${total}\uFF09` : "";
+    if (names.length === 1) return `\u6B63\u5728\u83B7\u53D6\u300C${names[0]}\u300D\u66F4\u65B0${progress}`;
+    if (names.length > 1) {
+      const shown = names.slice(0, 2).map((n) => `\u300C${n}\u300D`).join("");
+      return `\u6B63\u5728\u83B7\u53D6${shown}\u66F4\u65B0${progress}`;
+    }
+    return REFRESH_HINT_TEXT;
+  }
   function isFullRefreshBusy() {
     return !!(fullInFlight || remoteFull);
   }
@@ -3582,6 +3635,12 @@
       for (const id of next) remoteOneIds.add(id);
       changed = true;
     }
+    const idle = !flags.full && !flags.coarse && flags.oneIds.length === 0;
+    const nextHint = idle ? REFRESH_HINT_TEXT : formatRefreshHint(status);
+    if (nextHint !== lastHint) {
+      lastHint = nextHint;
+      changed = true;
+    }
     if (changed) emit2();
     return flags;
   }
@@ -3630,6 +3689,12 @@
         status = null;
       }
       const flags = syncRemoteFromStatus(status);
+      if (typeof opts.onStatus === "function") {
+        try {
+          await opts.onStatus(status);
+        } catch (_) {
+        }
+      }
       if (!flags.full) return { timedOut: false };
       await delay(pollMs);
     }
@@ -3844,10 +3909,10 @@
       }
     });
   }
-  function applyRefreshHint(el2, busy) {
+  function applyRefreshHint(el2, busy, text) {
     if (!el2) return;
     el2.hidden = !busy;
-    if (busy) el2.textContent = REFRESH_HINT_TEXT;
+    if (busy) el2.textContent = text || lastHint || REFRESH_HINT_TEXT;
   }
 
   // ui/lib/episodePages.js
@@ -4992,67 +5057,104 @@
       await playEpisode(episodePayload(ep), playOpts);
     }
   }
+  function markBound(el2) {
+    if (!el2 || el2.dataset.rowEvBound === "1") return false;
+    el2.dataset.rowEvBound = "1";
+    return true;
+  }
+  function episodeFromRow(el2, items) {
+    const row = el2 && el2.closest ? el2.closest("[data-row]") : null;
+    if (!row || !Array.isArray(items)) return { ep: null, idx: -1, row };
+    const songId = row.getAttribute("data-song-id");
+    const feed = row.getAttribute("data-feed") || "";
+    const guid = row.getAttribute("data-guid") || "";
+    let idx = -1;
+    if (songId) {
+      const n = Number(songId);
+      idx = items.findIndex((it) => {
+        if (!it) return false;
+        const id = it.songId != null ? it.songId : it.id;
+        if (id == null) return false;
+        if (Number.isFinite(n) && Number(id) === n) return true;
+        return String(id) === String(songId);
+      });
+    }
+    if (idx < 0 && (feed || guid)) {
+      idx = items.findIndex(
+        (it) => String(it && it.feedUrl || "") === feed && String(it && it.guid || "") === guid
+      );
+    }
+    if (idx < 0) {
+      const fallback = Number(row.getAttribute("data-idx"));
+      if (Number.isFinite(fallback) && items[fallback]) idx = fallback;
+    }
+    return { ep: idx >= 0 ? items[idx] : null, idx, row };
+  }
   function bindRowInteractions(box, items, handlers = {}) {
     if (!box) return;
     const playOpts = handlers.playOpts || {};
+    const list = Array.isArray(items) ? items : [];
     box.querySelectorAll("[data-title-tap]").forEach((btn) => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      const ep = items[idx];
-      if (!ep) return;
-      btn.addEventListener("click", () => openShowNote(ep, playOpts));
+      if (!markBound(btn)) return;
+      btn.addEventListener("click", () => {
+        const { ep } = episodeFromRow(btn, list);
+        if (ep) openShowNote(ep, playOpts);
+      });
       btn.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          openShowNote(ep, playOpts);
+          const { ep } = episodeFromRow(btn, list);
+          if (ep) openShowNote(ep, playOpts);
         }
       });
     });
     box.querySelectorAll("[data-channel-tap]").forEach((btn) => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      const ep = items[idx];
-      if (!ep) return;
+      if (!markBound(btn)) return;
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        const { ep, idx } = episodeFromRow(btn, list);
+        if (!ep) return;
         if (handlers.channel) return handlers.channel(ep, idx, btn);
         if (ep.subscriptionId) openChannelDialog(ep.subscriptionId);
       });
     });
     box.querySelectorAll("[data-play-btn]").forEach((btn) => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      const ep = items[idx];
-      if (!ep) return;
+      if (!markBound(btn)) return;
       btn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
+        const { ep, idx, row } = episodeFromRow(btn, list);
+        if (!ep) return;
         if (handlers.play) return handlers.play(ep, idx, btn);
-        await defaultPlayToggle(ep, btn.closest("[data-row]"), items, playOpts);
+        await defaultPlayToggle(ep, row, list, playOpts);
       });
     });
     box.querySelectorAll("[data-act]").forEach((btn) => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      const act = btn.getAttribute("data-act");
-      const ep = items[idx];
-      if (!ep) return;
+      if (!markBound(btn)) return;
       btn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         closePopovers();
+        const act = btn.getAttribute("data-act");
+        const { ep, idx } = episodeFromRow(btn, list);
         if (handlers[act]) return handlers[act](ep, idx, btn);
+        if (!ep) return;
         if (act === "queue") await toggleQueueMembership(ep, btn);
         else if (act === "fav") await toggleFavorite(ep, btn);
       });
     });
     box.querySelectorAll("[data-more-toggle]").forEach((btn) => {
+      if (!markBound(btn)) return;
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         togglePopover(btn.closest(".more-wrap"));
       });
     });
     box.querySelectorAll("[data-more-act]").forEach((btn) => {
-      const act = btn.getAttribute("data-more-act");
-      const idx = Number(btn.getAttribute("data-idx"));
+      if (!markBound(btn)) return;
       btn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         closePopovers();
-        const ep = Number.isFinite(idx) ? items[idx] : null;
+        const act = btn.getAttribute("data-more-act");
+        const { ep, idx } = episodeFromRow(btn, list);
         if (handlers[act]) return handlers[act](ep, idx, btn);
         if (!ep) return;
         if (act === "queue") await toggleQueueMembership(ep, btn);
@@ -5065,6 +5167,7 @@
   // ui/views/recent.js
   var recentShown = 0;
   var recentError = null;
+  var lastRecentPainted = [];
   function recentListSignature(items) {
     if (!Array.isArray(items) || !items.length) return "empty";
     return items.map((ep) => {
@@ -5079,6 +5182,24 @@
         ep && (ep.pubDateMs || ep.pubDate) || ""
       ].join("	");
     }).join("\n");
+  }
+  function recentEpisodeKey(ep) {
+    return `${ep && ep.feedUrl || ""}	${ep && ep.guid || ""}`;
+  }
+  function planRecentListPatch(prevItems, nextItems) {
+    const prev = Array.isArray(prevItems) ? prevItems : [];
+    const next = Array.isArray(nextItems) ? nextItems : [];
+    if (!next.length) return { kind: "empty", added: [] };
+    if (!prev.length) return { kind: "replace", added: [] };
+    const prevKeys = prev.map(recentEpisodeKey);
+    const nextKeys = next.map(recentEpisodeKey);
+    if (nextKeys.join("\n") === prevKeys.join("\n")) {
+      return { kind: "same-identity", added: [] };
+    }
+    if (prevKeys.length <= nextKeys.length && nextKeys.slice(nextKeys.length - prevKeys.length).join("\n") === prevKeys.join("\n")) {
+      return { kind: "prepend", added: next.slice(0, nextKeys.length - prevKeys.length) };
+    }
+    return { kind: "replace", added: [] };
   }
   function setRecentListError(msg) {
     recentError = msg ? String(msg) : null;
@@ -5208,12 +5329,95 @@
     const lab = groupEl && groupEl.querySelector(".date-label");
     return lab ? lab.textContent : "";
   }
+  function patchRecentCover(row, ep) {
+    const abs = absoluteCoverUrl(ep && ep.coverUrl);
+    const img = row.querySelector("[data-cover]");
+    if (img) {
+      if (abs && img.getAttribute("src") !== abs) img.setAttribute("src", abs);
+      return;
+    }
+    if (!abs) return;
+    const btn = row.querySelector(".cover-btn");
+    if (btn) btn.innerHTML = coverHtml(ep.coverUrl, ep.title || ep.showTitle);
+  }
+  function patchRecentRowChrome(box, items) {
+    const byKey = /* @__PURE__ */ new Map();
+    box.querySelectorAll("[data-row]").forEach((row) => {
+      const key = `${row.getAttribute("data-feed") || ""}	${row.getAttribute("data-guid") || ""}`;
+      byKey.set(key, row);
+    });
+    (items || []).forEach((ep, idx) => {
+      const row = byKey.get(recentEpisodeKey(ep));
+      if (!row) return;
+      row.setAttribute("data-idx", String(idx));
+      row.querySelectorAll("[data-idx]").forEach((el2) => el2.setAttribute("data-idx", String(idx)));
+      const titleBtn = row.querySelector(".ep-title--tap");
+      const title = ep && ep.title || "\u672A\u547D\u540D";
+      if (titleBtn && titleBtn.textContent !== title) titleBtn.textContent = title;
+      patchRecentCover(row, ep);
+      const fav = row.querySelector('[data-act="fav"]');
+      if (fav) fav.setAttribute("aria-pressed", ep && ep.favorited ? "true" : "false");
+      const prog = ep && ep.progress || null;
+      if (prog) row.setAttribute("data-progress", JSON.stringify(prog));
+      const slot = row.querySelector("[data-prog-slot]");
+      if (slot) slot.innerHTML = progressBadgeHtml(prog, ep && ep.durationSec);
+    });
+  }
+  function prependRecentRows(box, added, allItems) {
+    if (!added.length) return;
+    const qOpts = membershipOpts();
+    const queueIndex = buildQueueIndex(qOpts.queueSongs);
+    const rows = added.map((ep, idx) => ({ ep, idx }));
+    const tmp = document.createElement("div");
+    tmp.innerHTML = groupedHtml(rows, queueIndex, qOpts);
+    bindRowInteractions(tmp, allItems);
+    const newGroups = Array.from(tmp.querySelectorAll(".date-group"));
+    const existingFirst = box.querySelector(".date-group");
+    const pager = box.querySelector("#recentPager");
+    if (existingFirst && newGroups.length && trailingLabel(newGroups[newGroups.length - 1]) === trailingLabel(existingFirst)) {
+      const merge = newGroups.pop();
+      const cards = Array.from(merge.children).filter(
+        (el2) => !(el2.classList && el2.classList.contains("date-label"))
+      );
+      let anchor = existingFirst.querySelector(".date-label");
+      for (const card of cards) {
+        if (anchor) anchor.after(card);
+        else existingFirst.insertBefore(card, existingFirst.firstChild);
+        anchor = card;
+      }
+    }
+    const before = existingFirst || pager || null;
+    for (const group of newGroups) {
+      box.insertBefore(group, before);
+    }
+    recentShown += added.length;
+    paintRecentPager(box, allItems.length);
+  }
   function renderRecent() {
     const box = $("recentList");
     if (!box) return;
     const items = getData().recent || [];
     const sig = recentListSignature(items);
     if (box.dataset.renderSig === sig && !recentError) {
+      lastRecentPainted = items.slice();
+      return;
+    }
+    const plan = planRecentListPatch(lastRecentPainted, items);
+    const hasRows = !!box.querySelector("[data-row]");
+    if (plan.kind === "same-identity" && hasRows && !recentError) {
+      box.dataset.renderSig = sig;
+      box.classList.remove("is-skeleton");
+      patchRecentRowChrome(box, items);
+      lastRecentPainted = items.slice();
+      bindRowInteractions(box, items);
+      return;
+    }
+    if (plan.kind === "prepend" && hasRows && !recentError) {
+      box.dataset.renderSig = sig;
+      box.classList.remove("is-skeleton");
+      delete box.dataset.bootPending;
+      prependRecentRows(box, plan.added, items);
+      lastRecentPainted = items.slice();
       return;
     }
     const sigChanged = box.dataset.renderSig !== sig;
@@ -5222,6 +5426,7 @@
     if (!items.length) {
       if (box.dataset.bootPending === "1" && !recentError) return;
       recentShown = 0;
+      lastRecentPainted = [];
       const emptyMsg = recentError ? recentError : "\u8FD8\u6CA1\u6709\u66F4\u65B0\u3002\u5148\u5728\u300C\u8BA2\u9605\u300D\u91CC\u6DFB\u52A0\u9891\u9053\u3002";
       box.innerHTML = `<div class="empty${recentError ? " recent-list-error" : ""}"${recentError ? ' role="alert"' : ""}>${escapeHtml(emptyMsg)}</div>`;
       return;
@@ -5236,6 +5441,7 @@
     const err = recentError;
     recentError = null;
     box.innerHTML = (err ? errorBannerHtml(err) : "") + groupedHtml(initial, queueIndex, qOpts) + pagerHtml(page.hasMore);
+    lastRecentPainted = items.slice();
     bindRowInteractions(box, items);
     bindRecentLoadMore(box);
   }
@@ -5262,7 +5468,20 @@
       refreshAll: () => wrapRefreshCall(() => api.refreshAll()),
       afterRefresh: async (r) => {
         if (!r || r.noop) return;
-        const wait = await awaitRefreshAccept(r, api);
+        let lastCompleted = -1;
+        const wait = await awaitRefreshAccept(r, api, {
+          onStatus: async (status) => {
+            const completed = Number(status && status.refreshCompletedCount) || 0;
+            if (completed === lastCompleted) return;
+            lastCompleted = completed;
+            if (completed <= 0) return;
+            try {
+              await reloadRecent();
+              renderRecent();
+            } catch (_) {
+            }
+          }
+        });
         if (wait.skipped) {
           if (!quietBusy) notify(REFRESH_BUSY_TOAST, "warn");
           return;
@@ -5276,6 +5495,7 @@
           await reloadSubs();
           markFeedSynced();
           setRecentListError(null);
+          renderRecent();
         } catch (e) {
           if (!quietBusy) {
             notify(humanizeRefreshFailure(e, "\u5237\u65B0\u540E\u8BFB\u53D6\u66F4\u65B0\u5931\u8D25"), "err");
@@ -6423,117 +6643,132 @@
     syncSelectUi();
     renderQueue();
   }
-  function renderQueue() {
-    if (pointerDrag && pointerDrag.isActive()) return;
-    const data2 = getData();
-    const songs = data2.queueSongs || [];
-    const meta = data2.queueMeta;
-    const metaEl = $("queueMeta");
-    if (metaEl) {
-      metaEl.textContent = meta ? `${meta.playlistName} \xB7 ${songs.length} \u9996` : "\u56FA\u5B9A\u5BBF\u4E3B\u6B4C\u5355";
+  function queueListSignature(songs, extras) {
+    const select = extras && extras.selectMode ? "1" : "0";
+    if (!Array.isArray(songs) || !songs.length) return `empty	${select}`;
+    return select + "\n" + songs.map(
+      (s) => [
+        s && s.id != null ? String(s.id) : "",
+        s && s.pending ? "1" : "0",
+        s && s.favorited ? "1" : "0",
+        s && s.title || "",
+        s && (s.artist || s.album) || "",
+        s && (s.coverUrl || s.cover_url) || ""
+      ].join("	")
+    ).join("\n");
+  }
+  function planQueueRowPatch(existingIds, nextIds) {
+    const existing = (existingIds || []).map((id) => String(id)).filter((id) => id !== "");
+    const next = (nextIds || []).map((id) => String(id)).filter((id) => id !== "");
+    if (!next.length) return { kind: "empty", order: [] };
+    if (!existing.length) return { kind: "insert-all", order: next };
+    const nextSet = new Set(next);
+    const existingSet = new Set(existing);
+    const remove = existing.filter((id) => !nextSet.has(id));
+    const insert = next.filter((id) => !existingSet.has(id));
+    if (!remove.length && !insert.length && existing.join("\n") === next.join("\n")) {
+      return { kind: "keep", order: next, remove, insert };
     }
-    const box = $("queueList");
-    if (!box) return;
-    const replaceBtn = document.querySelector('[data-queue-act="replace"]');
-    if (replaceBtn) replaceBtn.disabled = !songs.length;
-    box.classList.remove("is-skeleton");
-    if (!songs.length) {
-      if (box.dataset.bootPending === "1") {
-        syncSelectUi();
-        return;
-      }
-      box.innerHTML = '<div class="empty">\u300C\u64AD\u5BA2\u300D\u5217\u8868\u4E3A\u7A7A\u3002\u5728\u300C\u66F4\u65B0\u300D\u91CC\u52A0\u5165\u5355\u96C6\uFF0C\u70B9\u64AD\u653E\u65F6\u4F1A\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\u987A\u5E8F\u64AD\u5B8C\u3002</div>';
-      syncSelectUi();
-      return;
-    }
-    delete box.dataset.bootPending;
-    box.innerHTML = songs.map((s, idx) => {
-      const pending = !!s.pending;
-      const selected = selectState2.ids.has(s.id);
-      const lockedId = currentFrontLock();
-      const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
-      const lead = pending ? `<span class="q-pending-lead" aria-hidden="true"></span>` : selectState2.mode ? `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${selected ? "checked" : ""} aria-label="\u9009\u62E9" />` : frontLocked ? `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>` : `<span class="drag-handle" title="\u62D6\u62FD\u6392\u5E8F" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
-      const canFav = !!(s.feedUrl && s.guid);
-      const more = pending ? "" : moreMenuHtml(
-        [
-          {
-            key: "fav",
-            label: s.favorited ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
-            iconName: "star",
-            attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`
-          },
-          { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
-          {
-            key: "remove",
-            label: "\u79FB\u51FA\u5217\u8868",
-            iconName: "trash",
-            danger: true,
-            attrs: `data-idx="${idx}"`
-          }
-        ],
-        "queue-" + idx
-      );
-      const row = episodeRowHtml(
-        {
-          ...s,
-          songId: s.id,
-          durationSec: s.duration,
-          showTitle: s.artist || s.album || "",
-          progress: s.progress || null
-        },
-        idx,
-        {
-          showDate: false,
-          extraClass: frontLocked ? "q-row is-front-locked" : "q-row",
-          pending,
-          fromWaitlist: true,
-          leadHtml: lead,
-          actions: [],
-          moreHtml: pending || selectState2.mode ? "" : more
-        }
-      );
-      return row;
-    }).join("");
+    return { kind: "patch", order: next, remove, insert };
+  }
+  function songDomId(s) {
+    if (!s || s.id == null || s.id === "") return "";
+    const n = Number(s.id);
+    return Number.isFinite(n) ? String(n) : String(s.id);
+  }
+  function leadHtmlFor(s) {
+    const pending = !!s.pending;
+    const selected = selectState2.ids.has(s.id);
+    const lockedId = currentFrontLock();
+    const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
+    if (pending) return `<span class="q-pending-lead" aria-hidden="true"></span>`;
     if (selectState2.mode) {
-      box.querySelectorAll("input[data-sel]").forEach((input) => {
-        input.addEventListener("click", (ev) => ev.stopPropagation());
-        input.addEventListener("change", () => {
-          const id = Number(input.getAttribute("data-sel"));
-          if (input.checked) selectState2.ids.add(id);
-          else selectState2.ids.delete(id);
-          syncSelectUi();
-        });
-      });
-      box.querySelectorAll("[data-row]").forEach((row) => {
-        row.addEventListener("click", (ev) => {
-          if (ev.target instanceof Element && ev.target.closest("input")) return;
-          const input = row.querySelector("input[data-sel]");
-          if (!input) return;
-          input.checked = !input.checked;
-          const id = Number(input.getAttribute("data-sel"));
-          if (input.checked) selectState2.ids.add(id);
-          else selectState2.ids.delete(id);
-          syncSelectUi();
-        });
-      });
-      syncSelectUi();
-      return;
+      return `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${selected ? "checked" : ""} aria-label="\u9009\u62E9" />`;
     }
-    bindRowInteractions(box, songs, {
+    if (frontLocked) {
+      return `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>`;
+    }
+    return `<span class="drag-handle" title="\u62D6\u62FD\u6392\u5E8F" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
+  }
+  function moreHtmlFor(s, idx) {
+    if (s.pending || selectState2.mode) return "";
+    const canFav = !!(s.feedUrl && s.guid);
+    return moreMenuHtml(
+      [
+        {
+          key: "fav",
+          label: s.favorited ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF",
+          iconName: "star",
+          attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`
+        },
+        { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
+        {
+          key: "remove",
+          label: "\u79FB\u51FA\u5217\u8868",
+          iconName: "trash",
+          danger: true,
+          attrs: `data-idx="${idx}"`
+        }
+      ],
+      "queue-" + idx
+    );
+  }
+  function queueSongHtml(s, idx) {
+    const pending = !!s.pending;
+    const lockedId = currentFrontLock();
+    const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
+    return episodeRowHtml(
+      {
+        ...s,
+        songId: s.id,
+        durationSec: s.duration,
+        showTitle: s.artist || s.album || "",
+        progress: s.progress || null
+      },
+      idx,
+      {
+        showDate: false,
+        extraClass: frontLocked ? "q-row is-front-locked" : "q-row",
+        pending,
+        fromWaitlist: true,
+        leadHtml: leadHtmlFor(s),
+        actions: [],
+        moreHtml: moreHtmlFor(s, idx)
+      }
+    );
+  }
+  function htmlToRow(html) {
+    const wrap = document.createElement("div");
+    wrap.innerHTML = html;
+    return wrap.firstElementChild;
+  }
+  function liveSongFromBtn(btn) {
+    const row = btn && btn.closest && btn.closest("[data-row]");
+    const raw = row && row.getAttribute("data-song-id");
+    const songs = getData().queueSongs || [];
+    if (raw == null || raw === "") return null;
+    const n = Number(raw);
+    if (Number.isFinite(n)) return songs.find((s) => Number(s && s.id) === n) || null;
+    return songs.find((s) => String(s && s.id) === String(raw)) || null;
+  }
+  function queueRowHandlers() {
+    return {
       playOpts: { fromWaitlist: true },
-      remove: async (ep, idx) => {
-        const id = songs[idx] && songs[idx].id;
+      remove: async (ep, idx, btn) => {
+        const song = liveSongFromBtn(btn) || ep;
+        const id = song && song.id;
         if (id == null) return;
         await removeSongs([id]);
       },
-      cast: async (ep, idx) => {
-        const song = songs[idx];
+      cast: async (ep, idx, btn) => {
+        const song = liveSongFromBtn(btn) || ep;
         if (!song) return;
-        const songIds = songs.map((s) => Number(s && s.id)).filter((id) => Number.isFinite(id) && id > 0);
+        const live = getData().queueSongs || [];
+        const songIds = live.map((s) => Number(s && s.id)).filter((id) => Number.isFinite(id) && id > 0);
         await castQueueToSpeaker({ songIds, songId: song.id });
       },
       fav: async (ep, idx, btn) => {
-        const song = songs[idx];
+        const song = liveSongFromBtn(btn) || ep;
         if (!song || !song.feedUrl || !song.guid) return;
         await toggleFavorite(
           {
@@ -6549,10 +6784,171 @@
           btn
         );
       }
+    };
+  }
+  function patchQueueCover(row, s) {
+    const abs = absoluteCoverUrl(s.coverUrl || s.cover_url);
+    const img = row.querySelector("[data-cover]");
+    if (img) {
+      if (abs && img.getAttribute("src") !== abs) img.setAttribute("src", abs);
+      return;
+    }
+    if (!abs) return;
+    const btn = row.querySelector(".cover-btn");
+    if (btn) btn.innerHTML = coverHtml(s.coverUrl || s.cover_url, s.title);
+  }
+  function replaceLead(row, s) {
+    const head = row.querySelector(".q-head");
+    if (!head || !head.firstElementChild) return;
+    const old = head.firstElementChild;
+    if (!old.matches(".drag-handle, .sel-box, .q-pending-lead")) return;
+    const next = htmlToRow(leadHtmlFor(s));
+    if (next) head.replaceChild(next, old);
+  }
+  function bindSelectRow(row) {
+    const input = row.querySelector("input[data-sel]");
+    if (input && input.dataset.selBound !== "1") {
+      input.dataset.selBound = "1";
+      input.addEventListener("click", (ev) => ev.stopPropagation());
+      input.addEventListener("change", () => {
+        const id = Number(input.getAttribute("data-sel"));
+        if (input.checked) selectState2.ids.add(id);
+        else selectState2.ids.delete(id);
+        syncSelectUi();
+      });
+    }
+    if (row.dataset.selRowBound === "1") return;
+    row.dataset.selRowBound = "1";
+    row.addEventListener("click", (ev) => {
+      if (!selectState2.mode) return;
+      if (ev.target instanceof Element && ev.target.closest("input")) return;
+      const inp = row.querySelector("input[data-sel]");
+      if (!inp) return;
+      inp.checked = !inp.checked;
+      const id = Number(inp.getAttribute("data-sel"));
+      if (inp.checked) selectState2.ids.add(id);
+      else selectState2.ids.delete(id);
+      syncSelectUi();
     });
+  }
+  function patchQueueRowChrome(row, s, idx) {
+    row.setAttribute("data-idx", String(idx));
+    row.querySelectorAll("[data-idx]").forEach((el2) => el2.setAttribute("data-idx", String(idx)));
+    const titleBtn = row.querySelector(".ep-title--tap");
+    const title = s.title || "\u672A\u547D\u540D";
+    if (titleBtn && titleBtn.textContent !== title) titleBtn.textContent = title;
+    patchQueueCover(row, s);
+    const favLabel = row.querySelector('[data-more-act="fav"] span');
+    if (favLabel) favLabel.textContent = s.favorited ? "\u53D6\u6D88\u6536\u85CF" : "\u6536\u85CF";
+    const wantPending = !!s.pending;
+    const isPending = row.classList.contains("is-pending");
+    if (wantPending !== isPending) return "replace";
+    const wantSelect = selectState2.mode && !wantPending;
+    const hasSelect = !!row.querySelector("input[data-sel]");
+    if (wantSelect !== hasSelect) replaceLead(row, s);
+    else if (hasSelect) {
+      const input = row.querySelector("input[data-sel]");
+      if (input) input.checked = selectState2.ids.has(s.id);
+    }
+    return "ok";
+  }
+  function applyQueueDom(box, songs) {
+    const byId = /* @__PURE__ */ new Map();
+    box.querySelectorAll("[data-row]").forEach((row) => {
+      const id = row.getAttribute("data-song-id");
+      if (id) byId.set(id, row);
+    });
+    box.querySelectorAll(":scope > .empty").forEach((el2) => el2.remove());
+    const nextRows = [];
+    songs.forEach((s, idx) => {
+      const id = songDomId(s);
+      let row = id ? byId.get(id) : null;
+      if (row) {
+        byId.delete(id);
+        if (patchQueueRowChrome(row, s, idx) === "replace") {
+          const next = htmlToRow(queueSongHtml(s, idx));
+          row.replaceWith(next);
+          row = next;
+        }
+        nextRows.push(row);
+      } else {
+        nextRows.push(htmlToRow(queueSongHtml(s, idx)));
+      }
+    });
+    byId.forEach((row) => row.remove());
+    const scrollTop = box.scrollTop;
+    const frag = document.createDocumentFragment();
+    nextRows.forEach((row) => {
+      if (row) frag.appendChild(row);
+    });
+    box.appendChild(frag);
+    box.scrollTop = scrollTop;
+  }
+  function finishQueuePaint(box, songs) {
+    if (selectState2.mode) {
+      box.querySelectorAll("[data-row]").forEach((row) => bindSelectRow(row));
+      syncQueueFrontLock();
+      syncSelectUi();
+      return;
+    }
+    bindRowInteractions(box, songs, queueRowHandlers());
     wireDragAndDrop(box);
     syncQueueFrontLock();
     syncSelectUi();
+  }
+  function renderQueue() {
+    if (pointerDrag && pointerDrag.isActive()) return;
+    const data2 = getData();
+    const songs = data2.queueSongs || [];
+    const meta = data2.queueMeta;
+    const metaEl = $("queueMeta");
+    if (metaEl) {
+      metaEl.textContent = meta ? `${meta.playlistName} \xB7 ${songs.length} \u9996` : "\u56FA\u5B9A\u5BBF\u4E3B\u6B4C\u5355";
+    }
+    const box = $("queueList");
+    if (!box) return;
+    const replaceBtn = document.querySelector('[data-queue-act="replace"]');
+    if (replaceBtn) replaceBtn.disabled = !songs.length;
+    const sig = queueListSignature(songs, { selectMode: selectState2.mode });
+    if (box.dataset.renderSig === sig) {
+      syncQueueFrontLock();
+      syncSelectUi();
+      return;
+    }
+    box.classList.remove("is-skeleton");
+    if (!songs.length) {
+      if (box.dataset.bootPending === "1") {
+        syncSelectUi();
+        return;
+      }
+      box.dataset.renderSig = sig;
+      box.innerHTML = '<div class="empty">\u300C\u64AD\u5BA2\u300D\u5217\u8868\u4E3A\u7A7A\u3002\u5728\u300C\u66F4\u65B0\u300D\u91CC\u52A0\u5165\u5355\u96C6\uFF0C\u70B9\u64AD\u653E\u65F6\u4F1A\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\u987A\u5E8F\u64AD\u5B8C\u3002</div>';
+      syncSelectUi();
+      return;
+    }
+    delete box.dataset.bootPending;
+    const existingIds = Array.from(box.querySelectorAll("[data-row]")).map((row) => row.getAttribute("data-song-id")).filter(Boolean);
+    const plan = planQueueRowPatch(
+      existingIds,
+      songs.map((s) => songDomId(s))
+    );
+    if (plan.kind === "insert-all" || !existingIds.length) {
+      box.innerHTML = songs.map((s, idx) => queueSongHtml(s, idx)).join("");
+    } else if (plan.kind === "keep") {
+      const rows = Array.from(box.querySelectorAll("[data-row]"));
+      songs.forEach((s, idx) => {
+        const row = rows[idx];
+        if (!row) return;
+        if (patchQueueRowChrome(row, s, idx) === "replace") {
+          const next = htmlToRow(queueSongHtml(s, idx));
+          row.replaceWith(next);
+        }
+      });
+    } else {
+      applyQueueDom(box, songs);
+    }
+    box.dataset.renderSig = sig;
+    finishQueuePaint(box, songs);
   }
   function clearDragMarks(box) {
     box.querySelectorAll("[data-row]").forEach((row) => {
@@ -6629,143 +7025,152 @@
       setTimeout(finish, ms + 40);
     });
   }
+  var bindQueuePointerHandle = null;
   function wirePointerReorder(box) {
-    let lastPointer = null;
-    let scrollRaf = 0;
-    function stopAutoScroll() {
-      if (scrollRaf) cancelAnimationFrame(scrollRaf);
-      scrollRaf = 0;
-    }
-    function tickAutoScroll() {
-      if (!pointerDrag || !pointerDrag.isActive() || !lastPointer) {
-        stopAutoScroll();
-        return;
-      }
-      scrollRaf = requestAnimationFrame(() => {
+    if (!bindQueuePointerHandle) {
+      let stopAutoScroll2 = function() {
+        if (scrollRaf) cancelAnimationFrame(scrollRaf);
+        scrollRaf = 0;
+      }, tickAutoScroll2 = function() {
         if (!pointerDrag || !pointerDrag.isActive() || !lastPointer) {
-          stopAutoScroll();
+          stopAutoScroll2();
           return;
         }
-        const view = box.getBoundingClientRect();
-        const delta = autoScrollDelta({
-          pointerY: lastPointer.clientY,
-          viewTop: view.top,
-          viewBottom: view.bottom,
-          scrollTop: box.scrollTop,
-          scrollHeight: box.scrollHeight,
-          clientHeight: box.clientHeight
+        scrollRaf = requestAnimationFrame(() => {
+          if (!pointerDrag || !pointerDrag.isActive() || !lastPointer) {
+            stopAutoScroll2();
+            return;
+          }
+          const view = box.getBoundingClientRect();
+          const delta = autoScrollDelta({
+            pointerY: lastPointer.clientY,
+            viewTop: view.top,
+            viewBottom: view.bottom,
+            scrollTop: box.scrollTop,
+            scrollHeight: box.scrollHeight,
+            clientHeight: box.clientHeight
+          });
+          if (delta) {
+            box.scrollTop += delta;
+            pointerDrag.onPointerMove(lastPointer);
+          }
+          tickAutoScroll2();
         });
-        if (delta) {
-          box.scrollTop += delta;
-          pointerDrag.onPointerMove(lastPointer);
-        }
-        tickAutoScroll();
+      };
+      var stopAutoScroll = stopAutoScroll2, tickAutoScroll = tickAutoScroll2;
+      let lastPointer = null;
+      let scrollRaf = 0;
+      pointerDrag = createQueuePointerDrag({
+        getRows: () => rowBoxes(box),
+        getScrollTop: () => box.scrollTop,
+        threshold: 8,
+        getLockedSongId: currentFrontLock,
+        onDragStart(fromId) {
+          frontClampHint.reset();
+          const row = box.querySelector('[data-song-id="' + fromId + '"]');
+          if (row) row.classList.add("is-lifted");
+          tickAutoScroll2();
+        },
+        onDragMove(motion) {
+          if (!motion) return;
+          paintPointerMotion(box, motion.fromId, motion, false);
+        },
+        async onSettle(motion) {
+          stopAutoScroll2();
+          if (!motion) return;
+          const lifted = box.querySelector('[data-song-id="' + motion.fromId + '"]') || box.querySelector(".q-row.is-lifted");
+          const reduced = prefersReducedMotion();
+          paintPointerMotion(box, motion.fromId, motion, false);
+          if (lifted) lifted.getBoundingClientRect();
+          paintPointerMotion(box, motion.fromId, motion, true);
+          await waitForRowSettle(lifted, reduced);
+          maybeHintFrontClamp(motion && motion.clampedToNext);
+        },
+        onDragEnd(info) {
+          stopAutoScroll2();
+          lastPointer = null;
+          if (!(info && info.keepPaint)) clearDragMarks(box);
+        },
+        commit: applyOrderIds
       });
+      bindQueuePointerHandle = (handle) => {
+        if (!handle || handle.dataset.pointerBound === "1") return;
+        handle.dataset.pointerBound = "1";
+        handle.addEventListener("pointerdown", (ev) => {
+          const row = handle.closest("[data-row]");
+          const songId = Number(row && row.getAttribute("data-song-id"));
+          if (!Number.isFinite(songId)) return;
+          lastPointer = ev;
+          pointerDrag.onPointerDown(ev, songId);
+          try {
+            handle.setPointerCapture(ev.pointerId);
+          } catch (_) {
+          }
+        });
+        handle.addEventListener("pointermove", (ev) => {
+          lastPointer = ev;
+          pointerDrag.onPointerMove(ev);
+        });
+        handle.addEventListener("pointerup", (ev) => {
+          lastPointer = ev;
+          pointerDrag.onPointerUp(ev);
+        });
+        handle.addEventListener("pointercancel", () => {
+          lastPointer = null;
+          stopAutoScroll2();
+          if (pointerDrag) pointerDrag.cancel();
+        });
+      };
     }
-    pointerDrag = createQueuePointerDrag({
-      getRows: () => rowBoxes(box),
-      getScrollTop: () => box.scrollTop,
-      threshold: 8,
-      getLockedSongId: currentFrontLock,
-      onDragStart(fromId) {
-        frontClampHint.reset();
-        const row = box.querySelector('[data-song-id="' + fromId + '"]');
-        if (row) row.classList.add("is-lifted");
-        tickAutoScroll();
-      },
-      onDragMove(motion) {
-        if (!motion) return;
-        paintPointerMotion(box, motion.fromId, motion, false);
-      },
-      async onSettle(motion) {
-        stopAutoScroll();
-        if (!motion) return;
-        const lifted = box.querySelector('[data-song-id="' + motion.fromId + '"]') || box.querySelector(".q-row.is-lifted");
-        const reduced = prefersReducedMotion();
-        paintPointerMotion(box, motion.fromId, motion, false);
-        if (lifted) lifted.getBoundingClientRect();
-        paintPointerMotion(box, motion.fromId, motion, true);
-        await waitForRowSettle(lifted, reduced);
-        maybeHintFrontClamp(motion && motion.clampedToNext);
-      },
-      onDragEnd(info) {
-        stopAutoScroll();
-        lastPointer = null;
-        if (!(info && info.keepPaint)) clearDragMarks(box);
-      },
-      commit: applyOrderIds
-    });
-    box.querySelectorAll("[data-row] .drag-handle").forEach((handle) => {
-      const row = handle.closest("[data-row]");
-      const songId = Number(row && row.getAttribute("data-song-id"));
-      if (!Number.isFinite(songId)) return;
-      handle.addEventListener("pointerdown", (ev) => {
-        lastPointer = ev;
-        pointerDrag.onPointerDown(ev, songId);
-        try {
-          handle.setPointerCapture(ev.pointerId);
-        } catch (_) {
-        }
-      });
-      handle.addEventListener("pointermove", (ev) => {
-        lastPointer = ev;
-        pointerDrag.onPointerMove(ev);
-      });
-      handle.addEventListener("pointerup", (ev) => {
-        lastPointer = ev;
-        pointerDrag.onPointerUp(ev);
-      });
-      handle.addEventListener("pointercancel", () => {
-        lastPointer = null;
-        stopAutoScroll();
-        pointerDrag.cancel();
-      });
-    });
+    box.querySelectorAll("[data-row] .drag-handle").forEach((handle) => bindQueuePointerHandle(handle));
   }
   function wireHtml5Reorder(box) {
-    const lockedId = currentFrontLock();
     box.querySelectorAll("[data-row]").forEach((row) => {
-      const songId = Number(row.getAttribute("data-song-id"));
-      const locked = lockedId != null && songId === Number(lockedId);
-      row.setAttribute("draggable", locked ? "false" : "true");
-      if (locked) row.draggable = false;
+      if (row.dataset.dragBound === "1") return;
+      row.dataset.dragBound = "1";
+      const lockedNow = () => {
+        const songId = Number(row.getAttribute("data-song-id"));
+        const lockedId = currentFrontLock();
+        return lockedId != null && songId === Number(lockedId);
+      };
+      row.setAttribute("draggable", lockedNow() ? "false" : "true");
+      row.draggable = !lockedNow();
       row.querySelectorAll(".actions-row, button, a, input").forEach((el2) => {
         el2.addEventListener("mousedown", () => {
           row.draggable = false;
         });
         el2.addEventListener("mouseup", () => {
-          if (!locked) row.draggable = true;
+          if (!lockedNow()) row.draggable = true;
         });
         el2.addEventListener("mouseleave", () => {
-          if (!locked) row.draggable = true;
+          if (!lockedNow()) row.draggable = true;
         });
       });
-      if (locked) {
-        row.addEventListener("dragstart", (ev) => {
+      row.addEventListener("dragstart", (ev) => {
+        const songId = Number(row.getAttribute("data-song-id"));
+        if (lockedNow()) {
           ev.preventDefault();
-        });
-      } else {
-        row.addEventListener("dragstart", (ev) => {
-          frontClampHint.reset();
-          dragId = songId;
-          row.classList.add("dragging");
-          try {
-            ev.dataTransfer.effectAllowed = "move";
-            ev.dataTransfer.setData("text/plain", String(songId));
-          } catch (_) {
-          }
-        });
-      }
+          return;
+        }
+        frontClampHint.reset();
+        dragId = songId;
+        row.classList.add("dragging");
+        try {
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("text/plain", String(songId));
+        } catch (_) {
+        }
+      });
       row.addEventListener("dragend", () => {
         row.classList.remove("dragging");
-        if (!locked) row.draggable = true;
+        if (!lockedNow()) row.draggable = true;
         box.querySelectorAll(".drag-over").forEach((el2) => el2.classList.remove("drag-over"));
         markDropAfterFront(box, false);
         dragId = null;
       });
       row.addEventListener("dragover", (ev) => {
         ev.preventDefault();
-        const overLocked = lockedId != null && songId === Number(lockedId);
+        const overLocked = lockedNow();
         if (overLocked) {
           row.classList.remove("drag-over");
           markDropAfterFront(box, true);
@@ -6780,7 +7185,7 @@
       });
       row.addEventListener("dragleave", () => {
         row.classList.remove("drag-over");
-        if (lockedId != null && songId === Number(lockedId)) markDropAfterFront(box, false);
+        if (lockedNow()) markDropAfterFront(box, false);
       });
       row.addEventListener("drop", async (ev) => {
         ev.preventDefault();
@@ -6798,7 +7203,7 @@
       mobile: isMobile()
     });
     if (html5) {
-      pointerDrag = null;
+      if (!(pointerDrag && pointerDrag.isActive())) pointerDrag = null;
       wireHtml5Reorder(box);
     } else {
       box.querySelectorAll("[data-row]").forEach((row) => {
@@ -7210,6 +7615,8 @@
     if ((next.durationSec == null || next.durationSec <= 0) && meta.durationSec) {
       next.durationSec = meta.durationSec;
     }
+    if (!next.subscriptionId && meta.subscriptionId) next.subscriptionId = meta.subscriptionId;
+    if (!next.dedupKey && meta.dedupKey) next.dedupKey = meta.dedupKey;
     return next;
   }
 
@@ -8019,6 +8426,7 @@
     }
     startConditionalFeedRefresh(cached);
     startDataSync(refreshFromHost);
+    startQueueMembersSync(() => reloadQueue());
     setTimeout(() => {
       refreshFromHost().catch(() => {
       });

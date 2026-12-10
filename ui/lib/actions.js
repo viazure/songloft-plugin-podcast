@@ -217,7 +217,7 @@ export async function resyncProgressFromHost() {
     const snap = Playback.get();
     const nextId = Playback.currentSongId(snap);
     if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
-      await completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+      await completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
     }
     await flushProgress();
   })();
@@ -303,59 +303,35 @@ function hydrateCurrentIdentityFromLists() {
   }
 }
 
-/** Debounce double-fire (ended + track-change); allow the same id again later. */
-let lastAutoRemove = { id: null, at: 0 };
-const AUTO_REMOVE_DEBOUNCE_MS = 5000;
-
-/** Drop one finished song from「播客」(optimistic + API). */
-async function autoRemoveSongFromQueue(songId) {
-  if (songId == null) return;
-  const now = Date.now();
-  if (
-    Number(lastAutoRemove.id) === Number(songId) &&
-    now - lastAutoRemove.at < AUTO_REMOVE_DEBOUNCE_MS
-  ) {
-    return;
-  }
-  const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === Number(songId));
-  if (!inQueue) return;
-  lastAutoRemove = { id: songId, at: now };
-  const before = snapshotQueue(getData());
-  const gen = beginQueueWrite();
-  patch({
-    queueSongs: before.queueSongs.filter((s) => Number(s && s.id) !== Number(songId)),
-    queueMeta: before.queueMeta,
+/** Mark a「播客」row completed in local state. Does not change playlist membership. */
+function markQueueSongCompleted(songId) {
+  const id = Number(songId);
+  if (!Number.isFinite(id) || id <= 0) return;
+  const songs = getData().queueSongs || [];
+  let changed = false;
+  const next = songs.map((s) => {
+    if (!s || Number(s.id) !== id) return s;
+    if (s.progress && s.progress.completed) return s;
+    changed = true;
+    return {
+      ...s,
+      progress: {
+        ...(s.progress || {}),
+        completed: true,
+      },
+    };
   });
-  repaintQueueButtonsNow();
-  notifyQueueViews();
-  try {
-    const r = await api.queueRemove([songId]);
-    if (!r || !r.ok) {
-      rollbackQueue(before, gen);
-      lastAutoRemove = { id: null, at: 0 };
-      return;
-    }
-    await reloadQueueIfCurrent(gen);
-  } catch (_) {
-    rollbackQueue(before, gen);
-    lastAutoRemove = { id: null, at: 0 };
-  } finally {
-    queueWrites.end();
+  if (changed) {
+    patch({ queueSongs: next });
+    notifyQueueViews();
   }
-}
-
-/** Drop the finished song from「播客」when the host reaches the tail. */
-async function autoRemoveFinishedFromQueue() {
-  const snap = Playback.get();
-  if (snap.phase !== "ended") return;
-  await autoRemoveSongFromQueue(Playback.currentSongId(snap));
 }
 
 /**
  * Host often auto-advances without an `ended` phase. If the previous track was
- * already near its end, mark it completed and remove it from「播客」.
+ * already near its end, mark it completed. Playlist membership is unchanged.
  */
-async function completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) {
+async function completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) {
   if (prevId == null) return;
   const song = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(prevId));
   if (!song) return;
@@ -379,8 +355,7 @@ async function completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, 
     epDur
   );
   const dur = healed && healed.durationSec != null ? healed.durationSec : epDur || prevDur;
-  // Only auto-remove when position is actually near the end — never sticky-only
-  // (sticky completed + manual skip mid-relisten was kicking rows out early).
+  // Only mark completed when position is actually near the end — never sticky-only.
   if (!isNearEnd(pos, dur)) return;
 
   const feedUrl = (prevCurrent && prevCurrent.feedUrl) || song.feedUrl;
@@ -398,7 +373,7 @@ async function completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, 
       })
       .catch(() => {});
   }
-  await autoRemoveSongFromQueue(prevId);
+  markQueueSongCompleted(prevId);
 }
 
 /** Auto-advance / host next: seek saved mid-progress (playEpisode does its own seek). */
@@ -550,11 +525,11 @@ export function startProgressTracking() {
       const nextId = Playback.currentSongId(snap);
 
       if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
-        void completeAndRemovePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
+        void completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
         void maybeResumeAfterTrackChange(nextId);
       }
       if (snap.phase === "ended") {
-        void autoRemoveFinishedFromQueue();
+        markQueueSongCompleted(Playback.currentSongId(snap));
       }
       const cur = snap.current;
       if (!cur || !cur.feedUrl || !cur.guid) return;
@@ -570,12 +545,13 @@ export function startProgressTracking() {
         (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) ||
         (typeof st.duration === "number" && st.duration > 0 ? st.duration : null) ||
         snap.durationSec;
-      const now = Date.now();
-      if (now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) return;
       const pos =
         typeof st.current_time === "number" ? st.current_time : snap.positionSec;
       const completed = snap.phase === "ended";
       const key = progressDedupeKey(cur.feedUrl, cur.guid, pos, completed);
+      const now = Date.now();
+      // Same as flushProgress: skip only identical keys inside the window.
+      // completed:true must still write after a recent position flush.
       if (key === lastProgressDedupeKey && now - lastProgressFlush < PROGRESS_FLUSH_DEDUPE_MS) {
         return;
       }
@@ -635,6 +611,27 @@ export function startProgressTracking() {
 /* reload helpers                                                      */
 /* ------------------------------------------------------------------ */
 
+/** Host GET /api/queue is complete only when ok and `songs` is an array (empty included). */
+function isCompleteQueueListing(r) {
+  return !!(r && r.ok === true && Array.isArray(r.songs));
+}
+
+/**
+ * Apply a successful, complete host listing locally. Order and membership come
+ * from the host; this never sends add/remove. Failed or incomplete reads must
+ * not call this — keep the last good list.
+ */
+function applyHostQueueListing(r) {
+  if (!isCompleteQueueListing(r)) return false;
+  patch({
+    queueSongs: r.songs,
+    queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName },
+  });
+  repaintQueueButtonsNow();
+  notifyQueueViews();
+  return true;
+}
+
 export async function reloadQueue() {
   if (queueWrites.isPending()) return getData();
   const token = queueWrites.current();
@@ -643,25 +640,17 @@ export async function reloadQueue() {
     if (queueWrites.isPending() || !shouldApplyQueueResponse(token, queueWrites)) {
       return getData();
     }
-    if (!r.ok) {
-      patch({ queueSongs: [], queueMeta: null });
-      repaintQueueButtonsNow();
-      notifyQueueViews();
+    if (!r || r.ok === false) {
+      notify("读取播放列表失败（需宿主 playlists 权限）", "warn");
       return getData();
     }
-    patch({
-      queueSongs: r.songs || [],
-      queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName },
-    });
-    repaintQueueButtonsNow();
-    notifyQueueViews();
+    // Missing `songs` is incomplete — not a successful empty playlist.
+    if (!Array.isArray(r.songs)) return getData();
+    applyHostQueueListing(r);
   } catch (e) {
     if (queueWrites.isPending() || !shouldApplyQueueResponse(token, queueWrites)) {
       return getData();
     }
-    patch({ queueSongs: [], queueMeta: null });
-    repaintQueueButtonsNow();
-    notifyQueueViews();
     notify("读取播放列表失败（需宿主 playlists 权限）", "warn");
   }
   return getData();
@@ -974,6 +963,24 @@ function episodePayload(ep) {
   };
 }
 
+/** Fields prepareEpisode needs to reuse a host song or find a rolled-off RSS window. */
+function prepareRequestBody(ep, songId) {
+  const id = songId != null ? Number(songId) : episodeSongId(ep);
+  return {
+    subscriptionId: ep.subscriptionId || undefined,
+    guid: ep.guid,
+    dedupKey: ep.dedupKey,
+    enclosureUrl: ep.enclosureUrl,
+    feedUrl: ep.feedUrl,
+    songId: Number.isFinite(id) && id > 0 ? id : undefined,
+  };
+}
+
+function canPrepareEpisode(ep, songId) {
+  const id = songId != null ? Number(songId) : episodeSongId(ep);
+  return !!(ep && (ep.subscriptionId || ep.feedUrl || (Number.isFinite(id) && id > 0)));
+}
+
 async function syncPlayStateAfterRequest(songId) {
   for (let i = 0; i < 10; i++) {
     try {
@@ -1197,16 +1204,12 @@ export async function playEpisode(ep, opts = {}) {
 
   try {
     if (!songId || opts.forcePrepare) {
-      if (!ep.subscriptionId) {
+      if (!canPrepareEpisode(ep, songId)) {
         notify("缺少订阅信息，无法准备音频", "err");
         return;
       }
       Playback.beginPrepare(ctx);
-      const prep = await api.prepare({
-        subscriptionId: ep.subscriptionId,
-        guid: ep.guid,
-        dedupKey: ep.dedupKey,
-      });
+      const prep = await api.prepare(prepareRequestBody(ep, songId));
       if (!prep.ok) {
         Playback.prepareFailed(prep.error || "准备音频失败");
         notify(prep.error || "准备音频失败", "err");
@@ -1436,10 +1439,14 @@ export async function addToQueue(ep, btn, opts = {}) {
   notifyQueueViews();
   // Stay on the caller's view; success toast is enough. Play/cast still opens the panel.
   try {
+    const songId = episodeSongId(ep);
     const r = await api.queueAdd({
-      subscriptionId: ep.subscriptionId,
+      subscriptionId: ep.subscriptionId || "",
       guid: ep.guid,
       dedupKey: ep.dedupKey,
+      enclosureUrl: ep.enclosureUrl,
+      feedUrl: ep.feedUrl,
+      songId: songId || undefined,
     });
     if (!r.ok) {
       rollbackQueue(before, gen);
@@ -1457,7 +1464,7 @@ export async function addToQueue(ep, btn, opts = {}) {
     return { ok: true, already: (r.skipped || 0) > 0, added: (r.added || 0) > 0 };
   } catch (e) {
     rollbackQueue(before, gen);
-    notify(String(e), "err");
+    notify(String((e && e.message) || e), "err");
     return { ok: false };
   } finally {
     queueWrites.end();
@@ -1695,17 +1702,13 @@ export async function castToSpeaker(songId, opts = {}) {
     // live row or creates a fresh one so empty-list cast can seed position 1.
     if (opts.prepareIfMissing) {
       const ep = opts.prepareIfMissing;
-      if (!ep.subscriptionId) {
+      if (!canPrepareEpisode(ep, id)) {
         if (id == null) {
           notify("该集尚未入库，无法投放", "warn");
           return;
         }
       } else {
-        const prep = await api.prepare({
-          subscriptionId: ep.subscriptionId,
-          guid: ep.guid,
-          dedupKey: ep.dedupKey,
-        });
+        const prep = await api.prepare(prepareRequestBody(ep, id));
         if (!prep.ok) {
           notify(prep.error || "准备音频失败", "err");
           return;
@@ -1854,13 +1857,9 @@ async function reloadQueueIfCurrent(gen) {
   if (isStaleQueueWrite(gen)) return;
   try {
     const r = await api.queue();
-    if (!r || !r.ok || !shouldApplyQueueResponse(gen, queueWrites)) return;
-    patch({
-      queueSongs: r.songs || [],
-      queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName },
-    });
-    repaintQueueButtonsNow();
-    notifyQueueViews();
+    if (!shouldApplyQueueResponse(gen, queueWrites)) return;
+    if (!isCompleteQueueListing(r)) return;
+    applyHostQueueListing(r);
   } catch (_) {
     /* keep the optimistic list; the periodic sync will catch up */
   }

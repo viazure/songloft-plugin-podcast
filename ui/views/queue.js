@@ -9,7 +9,8 @@
 import { $, setHidden } from "../lib/dom.js";
 import { icon, setButtonIcon } from "../lib/icons.js";
 import { getData, patch } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml } from "../lib/rows.js";
+import { absoluteCoverUrl } from "../lib/format.js";
 import {
   castQueueToSpeaker,
   clearQueue,
@@ -151,6 +152,299 @@ function setSelectMode(on) {
   renderQueue();
 }
 
+/**
+ * Identity + chrome that requires a list patch. Progress and playhead lock
+ * update in place via paintRows / syncQueueFrontLock — a periodic sync must
+ * not rebuild rows (cover flash) just because playback moved.
+ */
+export function queueListSignature(songs, extras) {
+  const select = extras && extras.selectMode ? "1" : "0";
+  if (!Array.isArray(songs) || !songs.length) return `empty\t${select}`;
+  return (
+    select +
+    "\n" +
+    songs
+      .map((s) =>
+        [
+          s && s.id != null ? String(s.id) : "",
+          s && s.pending ? "1" : "0",
+          s && s.favorited ? "1" : "0",
+          (s && s.title) || "",
+          (s && (s.artist || s.album)) || "",
+          (s && (s.coverUrl || s.cover_url)) || "",
+        ].join("\t")
+      )
+      .join("\n")
+  );
+}
+
+/**
+ * How to update an already-painted queue list. `keep` = same ids in the same
+ * order (chrome-only patch). `patch` = move/insert/remove existing nodes.
+ */
+export function planQueueRowPatch(existingIds, nextIds) {
+  const existing = (existingIds || []).map((id) => String(id)).filter((id) => id !== "");
+  const next = (nextIds || []).map((id) => String(id)).filter((id) => id !== "");
+  if (!next.length) return { kind: "empty", order: [] };
+  if (!existing.length) return { kind: "insert-all", order: next };
+  const nextSet = new Set(next);
+  const existingSet = new Set(existing);
+  const remove = existing.filter((id) => !nextSet.has(id));
+  const insert = next.filter((id) => !existingSet.has(id));
+  if (!remove.length && !insert.length && existing.join("\n") === next.join("\n")) {
+    return { kind: "keep", order: next, remove, insert };
+  }
+  return { kind: "patch", order: next, remove, insert };
+}
+
+function songDomId(s) {
+  if (!s || s.id == null || s.id === "") return "";
+  const n = Number(s.id);
+  return Number.isFinite(n) ? String(n) : String(s.id);
+}
+
+function leadHtmlFor(s) {
+  const pending = !!s.pending;
+  const selected = selectState.ids.has(s.id);
+  const lockedId = currentFrontLock();
+  const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
+  if (pending) return `<span class="q-pending-lead" aria-hidden="true"></span>`;
+  if (selectState.mode) {
+    return `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${
+      selected ? "checked" : ""
+    } aria-label="选择" />`;
+  }
+  if (frontLocked) {
+    return `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>`;
+  }
+  return `<span class="drag-handle" title="拖拽排序" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
+}
+
+function moreHtmlFor(s, idx) {
+  if (s.pending || selectState.mode) return "";
+  const canFav = !!(s.feedUrl && s.guid);
+  return moreMenuHtml(
+    [
+      {
+        key: "fav",
+        label: s.favorited ? "取消收藏" : "收藏",
+        iconName: "star",
+        attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`,
+      },
+      { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+      {
+        key: "remove",
+        label: "移出列表",
+        iconName: "trash",
+        danger: true,
+        attrs: `data-idx="${idx}"`,
+      },
+    ],
+    "queue-" + idx
+  );
+}
+
+function queueSongHtml(s, idx) {
+  const pending = !!s.pending;
+  const lockedId = currentFrontLock();
+  const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
+  return episodeRowHtml(
+    {
+      ...s,
+      songId: s.id,
+      durationSec: s.duration,
+      showTitle: s.artist || s.album || "",
+      progress: s.progress || null,
+    },
+    idx,
+    {
+      showDate: false,
+      extraClass: frontLocked ? "q-row is-front-locked" : "q-row",
+      pending,
+      fromWaitlist: true,
+      leadHtml: leadHtmlFor(s),
+      actions: [],
+      moreHtml: moreHtmlFor(s, idx),
+    }
+  );
+}
+
+function htmlToRow(html) {
+  const wrap = document.createElement("div");
+  wrap.innerHTML = html;
+  return wrap.firstElementChild;
+}
+
+function liveSongFromBtn(btn) {
+  const row = btn && btn.closest && btn.closest("[data-row]");
+  const raw = row && row.getAttribute("data-song-id");
+  const songs = getData().queueSongs || [];
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  if (Number.isFinite(n)) return songs.find((s) => Number(s && s.id) === n) || null;
+  return songs.find((s) => String(s && s.id) === String(raw)) || null;
+}
+
+function queueRowHandlers() {
+  return {
+    playOpts: { fromWaitlist: true },
+    remove: async (ep, idx, btn) => {
+      const song = liveSongFromBtn(btn) || ep;
+      const id = song && song.id;
+      if (id == null) return;
+      await removeSongs([id]);
+    },
+    cast: async (ep, idx, btn) => {
+      const song = liveSongFromBtn(btn) || ep;
+      if (!song) return;
+      const live = getData().queueSongs || [];
+      const songIds = live
+        .map((s) => Number(s && s.id))
+        .filter((id) => Number.isFinite(id) && id > 0);
+      await castQueueToSpeaker({ songIds, songId: song.id });
+    },
+    fav: async (ep, idx, btn) => {
+      const song = liveSongFromBtn(btn) || ep;
+      if (!song || !song.feedUrl || !song.guid) return;
+      await toggleFavorite(
+        {
+          feedUrl: song.feedUrl,
+          guid: song.guid,
+          title: song.title,
+          showTitle: song.album || song.artist || "",
+          coverUrl: song.coverUrl || song.cover_url,
+          subscriptionId: song.subscriptionId,
+          durationSec: song.duration,
+          favorited: song.favorited,
+        },
+        btn
+      );
+    },
+  };
+}
+
+function patchQueueCover(row, s) {
+  const abs = absoluteCoverUrl(s.coverUrl || s.cover_url);
+  const img = row.querySelector("[data-cover]");
+  if (img) {
+    if (abs && img.getAttribute("src") !== abs) img.setAttribute("src", abs);
+    return;
+  }
+  if (!abs) return;
+  const btn = row.querySelector(".cover-btn");
+  if (btn) btn.innerHTML = coverHtml(s.coverUrl || s.cover_url, s.title);
+}
+
+function replaceLead(row, s) {
+  const head = row.querySelector(".q-head");
+  if (!head || !head.firstElementChild) return;
+  const old = head.firstElementChild;
+  if (!old.matches(".drag-handle, .sel-box, .q-pending-lead")) return;
+  const next = htmlToRow(leadHtmlFor(s));
+  if (next) head.replaceChild(next, old);
+}
+
+function bindSelectRow(row) {
+  const input = row.querySelector("input[data-sel]");
+  if (input && input.dataset.selBound !== "1") {
+    input.dataset.selBound = "1";
+    input.addEventListener("click", (ev) => ev.stopPropagation());
+    input.addEventListener("change", () => {
+      const id = Number(input.getAttribute("data-sel"));
+      if (input.checked) selectState.ids.add(id);
+      else selectState.ids.delete(id);
+      syncSelectUi();
+    });
+  }
+  if (row.dataset.selRowBound === "1") return;
+  row.dataset.selRowBound = "1";
+  row.addEventListener("click", (ev) => {
+    if (!selectState.mode) return;
+    if (ev.target instanceof Element && ev.target.closest("input")) return;
+    const inp = row.querySelector("input[data-sel]");
+    if (!inp) return;
+    inp.checked = !inp.checked;
+    const id = Number(inp.getAttribute("data-sel"));
+    if (inp.checked) selectState.ids.add(id);
+    else selectState.ids.delete(id);
+    syncSelectUi();
+  });
+}
+
+/**
+ * Update chrome on an existing row. Returns `replace` when pending flipped
+ * (structure change — rebuild that one node only).
+ */
+function patchQueueRowChrome(row, s, idx) {
+  row.setAttribute("data-idx", String(idx));
+  row.querySelectorAll("[data-idx]").forEach((el) => el.setAttribute("data-idx", String(idx)));
+  const titleBtn = row.querySelector(".ep-title--tap");
+  const title = s.title || "未命名";
+  if (titleBtn && titleBtn.textContent !== title) titleBtn.textContent = title;
+  patchQueueCover(row, s);
+  const favLabel = row.querySelector('[data-more-act="fav"] span');
+  if (favLabel) favLabel.textContent = s.favorited ? "取消收藏" : "收藏";
+  const wantPending = !!s.pending;
+  const isPending = row.classList.contains("is-pending");
+  if (wantPending !== isPending) return "replace";
+  const wantSelect = selectState.mode && !wantPending;
+  const hasSelect = !!row.querySelector("input[data-sel]");
+  if (wantSelect !== hasSelect) replaceLead(row, s);
+  else if (hasSelect) {
+    const input = row.querySelector("input[data-sel]");
+    if (input) input.checked = selectState.ids.has(s.id);
+  }
+  return "ok";
+}
+
+function applyQueueDom(box, songs) {
+  const byId = new Map();
+  box.querySelectorAll("[data-row]").forEach((row) => {
+    const id = row.getAttribute("data-song-id");
+    if (id) byId.set(id, row);
+  });
+  box.querySelectorAll(":scope > .empty").forEach((el) => el.remove());
+
+  const nextRows = [];
+  songs.forEach((s, idx) => {
+    const id = songDomId(s);
+    let row = id ? byId.get(id) : null;
+    if (row) {
+      byId.delete(id);
+      if (patchQueueRowChrome(row, s, idx) === "replace") {
+        const next = htmlToRow(queueSongHtml(s, idx));
+        row.replaceWith(next);
+        row = next;
+      }
+      nextRows.push(row);
+    } else {
+      nextRows.push(htmlToRow(queueSongHtml(s, idx)));
+    }
+  });
+  byId.forEach((row) => row.remove());
+
+  const scrollTop = box.scrollTop;
+  const frag = document.createDocumentFragment();
+  nextRows.forEach((row) => {
+    if (row) frag.appendChild(row);
+  });
+  box.appendChild(frag);
+  box.scrollTop = scrollTop;
+}
+
+function finishQueuePaint(box, songs) {
+  if (selectState.mode) {
+    box.querySelectorAll("[data-row]").forEach((row) => bindSelectRow(row));
+    syncQueueFrontLock();
+    syncSelectUi();
+    return;
+  }
+  bindRowInteractions(box, songs, queueRowHandlers());
+  wireDragAndDrop(box);
+  syncQueueFrontLock();
+  syncSelectUi();
+}
+
 export function renderQueue() {
   if (pointerDrag && pointerDrag.isActive()) return;
   const data = getData();
@@ -170,143 +464,51 @@ export function renderQueue() {
   const replaceBtn = document.querySelector('[data-queue-act="replace"]');
   if (replaceBtn) replaceBtn.disabled = !songs.length;
 
+  const sig = queueListSignature(songs, { selectMode: selectState.mode });
+  if (box.dataset.renderSig === sig) {
+    syncQueueFrontLock();
+    syncSelectUi();
+    return;
+  }
+
   box.classList.remove("is-skeleton");
   if (!songs.length) {
     if (box.dataset.bootPending === "1") {
       syncSelectUi();
       return;
     }
+    box.dataset.renderSig = sig;
     box.innerHTML = '<div class="empty">「播客」列表为空。在「更新」里加入单集，点播放时会从这一集开始顺序播完。</div>';
     syncSelectUi();
     return;
   }
   delete box.dataset.bootPending;
 
-  box.innerHTML = songs
-    .map((s, idx) => {
-      const pending = !!s.pending;
-      const selected = selectState.ids.has(s.id);
-      const lockedId = currentFrontLock();
-      const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
-      const lead = pending
-        ? `<span class="q-pending-lead" aria-hidden="true"></span>`
-        : selectState.mode
-        ? `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${
-            selected ? "checked" : ""
-          } aria-label="选择" />`
-        : frontLocked
-        ? `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>`
-        : `<span class="drag-handle" title="拖拽排序" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
+  const existingIds = Array.from(box.querySelectorAll("[data-row]"))
+    .map((row) => row.getAttribute("data-song-id"))
+    .filter(Boolean);
+  const plan = planQueueRowPatch(
+    existingIds,
+    songs.map((s) => songDomId(s))
+  );
 
-      const canFav = !!(s.feedUrl && s.guid);
-      const more = pending
-        ? ""
-        : moreMenuHtml(
-            [
-              {
-                key: "fav",
-                label: s.favorited ? "取消收藏" : "收藏",
-                iconName: "star",
-                attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`,
-              },
-              { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
-              {
-                key: "remove",
-                label: "移出列表",
-                iconName: "trash",
-                danger: true,
-                attrs: `data-idx="${idx}"`,
-              },
-            ],
-            "queue-" + idx
-          );
-
-      const row = episodeRowHtml(
-        {
-          ...s,
-          songId: s.id,
-          durationSec: s.duration,
-          showTitle: s.artist || s.album || "",
-          progress: s.progress || null,
-        },
-        idx,
-        {
-          showDate: false,
-          extraClass: frontLocked ? "q-row is-front-locked" : "q-row",
-          pending,
-          fromWaitlist: true,
-          leadHtml: lead,
-          actions: [],
-          moreHtml: pending || selectState.mode ? "" : more,
-        }
-      );
-      return row;
-    })
-    .join("");
-
-  if (selectState.mode) {
-    box.querySelectorAll("input[data-sel]").forEach((input) => {
-      input.addEventListener("click", (ev) => ev.stopPropagation());
-      input.addEventListener("change", () => {
-        const id = Number(input.getAttribute("data-sel"));
-        if (input.checked) selectState.ids.add(id);
-        else selectState.ids.delete(id);
-        syncSelectUi();
-      });
+  if (plan.kind === "insert-all" || !existingIds.length) {
+    box.innerHTML = songs.map((s, idx) => queueSongHtml(s, idx)).join("");
+  } else if (plan.kind === "keep") {
+    const rows = Array.from(box.querySelectorAll("[data-row]"));
+    songs.forEach((s, idx) => {
+      const row = rows[idx];
+      if (!row) return;
+      if (patchQueueRowChrome(row, s, idx) === "replace") {
+        const next = htmlToRow(queueSongHtml(s, idx));
+        row.replaceWith(next);
+      }
     });
-    box.querySelectorAll("[data-row]").forEach((row) => {
-      row.addEventListener("click", (ev) => {
-        if (ev.target instanceof Element && ev.target.closest("input")) return;
-        const input = row.querySelector("input[data-sel]");
-        if (!input) return;
-        input.checked = !input.checked;
-        const id = Number(input.getAttribute("data-sel"));
-        if (input.checked) selectState.ids.add(id);
-        else selectState.ids.delete(id);
-        syncSelectUi();
-      });
-    });
-    syncSelectUi();
-    return;
+  } else {
+    applyQueueDom(box, songs);
   }
-
-  bindRowInteractions(box, songs, {
-    playOpts: { fromWaitlist: true },
-    remove: async (ep, idx) => {
-      const id = songs[idx] && songs[idx].id;
-      if (id == null) return;
-      await removeSongs([id]);
-    },
-    cast: async (ep, idx) => {
-      const song = songs[idx];
-      if (!song) return;
-      const songIds = songs
-        .map((s) => Number(s && s.id))
-        .filter((id) => Number.isFinite(id) && id > 0);
-      await castQueueToSpeaker({ songIds, songId: song.id });
-    },
-    fav: async (ep, idx, btn) => {
-      const song = songs[idx];
-      if (!song || !song.feedUrl || !song.guid) return;
-      await toggleFavorite(
-        {
-          feedUrl: song.feedUrl,
-          guid: song.guid,
-          title: song.title,
-          showTitle: song.album || song.artist || "",
-          coverUrl: song.coverUrl || song.cover_url,
-          subscriptionId: song.subscriptionId,
-          durationSec: song.duration,
-          favorited: song.favorited,
-        },
-        btn
-      );
-    },
-  });
-
-  wireDragAndDrop(box);
-  syncQueueFrontLock();
-  syncSelectUi();
+  box.dataset.renderSig = sig;
+  finishQueuePaint(box, songs);
 }
 
 function clearDragMarks(box) {
@@ -391,116 +593,128 @@ function waitForRowSettle(row, reduced) {
   });
 }
 
+let bindQueuePointerHandle = null;
+
 function wirePointerReorder(box) {
-  let lastPointer = null;
-  let scrollRaf = 0;
+  if (!bindQueuePointerHandle) {
+    let lastPointer = null;
+    let scrollRaf = 0;
 
-  function stopAutoScroll() {
-    if (scrollRaf) cancelAnimationFrame(scrollRaf);
-    scrollRaf = 0;
-  }
-
-  function tickAutoScroll() {
-    if (!pointerDrag || !pointerDrag.isActive() || !lastPointer) {
-      stopAutoScroll();
-      return;
+    function stopAutoScroll() {
+      if (scrollRaf) cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
     }
-    scrollRaf = requestAnimationFrame(() => {
+
+    function tickAutoScroll() {
       if (!pointerDrag || !pointerDrag.isActive() || !lastPointer) {
         stopAutoScroll();
         return;
       }
-      const view = box.getBoundingClientRect();
-      const delta = autoScrollDelta({
-        pointerY: lastPointer.clientY,
-        viewTop: view.top,
-        viewBottom: view.bottom,
-        scrollTop: box.scrollTop,
-        scrollHeight: box.scrollHeight,
-        clientHeight: box.clientHeight,
+      scrollRaf = requestAnimationFrame(() => {
+        if (!pointerDrag || !pointerDrag.isActive() || !lastPointer) {
+          stopAutoScroll();
+          return;
+        }
+        const view = box.getBoundingClientRect();
+        const delta = autoScrollDelta({
+          pointerY: lastPointer.clientY,
+          viewTop: view.top,
+          viewBottom: view.bottom,
+          scrollTop: box.scrollTop,
+          scrollHeight: box.scrollHeight,
+          clientHeight: box.clientHeight,
+        });
+        if (delta) {
+          box.scrollTop += delta;
+          pointerDrag.onPointerMove(lastPointer);
+        }
+        tickAutoScroll();
       });
-      if (delta) {
-        box.scrollTop += delta;
-        pointerDrag.onPointerMove(lastPointer);
-      }
-      tickAutoScroll();
+    }
+
+    pointerDrag = createQueuePointerDrag({
+      getRows: () => rowBoxes(box),
+      getScrollTop: () => box.scrollTop,
+      threshold: 8,
+      getLockedSongId: currentFrontLock,
+      onDragStart(fromId) {
+        frontClampHint.reset();
+        const row = box.querySelector('[data-song-id="' + fromId + '"]');
+        if (row) row.classList.add("is-lifted");
+        tickAutoScroll();
+      },
+      onDragMove(motion) {
+        if (!motion) return;
+        paintPointerMotion(box, motion.fromId, motion, false);
+      },
+      async onSettle(motion) {
+        stopAutoScroll();
+        if (!motion) return;
+        const lifted =
+          box.querySelector('[data-song-id="' + motion.fromId + '"]') ||
+          box.querySelector(".q-row.is-lifted");
+        const reduced = prefersReducedMotion();
+        paintPointerMotion(box, motion.fromId, motion, false);
+        if (lifted) lifted.getBoundingClientRect();
+        paintPointerMotion(box, motion.fromId, motion, true);
+        await waitForRowSettle(lifted, reduced);
+        maybeHintFrontClamp(motion && motion.clampedToNext);
+      },
+      onDragEnd(info) {
+        stopAutoScroll();
+        lastPointer = null;
+        if (!(info && info.keepPaint)) clearDragMarks(box);
+      },
+      commit: applyOrderIds,
     });
+
+    bindQueuePointerHandle = (handle) => {
+      if (!handle || handle.dataset.pointerBound === "1") return;
+      handle.dataset.pointerBound = "1";
+      handle.addEventListener("pointerdown", (ev) => {
+        // This path is only wired when HTML5 DnD is off, so accept every pointer type
+        // (some mobile webviews report mouse, or a narrow desktop window has no HTML5 path).
+        const row = handle.closest("[data-row]");
+        const songId = Number(row && row.getAttribute("data-song-id"));
+        if (!Number.isFinite(songId)) return;
+        lastPointer = ev;
+        pointerDrag.onPointerDown(ev, songId);
+        try {
+          handle.setPointerCapture(ev.pointerId);
+        } catch (_) {
+          /* capture is best-effort */
+        }
+      });
+      handle.addEventListener("pointermove", (ev) => {
+        lastPointer = ev;
+        pointerDrag.onPointerMove(ev);
+      });
+      handle.addEventListener("pointerup", (ev) => {
+        lastPointer = ev;
+        pointerDrag.onPointerUp(ev);
+      });
+      handle.addEventListener("pointercancel", () => {
+        lastPointer = null;
+        stopAutoScroll();
+        if (pointerDrag) pointerDrag.cancel();
+      });
+    };
   }
 
-  pointerDrag = createQueuePointerDrag({
-    getRows: () => rowBoxes(box),
-    getScrollTop: () => box.scrollTop,
-    threshold: 8,
-    getLockedSongId: currentFrontLock,
-    onDragStart(fromId) {
-      frontClampHint.reset();
-      const row = box.querySelector('[data-song-id="' + fromId + '"]');
-      if (row) row.classList.add("is-lifted");
-      tickAutoScroll();
-    },
-    onDragMove(motion) {
-      if (!motion) return;
-      paintPointerMotion(box, motion.fromId, motion, false);
-    },
-    async onSettle(motion) {
-      stopAutoScroll();
-      if (!motion) return;
-      const lifted =
-        box.querySelector('[data-song-id="' + motion.fromId + '"]') ||
-        box.querySelector(".q-row.is-lifted");
-      const reduced = prefersReducedMotion();
-      paintPointerMotion(box, motion.fromId, motion, false);
-      if (lifted) lifted.getBoundingClientRect();
-      paintPointerMotion(box, motion.fromId, motion, true);
-      await waitForRowSettle(lifted, reduced);
-      maybeHintFrontClamp(motion && motion.clampedToNext);
-    },
-    onDragEnd(info) {
-      stopAutoScroll();
-      lastPointer = null;
-      if (!(info && info.keepPaint)) clearDragMarks(box);
-    },
-    commit: applyOrderIds,
-  });
-
-  box.querySelectorAll("[data-row] .drag-handle").forEach((handle) => {
-    const row = handle.closest("[data-row]");
-    const songId = Number(row && row.getAttribute("data-song-id"));
-    if (!Number.isFinite(songId)) return;
-    handle.addEventListener("pointerdown", (ev) => {
-      // This path is only wired when HTML5 DnD is off, so accept every pointer type
-      // (some mobile webviews report mouse, or a narrow desktop window has no HTML5 path).
-      lastPointer = ev;
-      pointerDrag.onPointerDown(ev, songId);
-      try {
-        handle.setPointerCapture(ev.pointerId);
-      } catch (_) {
-        /* capture is best-effort */
-      }
-    });
-    handle.addEventListener("pointermove", (ev) => {
-      lastPointer = ev;
-      pointerDrag.onPointerMove(ev);
-    });
-    handle.addEventListener("pointerup", (ev) => {
-      lastPointer = ev;
-      pointerDrag.onPointerUp(ev);
-    });
-    handle.addEventListener("pointercancel", () => {
-      lastPointer = null;
-      stopAutoScroll();
-      pointerDrag.cancel();
-    });
-  });
+  box.querySelectorAll("[data-row] .drag-handle").forEach((handle) => bindQueuePointerHandle(handle));
 }
 
 function wireHtml5Reorder(box) {
-  const lockedId = currentFrontLock();
   box.querySelectorAll("[data-row]").forEach((row) => {
-    const songId = Number(row.getAttribute("data-song-id"));
-    const locked = lockedId != null && songId === Number(lockedId);
-    row.setAttribute("draggable", locked ? "false" : "true");
-    if (locked) row.draggable = false;
+    if (row.dataset.dragBound === "1") return;
+    row.dataset.dragBound = "1";
+    const lockedNow = () => {
+      const songId = Number(row.getAttribute("data-song-id"));
+      const lockedId = currentFrontLock();
+      return lockedId != null && songId === Number(lockedId);
+    };
+    row.setAttribute("draggable", lockedNow() ? "false" : "true");
+    row.draggable = !lockedNow();
 
     // Buttons inside a draggable row must stay clickable.
     row.querySelectorAll(".actions-row, button, a, input").forEach((el) => {
@@ -508,34 +722,33 @@ function wireHtml5Reorder(box) {
         row.draggable = false;
       });
       el.addEventListener("mouseup", () => {
-        if (!locked) row.draggable = true;
+        if (!lockedNow()) row.draggable = true;
       });
       el.addEventListener("mouseleave", () => {
-        if (!locked) row.draggable = true;
+        if (!lockedNow()) row.draggable = true;
       });
     });
 
-    if (locked) {
-      row.addEventListener("dragstart", (ev) => {
+    row.addEventListener("dragstart", (ev) => {
+      const songId = Number(row.getAttribute("data-song-id"));
+      if (lockedNow()) {
         ev.preventDefault();
-      });
-    } else {
-      row.addEventListener("dragstart", (ev) => {
-        frontClampHint.reset();
-        dragId = songId;
-        row.classList.add("dragging");
-        try {
-          ev.dataTransfer.effectAllowed = "move";
-          ev.dataTransfer.setData("text/plain", String(songId));
-        } catch (_) {
-          /* older webviews */
-        }
-      });
-    }
+        return;
+      }
+      frontClampHint.reset();
+      dragId = songId;
+      row.classList.add("dragging");
+      try {
+        ev.dataTransfer.effectAllowed = "move";
+        ev.dataTransfer.setData("text/plain", String(songId));
+      } catch (_) {
+        /* older webviews */
+      }
+    });
 
     row.addEventListener("dragend", () => {
       row.classList.remove("dragging");
-      if (!locked) row.draggable = true;
+      if (!lockedNow()) row.draggable = true;
       box.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
       markDropAfterFront(box, false);
       dragId = null;
@@ -543,7 +756,7 @@ function wireHtml5Reorder(box) {
 
     row.addEventListener("dragover", (ev) => {
       ev.preventDefault();
-      const overLocked = lockedId != null && songId === Number(lockedId);
+      const overLocked = lockedNow();
       if (overLocked) {
         row.classList.remove("drag-over");
         markDropAfterFront(box, true);
@@ -560,7 +773,7 @@ function wireHtml5Reorder(box) {
 
     row.addEventListener("dragleave", () => {
       row.classList.remove("drag-over");
-      if (lockedId != null && songId === Number(lockedId)) markDropAfterFront(box, false);
+      if (lockedNow()) markDropAfterFront(box, false);
     });
 
     row.addEventListener("drop", async (ev) => {
@@ -580,7 +793,7 @@ function wireDragAndDrop(box) {
     mobile: isMobile(),
   });
   if (html5) {
-    pointerDrag = null;
+    if (!(pointerDrag && pointerDrag.isActive())) pointerDrag = null;
     wireHtml5Reorder(box);
   } else {
     box.querySelectorAll("[data-row]").forEach((row) => {

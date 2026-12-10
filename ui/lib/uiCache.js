@@ -22,11 +22,11 @@ export const UI_CACHE_LIST_CAPS = {
 const LIST_KEYS = ["recent", "history", "favorites", "subs", "queueSongs"];
 
 /**
- * Lists the user can intentionally clear (取消收藏 / 清空历史). An explicit
- * empty array must win over a previous cache / soft-reload snapshot, otherwise
- * a successful clear is immediately resurrected.
+ * Lists whose empty array is the real server state. An explicit empty must win
+ * over a previous cache / soft-reload snapshot, otherwise a successful clear
+ * (or another client emptying「播客」) is immediately resurrected locally.
  */
-export const ALLOW_EMPTY_LIST_KEYS = new Set(["favorites", "history"]);
+export const ALLOW_EMPTY_LIST_KEYS = new Set(["favorites", "history", "queueSongs"]);
 
 const EMPTY = () => ({
   version: 1,

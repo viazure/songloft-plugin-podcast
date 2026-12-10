@@ -14,7 +14,12 @@
  * previous implementation: earlier subscription, then earlier episode wins.
  */
 
-import { recentContentKey } from "./historyCap";
+import {
+  episodeEnclosureKey,
+  episodeGuidKey,
+  episodeTitleDateKey,
+  recentContentKey,
+} from "./historyCap";
 
 export interface RecentRow<T> {
   feedUrl: string;
@@ -103,21 +108,75 @@ export function selectRecentRows<T>(
 }
 
 
+function normalizedLabel(value: string | null | undefined): string {
+  return String(value || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Identity aliases for one recent row. Enclosure-only keys miss RSS clones
+ * that share a title/date (or duration) but use a second guid + CDN URL.
+ */
+export function recentRowAliasKeys<
+  T extends {
+    guid?: string | null;
+    enclosureUrl?: string | null;
+    title?: string | null;
+    dedupKey?: string | null;
+    pubDateMs?: number | null;
+    durationSec?: number | null;
+  },
+>(row: RecentRow<T>): string[] {
+  const ep = row.episode;
+  const keys: string[] = [];
+  const content = recentContentKey(row.feedUrl, ep);
+  if (content) keys.push(content);
+  const guid = episodeGuidKey(ep);
+  if (guid) keys.push(guid);
+  const enc = episodeEnclosureKey(ep);
+  if (enc) keys.push(enc);
+  const titleDate = episodeTitleDateKey(ep);
+  if (titleDate) keys.push(titleDate);
+  const title = normalizedLabel(ep && ep.title);
+  const show = normalizedLabel(row.showTitle);
+  const dur =
+    ep && typeof ep.durationSec === "number" && Number.isFinite(ep.durationSec) && ep.durationSec > 0
+      ? Math.round(ep.durationSec)
+      : 0;
+  const day =
+    ep && typeof ep.pubDateMs === "number" && Number.isFinite(ep.pubDateMs) && ep.pubDateMs > 0
+      ? Math.floor(ep.pubDateMs / 86_400_000)
+      : null;
+  // Never alias on show+title alone — weekly same-title episodes would collapse.
+  if (title && show && dur > 0 && day != null) keys.push(`stn:${show}::${title}::${dur}::${day}`);
+  else if (title && show && dur > 0) keys.push(`stn:${show}::${title}::${dur}`);
+  return keys.filter(Boolean);
+}
+
 /**
  * Drop cross-subscription duplicates of the same episode (http/https twin
  * feeds, or the same show added under two URLs). Keeps the first / higher-
  * ranked row from {@link selectRecentRows}.
  */
-export function dedupeRecentRows<T extends { guid?: string | null; enclosureUrl?: string | null; title?: string | null; dedupKey?: string | null }>(
-  rows: RecentRow<T>[]
-): RecentRow<T>[] {
+export function dedupeRecentRows<
+  T extends {
+    guid?: string | null;
+    enclosureUrl?: string | null;
+    title?: string | null;
+    dedupKey?: string | null;
+    pubDateMs?: number | null;
+    durationSec?: number | null;
+  },
+>(rows: RecentRow<T>[]): RecentRow<T>[] {
   if (!Array.isArray(rows) || rows.length <= 1) return Array.isArray(rows) ? rows : [];
   const seen = new Set<string>();
   const out: RecentRow<T>[] = [];
   for (const row of rows) {
-    const key = recentContentKey(row.feedUrl, row.episode as { guid?: string | null; enclosureUrl?: string | null; title?: string | null; dedupKey?: string | null });
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const aliases = recentRowAliasKeys(row);
+    if (aliases.some((key) => seen.has(key))) continue;
+    for (const key of aliases) seen.add(key);
     out.push(row);
   }
   return out;

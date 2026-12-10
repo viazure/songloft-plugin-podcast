@@ -62,10 +62,22 @@ describe("addToQueue keeps the current view", () => {
       guid: "g",
       feedUrl: "https://a",
       dedupKey: "d",
+      songId: 11,
+      enclosureUrl: "https://cdn/a.mp3",
     });
     stop();
 
     expect(r.ok).toBe(true);
+    expect(api.queueAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subscriptionId: "s1",
+        guid: "g",
+        feedUrl: "https://a",
+        dedupKey: "d",
+        enclosureUrl: "https://cdn/a.mp3",
+        songId: 11,
+      })
+    );
     expect(opened).toEqual([]);
     expect(getData().queueOpen).toBe(false);
     expect(toast).toHaveBeenCalled();

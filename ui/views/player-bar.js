@@ -365,7 +365,7 @@ export function bindPlayerBar() {
 
   $("btnPlayerCast").addEventListener("click", () => {
     const cur = Playback.get().current;
-    if (!cur || (cur.songId == null && !cur.subscriptionId)) {
+    if (!cur || (cur.songId == null && !cur.subscriptionId && !cur.feedUrl)) {
       notify("没有正在播放的单集", "warn");
       return;
     }

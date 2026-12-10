@@ -5,6 +5,9 @@
  * cover/title tap → ShowNote, channel name → channel dialog, play button →
  * play/pause, `data-act` buttons, and the `data-more-act` popover items. Views
  * can override individual actions through the `handlers` map.
+ *
+ * Bindings are idempotent (`data-row-ev-bound`): lazy list patches must not
+ * double-fire clicks on rows that were already wired.
  */
 
 import { togglePopover, closePopovers } from "../lib/modal.js";
@@ -44,6 +47,47 @@ async function defaultPlayToggle(ep, row, items, opts = {}) {
   }
 }
 
+function markBound(el) {
+  if (!el || el.dataset.rowEvBound === "1") return false;
+  el.dataset.rowEvBound = "1";
+  return true;
+}
+
+/**
+ * Resolve the episode for a control at click time so lazy reorder/insert can
+ * update `data-idx` without rebinding every row.
+ * @param {Element | null} el
+ * @param {Array<object>} items
+ */
+export function episodeFromRow(el, items) {
+  const row = el && el.closest ? el.closest("[data-row]") : null;
+  if (!row || !Array.isArray(items)) return { ep: null, idx: -1, row };
+  const songId = row.getAttribute("data-song-id");
+  const feed = row.getAttribute("data-feed") || "";
+  const guid = row.getAttribute("data-guid") || "";
+  let idx = -1;
+  if (songId) {
+    const n = Number(songId);
+    idx = items.findIndex((it) => {
+      if (!it) return false;
+      const id = it.songId != null ? it.songId : it.id;
+      if (id == null) return false;
+      if (Number.isFinite(n) && Number(id) === n) return true;
+      return String(id) === String(songId);
+    });
+  }
+  if (idx < 0 && (feed || guid)) {
+    idx = items.findIndex(
+      (it) => String((it && it.feedUrl) || "") === feed && String((it && it.guid) || "") === guid
+    );
+  }
+  if (idx < 0) {
+    const fallback = Number(row.getAttribute("data-idx"));
+    if (Number.isFinite(fallback) && items[fallback]) idx = fallback;
+  }
+  return { ep: idx >= 0 ? items[idx] : null, idx, row };
+}
+
 /**
  * @param {HTMLElement} box
  * @param {Array<object>} items
@@ -52,58 +96,62 @@ async function defaultPlayToggle(ep, row, items, opts = {}) {
 export function bindRowInteractions(box, items, handlers = {}) {
   if (!box) return;
   const playOpts = handlers.playOpts || {};
+  const list = Array.isArray(items) ? items : [];
 
   box.querySelectorAll("[data-title-tap]").forEach((btn) => {
-    const idx = Number(btn.getAttribute("data-idx"));
-    const ep = items[idx];
-    if (!ep) return;
-    btn.addEventListener("click", () => openShowNote(ep, playOpts));
+    if (!markBound(btn)) return;
+    btn.addEventListener("click", () => {
+      const { ep } = episodeFromRow(btn, list);
+      if (ep) openShowNote(ep, playOpts);
+    });
     btn.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        openShowNote(ep, playOpts);
+        const { ep } = episodeFromRow(btn, list);
+        if (ep) openShowNote(ep, playOpts);
       }
     });
   });
 
   // Channel name → channel episode list.
   box.querySelectorAll("[data-channel-tap]").forEach((btn) => {
-    const idx = Number(btn.getAttribute("data-idx"));
-    const ep = items[idx];
-    if (!ep) return;
+    if (!markBound(btn)) return;
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      const { ep, idx } = episodeFromRow(btn, list);
+      if (!ep) return;
       if (handlers.channel) return handlers.channel(ep, idx, btn);
       if (ep.subscriptionId) openChannelDialog(ep.subscriptionId);
     });
   });
 
   box.querySelectorAll("[data-play-btn]").forEach((btn) => {
-    const idx = Number(btn.getAttribute("data-idx"));
-    const ep = items[idx];
-    if (!ep) return;
+    if (!markBound(btn)) return;
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
+      const { ep, idx, row } = episodeFromRow(btn, list);
+      if (!ep) return;
       if (handlers.play) return handlers.play(ep, idx, btn);
-      await defaultPlayToggle(ep, btn.closest("[data-row]"), items, playOpts);
+      await defaultPlayToggle(ep, row, list, playOpts);
     });
   });
 
   box.querySelectorAll("[data-act]").forEach((btn) => {
-    const idx = Number(btn.getAttribute("data-idx"));
-    const act = btn.getAttribute("data-act");
-    const ep = items[idx];
-    if (!ep) return;
+    if (!markBound(btn)) return;
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       closePopovers();
+      const act = btn.getAttribute("data-act");
+      const { ep, idx } = episodeFromRow(btn, list);
       if (handlers[act]) return handlers[act](ep, idx, btn);
+      if (!ep) return;
       if (act === "queue") await toggleQueueMembership(ep, btn);
       else if (act === "fav") await toggleFavorite(ep, btn);
     });
   });
 
   box.querySelectorAll("[data-more-toggle]").forEach((btn) => {
+    if (!markBound(btn)) return;
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       togglePopover(btn.closest(".more-wrap"));
@@ -111,12 +159,12 @@ export function bindRowInteractions(box, items, handlers = {}) {
   });
 
   box.querySelectorAll("[data-more-act]").forEach((btn) => {
-    const act = btn.getAttribute("data-more-act");
-    const idx = Number(btn.getAttribute("data-idx"));
+    if (!markBound(btn)) return;
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       closePopovers();
-      const ep = Number.isFinite(idx) ? items[idx] : null;
+      const act = btn.getAttribute("data-more-act");
+      const { ep, idx } = episodeFromRow(btn, list);
       if (handlers[act]) return handlers[act](ep, idx, btn);
       if (!ep) return;
       if (act === "queue") await toggleQueueMembership(ep, btn);

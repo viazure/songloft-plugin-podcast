@@ -5,7 +5,7 @@
 
 import { episodeDedupKey } from "./dedup";
 import { mergeEpisodeIndex } from "./episodeIndex";
-import { retainedRangeText } from "./historyCap";
+import { episodeAliasKeys, episodeKey, retainedRangeText } from "./historyCap";
 import { enrichEpisodeDurations } from "./audioDuration";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
 import { fetchRss, type RssEpisode, type RssChannel } from "./rss";
@@ -82,17 +82,32 @@ export function getRefreshJobSnapshot(): {
   busy: boolean;
   full: boolean;
   oneIds: string[];
+  activeIds: string[];
+  pendingCount: number;
+  completedCount: number;
+  totalCount: number;
 } {
   const oneIds = new Set<string>(oneArmIds);
-  for (const id of oneJobs.keys()) oneIds.add(id);
+  const activeIds = new Set<string>();
+  for (const id of oneJobs.keys()) {
+    oneIds.add(id);
+    activeIds.add(id);
+  }
   if (fullJob) {
-    for (const id of fullJob.activeIds) oneIds.add(id);
+    for (const id of fullJob.activeIds) {
+      oneIds.add(id);
+      activeIds.add(id);
+    }
     for (const id of fullJob.pendingIds) oneIds.add(id);
   }
   return {
     busy: isRefreshJobBusy(),
     full: !!(fullJob || fullStartArm),
     oneIds: Array.from(oneIds),
+    activeIds: Array.from(activeIds),
+    pendingCount: fullJob ? fullJob.pendingIds.length : 0,
+    completedCount: fullJob ? fullJob.completedIds.size : 0,
+    totalCount: fullJob ? fullJob.snapshotIds.size : 0,
   };
 }
 
@@ -194,6 +209,7 @@ export interface RefreshOk {
   subscription: Subscription;
   skippedNonAudio: number;
   truncated: boolean;
+  notModified?: boolean;
 }
 
 export interface RefreshFail {
@@ -224,22 +240,68 @@ function toSummaries(feedId: string, feedUrl: string, eps: RssEpisode[]): Episod
 }
 
 
-/** Probe MP3 Xing/Info for episodes the feed left without itunes:duration. */
+function previousDurationLookup(previous: EpisodeSummary[] | null | undefined): Map<string, number> {
+  const prevDur = new Map<string, number>();
+  for (const ep of Array.isArray(previous) ? previous : []) {
+    if (!(typeof ep.durationSec === "number" && ep.durationSec > 0)) continue;
+    for (const key of episodeAliasKeys(ep)) prevDur.set(key, ep.durationSec);
+  }
+  return prevDur;
+}
+
+function carryForwardDurations(
+  episodes: EpisodeSummary[],
+  prevDur: Map<string, number>
+): EpisodeSummary[] {
+  if (!prevDur.size) return episodes;
+  return episodes.map((ep) => {
+    if (typeof ep.durationSec === "number" && ep.durationSec > 0) return ep;
+    for (const key of episodeAliasKeys(ep)) {
+      const d = prevDur.get(key);
+      if (d) return { ...ep, durationSec: d };
+    }
+    return ep;
+  });
+}
+
+/** Probe MP3 Xing/Info only for episodes that just appeared (not every refresh). */
 async function withProbedDurations(
   episodes: EpisodeSummary[],
+  previous: EpisodeSummary[] | null | undefined,
   deps: RefreshDeps
 ): Promise<EpisodeSummary[]> {
-  const missing = episodes.filter(
-    (ep) => !(typeof ep.durationSec === "number" && ep.durationSec > 0) && !!ep.enclosureUrl
+  const prevDur = previousDurationLookup(previous);
+  const filled = carryForwardDurations(episodes, prevDur);
+  const known = new Set<string>();
+  for (const ep of Array.isArray(previous) ? previous : []) {
+    for (const key of episodeAliasKeys(ep)) known.add(key);
+  }
+  const isKnown = (ep: EpisodeSummary) => episodeAliasKeys(ep).some((key) => known.has(key));
+  const newcomers = filled.filter(
+    (ep) =>
+      !isKnown(ep) &&
+      !(typeof ep.durationSec === "number" && ep.durationSec > 0) &&
+      !!ep.enclosureUrl
   );
-  if (!missing.length) return episodes;
-  return enrichEpisodeDurations(episodes, {
+  if (!newcomers.length) return filled;
+  const probed = await enrichEpisodeDurations(newcomers, {
     fetchImpl: deps.fetchImpl || fetch,
     timeoutMs: Math.min(deps.fetchTimeoutMs || 8000, 8000),
     delay: deps.fetchDelay,
-    // Newest window / retained index only — avoid hammering the CDN on deep history.
-    limit: Math.min(40, missing.length),
+    limit: Math.min(40, newcomers.length),
     concurrency: 2,
+  });
+  const durByEnc = new Map<string, number>();
+  for (const ep of probed) {
+    if (typeof ep.durationSec === "number" && ep.durationSec > 0 && ep.enclosureUrl) {
+      durByEnc.set(ep.enclosureUrl, ep.durationSec);
+    }
+  }
+  if (!durByEnc.size) return filled;
+  return filled.map((ep) => {
+    if (typeof ep.durationSec === "number" && ep.durationSec > 0) return ep;
+    const d = ep.enclosureUrl ? durByEnc.get(ep.enclosureUrl) : undefined;
+    return d ? { ...ep, durationSec: d } : ep;
   });
 }
 
@@ -268,6 +330,9 @@ export async function validateFeedUrl(
 ): Promise<{ ok: true; channel: RssChannel } | { ok: false; reason: string }> {
   const result = await fetchRss(url, fetchImpl);
   if (!result.ok) return result;
+  if (result.notModified || !result.channel) {
+    return { ok: false, reason: "源无正文" };
+  }
   return { ok: true, channel: result.channel };
 }
 
@@ -288,6 +353,7 @@ export async function ensureChannelDescription(
 
     const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, rssFetchOpts(deps));
     if (!parsed.ok) return sub;
+    if (parsed.notModified || !parsed.channel) return sub;
 
     const ch = parsed.channel;
     const description =
@@ -341,7 +407,12 @@ export async function refreshSubscription(
   // fetchRss deadline settles this await (success or timeout). Per-channel
   // oneJobs / full-job slots MUST be released in the caller's finally when this
   // returns — even though the host HTTP may still occupy a connection.
-  const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, rssFetchOpts(deps));
+  const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, {
+    ...rssFetchOpts(deps),
+    etag: sub.rssEtag,
+    lastModified: sub.rssLastModified,
+    lastSuccessAt: sub.lastSuccessAt,
+  });
   if (!parsed.ok) {
     const next: Subscription = {
       ...sub,
@@ -351,6 +422,26 @@ export async function refreshSubscription(
     await upsertSubscription(next);
     await appendLog("error", `刷新失败 ${sub.title}: ${parsed.reason}`);
     return { ok: false, reason: parsed.reason, subscription: next };
+  }
+
+  if (parsed.notModified) {
+    const next: Subscription = {
+      ...sub,
+      updatedAt: now,
+      lastSuccessAt: now,
+      lastError: null,
+      rssEtag: parsed.etag || sub.rssEtag || null,
+      rssLastModified: parsed.lastModified || sub.rssLastModified || null,
+    };
+    await upsertSubscription(next);
+    await appendLog("info", `「${sub.title}」无更新`);
+    return {
+      ok: true,
+      subscription: next,
+      skippedNonAudio: sub.lastSkippedNonAudio || 0,
+      truncated: !!sub.truncated,
+      notModified: true,
+    };
   }
 
   const channel = parsed.channel;
@@ -363,7 +454,7 @@ export async function refreshSubscription(
     pinnedEarliestKey: sub.historyEarliestDedupKey,
     pinnedEarliestConfirmed: sub.historyEarliestConfirmed,
   });
-  const episodes = await withProbedDurations(merged.episodes, deps);
+  const episodes = await withProbedDurations(merged.episodes, sub.episodes, deps);
 
   const next: Subscription = {
     ...defaultHistoryIndexFields(),
@@ -375,6 +466,8 @@ export async function refreshSubscription(
     updatedAt: now,
     lastSuccessAt: now,
     lastError: null,
+    rssEtag: parsed.etag || sub.rssEtag || null,
+    rssLastModified: parsed.lastModified || sub.rssLastModified || null,
     lastSkippedNonAudio: channel.skippedNonAudio,
     episodeCount: episodes.length,
     truncated: merged.truncated,
@@ -468,6 +561,28 @@ export async function indexSubscriptionHistory(
       await appendLog("error", `深索引失败「${sub.title}」: ${parsed.reason}`);
       return { ok: false, reason: parsed.reason, subscription: failed };
     }
+    if (parsed.notModified || !parsed.channel) {
+      const next: Subscription = {
+        ...running,
+        historyIndexStatus: "success",
+        historyIndexError: null,
+        historyIndexAt: (deps.now || Date.now)(),
+        updatedAt: (deps.now || Date.now)(),
+      };
+      await upsertSubscription(next);
+      return {
+        ok: true,
+        subscription: next,
+        indexedCount: next.episodes.length,
+        feedAvailableCount: next.feedEpisodeCount || next.episodes.length,
+        truncated: !!next.truncated,
+        capped: !!next.historyIndexCapped,
+        sourceLimited: false,
+        skippedNonAudio: next.lastSkippedNonAudio || 0,
+        earliestConfirmed: !!next.historyEarliestConfirmed,
+        cap: MAX_HISTORY_INDEX,
+      };
+    }
 
     const channel = parsed.channel;
     const incoming = toSummaries(sub.id, sub.url, channel.episodes);
@@ -479,7 +594,7 @@ export async function indexSubscriptionHistory(
       pinnedEarliestKey: sub.historyEarliestDedupKey,
       pinnedEarliestConfirmed: sub.historyEarliestConfirmed,
     });
-    const episodes = await withProbedDurations(merged.episodes, deps);
+    const episodes = await withProbedDurations(merged.episodes, sub.episodes, deps);
 
     const now = (deps.now || Date.now)();
     const next: Subscription = {

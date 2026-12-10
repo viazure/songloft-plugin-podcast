@@ -22,6 +22,31 @@ export const REFRESH_HINT_TEXT = "正在刷新…";
 export const REFRESH_MENU_BUSY_LABEL = "正在刷新…";
 export const REFRESH_MENU_IDLE_LABEL = "刷新";
 
+let lastHint = REFRESH_HINT_TEXT;
+
+/**
+ * Per-show copy for the recent-tab hint (MoonFM: you see which feed is fetching).
+ * @param {{ refreshActive?: Array<{ title?: string }>, refreshCompletedCount?: number, refreshTotalCount?: number } | null | undefined} status
+ */
+export function formatRefreshHint(status) {
+  const active = Array.isArray(status && status.refreshActive) ? status.refreshActive : [];
+  const names = active
+    .map((row) => String((row && row.title) || "").trim())
+    .filter(Boolean);
+  const done = Number(status && status.refreshCompletedCount) || 0;
+  const total = Number(status && status.refreshTotalCount) || 0;
+  const progress = total > 1 ? `（${Math.min(done + Math.max(names.length, 1), total)}/${total}）` : "";
+  if (names.length === 1) return `正在获取「${names[0]}」更新${progress}`;
+  if (names.length > 1) {
+    const shown = names
+      .slice(0, 2)
+      .map((n) => `「${n}」`)
+      .join("");
+    return `正在获取${shown}更新${progress}`;
+  }
+  return REFRESH_HINT_TEXT;
+}
+
 export function isFullRefreshBusy() {
   return !!(fullInFlight || remoteFull);
 }
@@ -90,6 +115,12 @@ function syncRemoteFromStatus(status) {
     for (const id of next) remoteOneIds.add(id);
     changed = true;
   }
+  const idle = !flags.full && !flags.coarse && flags.oneIds.length === 0;
+  const nextHint = idle ? REFRESH_HINT_TEXT : formatRefreshHint(status);
+  if (nextHint !== lastHint) {
+    lastHint = nextHint;
+    changed = true;
+  }
   if (changed) emit();
   return flags;
 }
@@ -148,6 +179,13 @@ export async function waitUntilFullRefreshIdle(api, opts = {}) {
       status = null;
     }
     const flags = syncRemoteFromStatus(status);
+    if (typeof opts.onStatus === "function") {
+      try {
+        await opts.onStatus(status);
+      } catch (_) {
+        /* keep polling */
+      }
+    }
     if (!flags.full) return { timedOut: false };
     await delay(pollMs);
   }
@@ -425,10 +463,10 @@ export function applyRefreshMenuBusy(root, busyOrIds) {
   });
 }
 
-export function applyRefreshHint(el, busy) {
+export function applyRefreshHint(el, busy, text) {
   if (!el) return;
   el.hidden = !busy;
-  if (busy) el.textContent = REFRESH_HINT_TEXT;
+  if (busy) el.textContent = text || lastHint || REFRESH_HINT_TEXT;
 }
 
 /** Test-only. */
@@ -437,5 +475,6 @@ export function __resetFeedRefreshForTests() {
   oneInFlight.clear();
   remoteFull = false;
   remoteOneIds.clear();
+  lastHint = REFRESH_HINT_TEXT;
   listeners.clear();
 }

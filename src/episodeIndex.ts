@@ -25,13 +25,23 @@ export const DEFAULT_EPISODE_PAGE = 20;
 export const MAX_EPISODE_PAGE = 100;
 
 export function mergeSongIds(prev: EpisodeSummary[], next: EpisodeSummary[]): EpisodeSummary[] {
-  const map = new Map<string, number>();
+  const byAlias = new Map<string, EpisodeSummary>();
   for (const ep of Array.isArray(prev) ? prev : []) {
-    if (typeof ep.songId === "number") map.set(ep.dedupKey, ep.songId);
+    for (const key of episodeAliasKeys(ep)) {
+      if (!byAlias.has(key)) byAlias.set(key, ep);
+    }
   }
   return (Array.isArray(next) ? next : []).map((ep) => {
-    const sid = map.get(ep.dedupKey);
-    return typeof sid === "number" ? { ...ep, songId: sid } : ep;
+    let prevEp: EpisodeSummary | undefined;
+    for (const key of episodeAliasKeys(ep)) {
+      const hit = byAlias.get(key);
+      if (hit) {
+        prevEp = hit;
+        break;
+      }
+    }
+    if (!prevEp) return ep;
+    return preferEpisode(ep, prevEp);
   });
 }
 

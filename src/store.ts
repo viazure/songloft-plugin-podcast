@@ -82,6 +82,10 @@ export interface Subscription {
   createdAt: number;
   updatedAt: number;
   lastSuccessAt: number | null;
+  /** HTTP cache from the last 200 RSS response (If-None-Match). */
+  rssEtag?: string | null;
+  /** HTTP Last-Modified from the last 200 RSS response. */
+  rssLastModified?: string | null;
   lastError: string | null;
   lastSkippedNonAudio: number;
   episodeCount: number;
@@ -811,6 +815,12 @@ function normalizeSub(raw: unknown): Subscription | null {
     lastSuccessAt:
       typeof o.lastSuccessAt === "number" && Number.isFinite(o.lastSuccessAt)
         ? o.lastSuccessAt
+        : null,
+    rssEtag:
+      typeof o.rssEtag === "string" && o.rssEtag.trim() ? o.rssEtag.trim() : null,
+    rssLastModified:
+      typeof o.rssLastModified === "string" && o.rssLastModified.trim()
+        ? o.rssLastModified.trim()
         : null,
     lastError: typeof o.lastError === "string" && o.lastError ? sanitizeReason(o.lastError) : null,
     lastSkippedNonAudio: numOr(o.lastSkippedNonAudio, 0),

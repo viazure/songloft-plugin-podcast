@@ -12,7 +12,7 @@ import { toast } from "./lib/toast.js";
 import * as Host from "./lib/host.js";
 import * as Playback from "./lib/playback.js";
 import { bindBackToTop, refreshBackToTopTargets } from "./lib/back-to-top.js";
-import { startDataSync } from "./lib/sync.js";
+import { startDataSync, startQueueMembersSync } from "./lib/sync.js";
 import * as actions from "./lib/actions.js";
 import { getData, patch } from "./lib/store.js";
 import {
@@ -365,6 +365,7 @@ async function init() {
   startConditionalFeedRefresh(cached);
 
   startDataSync(refreshFromHost);
+  startQueueMembersSync(() => actions.reloadQueue());
 
   setTimeout(() => {
     refreshFromHost().catch(() => {});

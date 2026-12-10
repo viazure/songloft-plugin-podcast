@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { recentListSignature } from "../ui/views/recent.js";
+import { planRecentListPatch, recentListSignature } from "../ui/views/recent.js";
 
 const ep = (over = {}) => ({
   feedUrl: "https://feed.example/show",
@@ -43,5 +43,27 @@ describe("recentListSignature", () => {
     );
     expect(recentListSignature([ep({ guid: "other" })])).not.toBe(base);
     expect(recentListSignature([ep(), ep({ guid: "g-2" })])).not.toBe(base);
+  });
+});
+
+describe("planRecentListPatch", () => {
+  it("prepends new episodes that landed on top of the previous sequence", () => {
+    const prev = [ep({ guid: "old-1" }), ep({ guid: "old-2" })];
+    const next = [ep({ guid: "new" }), ep({ guid: "old-1" }), ep({ guid: "old-2" })];
+    const plan = planRecentListPatch(prev, next);
+    expect(plan.kind).toBe("prepend");
+    expect(plan.added.map((e) => e.guid)).toEqual(["new"]);
+  });
+
+  it("keeps identity when only title / favorite / cover changes", () => {
+    const prev = [ep(), ep({ guid: "g-2", title: "二期" })];
+    const next = [ep({ title: "改了", favorited: true }), ep({ guid: "g-2", title: "二期" })];
+    expect(planRecentListPatch(prev, next).kind).toBe("same-identity");
+  });
+
+  it("replaces when the sequence is not a prefix extension", () => {
+    const prev = [ep({ guid: "a" }), ep({ guid: "b" })];
+    const next = [ep({ guid: "b" }), ep({ guid: "a" })];
+    expect(planRecentListPatch(prev, next).kind).toBe("replace");
   });
 });

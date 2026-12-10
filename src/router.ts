@@ -42,6 +42,11 @@ import {
 } from "./store";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
 import { isPlayEventsSubscribed } from "./playEvents";
+import {
+  getQueueMembersRev,
+  getQueueSignature,
+  isPlaylistSongsChangeSubscribed,
+} from "./playlistSongsChange";
 import { dedupeRecentRows, selectRecentRows } from "./recentSelect";
 import { refreshScheduler, normalizeIntervalHours } from "./schedule";
 import { prepareEpisode, prepareEpisodes } from "./prepare";
@@ -115,9 +120,10 @@ async function recentEpisodes(limit: number) {
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
 
-  // Over-fetch then collapse twin subscriptions (http/https / mirror URLs) so the
-  // visible page still has up to `limit` unique episodes.
-  const pooled = selectRecentRows(subs, Math.max(limit * 2, limit), (ep, sub) => ep.pubDateMs ?? sub.updatedAt);
+  // Collapse in-feed clones first, then over-fetch and drop twin subscriptions
+  // (http/https / mirror URLs) so the visible page still has up to `limit` unique episodes.
+  const sources = subs.map((s) => ({ ...s, episodes: uniqueEpisodes(s.episodes) }));
+  const pooled = selectRecentRows(sources, Math.max(limit * 2, limit), (ep, sub) => ep.pubDateMs ?? sub.updatedAt);
   const rows = dedupeRecentRows(pooled).slice(0, limit);
 
   // Progress reads are keyed by feedUrl+guid; index them once instead of
@@ -220,6 +226,7 @@ router.get("/api/status", async () => {
   const schedule = refreshScheduler.getState();
   const settings = await loadSettings();
   const refresh = getRefreshJobSnapshot();
+  const titleById = new Map(subs.map((s) => [s.id, s.title]));
   return jsonResponse({
     ok: true,
     subscriptionCount: subs.length,
@@ -232,8 +239,21 @@ router.get("/api/status", async () => {
     refreshFull: refresh.full,
     /** Subscription ids with an in-flight one-shot or still pending in a full pass. */
     refreshOneIds: refresh.oneIds,
+    /** Channels whose RSS fetch is running right now (MoonFM-style per-show progress). */
+    refreshActive: refresh.activeIds.map((id) => ({
+      id,
+      title: titleById.get(id) || id,
+    })),
+    refreshCompletedCount: refresh.completedCount,
+    refreshTotalCount: refresh.totalCount,
     /** True when onInit successfully subscribed to songloft.events.onPlayEvent. */
     playEventsActive: isPlayEventsSubscribed(),
+    /** True when onInit subscribed to onPlaylistSongsChange (host ≥ 2.13.10). */
+    playlistSongsChangeActive: isPlaylistSongsChangeSubscribed(),
+    /** Bumped when elsewhere add/remove hits the current「播客」playlist. */
+    queueMembersRev: getQueueMembersRev(),
+    /** Last successful list cache (ordered ids); null if never listed. Not a live host read. */
+    queueSignature: getQueueSignature(),
     playPathNote:
       "songs.create(sourceData) → 宿主调 /api/music/url → player.play(songId)；固定歌单「播客」= 播放列表",
     schedule: {
@@ -291,9 +311,10 @@ router.get("/api/settings", async () => {
     scheduleLastSuccessAt: schedule.lastSuccessAt,
     scheduleNextDueAt: schedule.nextDueAt,
     /**
-     * With `events` + successful onPlayEvent subscribe, host-bar / other-entry
-     * plays are also written to play_history. Without it, only the plugin page
-     * records history — the UI must not pretend every source is covered.
+     * With a successful onPlayEvent subscribe (no `events` permission required),
+     * host-bar / other-entry plays are also written to play_history. Without it,
+     * only the plugin page records history — the UI must not pretend every
+     * source is covered.
      */
     playEventsActive: isPlayEventsSubscribed(),
   });
@@ -585,32 +606,46 @@ router.post("/api/episodes/prepare", async (req) => {
   });
 });
 
+function readQueueAddItem(raw: unknown): {
+  subscriptionId: string;
+  guid?: string;
+  dedupKey?: string;
+  enclosureUrl?: string;
+  feedUrl?: string;
+  songId?: number;
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const subscriptionId = typeof o.subscriptionId === "string" ? o.subscriptionId : "";
+  const guid = typeof o.guid === "string" ? o.guid : undefined;
+  const dedupKey = typeof o.dedupKey === "string" ? o.dedupKey : undefined;
+  const enclosureUrl = typeof o.enclosureUrl === "string" ? o.enclosureUrl : undefined;
+  const feedUrl = typeof o.feedUrl === "string" ? o.feedUrl : undefined;
+  const songIdRaw = typeof o.songId === "number" ? o.songId : Number(o.songId);
+  const songId = Number.isFinite(songIdRaw) && songIdRaw > 0 ? songIdRaw : undefined;
+  if (!subscriptionId && !feedUrl && songId == null && !guid && !dedupKey) return null;
+  return { subscriptionId, guid, dedupKey, enclosureUrl, feedUrl, songId };
+}
+
+function firstPrepareFailure(results: Array<{ ok: boolean; reason?: string }>): string {
+  const fail = results.find((r) => !r.ok);
+  const reason = fail && typeof fail.reason === "string" ? fail.reason.trim() : "";
+  return reason || "准备音频失败";
+}
+
 router.post("/api/queue/add", async (req) => {
   const body = readJson(req);
-  const items = Array.isArray(body.items) ? body.items : null;
-  const single =
-    typeof body.subscriptionId === "string"
-      ? [
-          {
-            subscriptionId: body.subscriptionId,
-            guid: typeof body.guid === "string" ? body.guid : undefined,
-            dedupKey: typeof body.dedupKey === "string" ? body.dedupKey : undefined,
-            enclosureUrl: typeof body.enclosureUrl === "string" ? body.enclosureUrl : undefined,
-          },
-        ]
-      : null;
-  const list = (items || single || []) as Array<{
-    subscriptionId: string;
-    guid?: string;
-    dedupKey?: string;
-    enclosureUrl?: string;
-  }>;
+  const fromItems = Array.isArray(body.items)
+    ? body.items.map(readQueueAddItem).filter((x): x is NonNullable<typeof x> => !!x)
+    : [];
+  const single = readQueueAddItem(body);
+  const list = fromItems.length ? fromItems : single ? [single] : [];
   if (!list.length) return jsonResponse({ ok: false, error: "需要 items 或 subscriptionId" }, 400);
 
   const prepared = await prepareEpisodes(list, songloft.songs);
   if (!prepared.songIds.length) {
     return jsonResponse(
-      { ok: false, error: "准备音频失败", results: prepared.results },
+      { ok: false, error: firstPrepareFailure(prepared.results), results: prepared.results },
       400
     );
   }

@@ -416,6 +416,43 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.replaceQueueAndPlay).toHaveBeenCalled();
   });
 
+  it("prepares with feedUrl and songId when RSS no longer lists the episode", async () => {
+    const { api } = await import("../ui/lib/api.js");
+    (api.prepare as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, songId: 77 });
+    host.getState
+      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
+      .mockResolvedValue(playingState(77, { play_mode: "order", queue: [77], current_index: 0 }));
+    queuePlayFront.mockResolvedValue({
+      ok: true,
+      moved: true,
+      playlistId: 8,
+      playlistName: "播客",
+      songIds: [77],
+    });
+
+    await playEpisode(
+      {
+        title: "old ep",
+        feedUrl: "https://agili.example/feed.xml",
+        guid: "g-old",
+        songId: 77,
+        enclosureUrl: "https://cdn/old.mp3",
+        dedupKey: "dk-old",
+      },
+      { forcePrepare: true, fromWaitlist: true }
+    );
+
+    expect(api.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        feedUrl: "https://agili.example/feed.xml",
+        guid: "g-old",
+        songId: 77,
+        enclosureUrl: "https://cdn/old.mp3",
+        dedupKey: "dk-old",
+      })
+    );
+  });
+
   it("playFrontTargetIsFirst rejects a list that does not start with the target", () => {
     expect(playFrontTargetIsFirst({ ok: true, songIds: [12, 11, 13] }, 12)).toBe(true);
     expect(playFrontTargetIsFirst({ ok: true, songIds: [11, 12, 13] }, 12)).toBe(false);

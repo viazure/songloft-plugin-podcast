@@ -40,6 +40,8 @@ describe("refresh busy UX copy and wiring", () => {
     expect(subs).toMatch(/runFeedRefreshOne/);
     expect(subs).toMatch(/subscriptionId:\s*sub\.id/);
     expect(subs).toMatch(/awaitRefreshAccept/);
+    expect(feed).toMatch(/正在获取「/);
+    expect(recent).toMatch(/refreshCompletedCount/);
     expect(feed).toMatch(/export async function awaitRefreshAccept/);
     expect(feed).toMatch(/waitUntilFullRefreshIdle/);
     expect(feed).toMatch(/waitUntilSubscriptionRefreshIdle/);

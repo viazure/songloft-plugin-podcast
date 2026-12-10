@@ -139,6 +139,23 @@ describe("mergeSongIds and stale status", () => {
     expect(next[1].songId).toBeUndefined();
   });
 
+  it("keeps a probed duration when the next RSS window omits itunes:duration", () => {
+    const next = mergeSongIds(
+      [ep(1, { songId: 7, durationSec: 1809, enclosureUrl: "https://cdn.example.com/1.mp3" })],
+      [ep(1, { durationSec: null, enclosureUrl: "https://cdn.example.com/1.mp3" }), ep(2)]
+    );
+    expect(next[0].songId).toBe(7);
+    expect(next[0].durationSec).toBe(1809);
+    expect(next[1].durationSec).toBe(60);
+  });
+
+  it("window merge does not drop probed duration on a 200 refresh", () => {
+    const prev = [ep(1, { durationSec: 1809, enclosureUrl: "https://cdn.example.com/1.mp3" })];
+    const incoming = [ep(1, { durationSec: null, enclosureUrl: "https://cdn.example.com/1.mp3" })];
+    const merged = mergeEpisodeIndex(prev, incoming, { mode: "window", windowSize: 10 });
+    expect(merged.episodes[0].durationSec).toBe(1809);
+  });
+
   it("clears a stuck running status after it goes stale", () => {
     const fresh = parseStaleHistoryIndex("running", Date.now(), Date.now(), 1000);
     expect(fresh.status).toBe("running");
@@ -179,5 +196,75 @@ describe("uniqueEpisodes / alias collapse", () => {
     // same guid g-3 → one row
     const merged = mergeEpisodeIndex([], dup, { mode: "window", windowSize: 10 });
     expect(merged.episodes.map((e) => e.guid)).toEqual(["g-3", "g-2"]);
+  });
+
+  it("collapses same-title same-pubDate clones with different guid and enclosure", () => {
+    const clones = [
+      ep(8, {
+        title: "最近半年，我被播客吓到了",
+        guid: "g-a",
+        enclosureUrl: "https://cdn-a.example.com/a.mp3",
+        dedupKey: "d-a",
+        pubDateMs: 1_700_000_000_000,
+        durationSec: 240,
+      }),
+      ep(9, {
+        title: "最近半年，我被播客吓到了",
+        guid: "g-b",
+        enclosureUrl: "https://cdn-b.example.com/b.mp3",
+        dedupKey: "d-b",
+        pubDateMs: 1_700_000_000_000,
+        durationSec: 240,
+      }),
+    ];
+    const merged = mergeEpisodeIndex([], clones, { mode: "window", windowSize: 10 });
+    expect(merged.episodes).toHaveLength(1);
+    expect(merged.episodes[0].title).toBe("最近半年，我被播客吓到了");
+  });
+
+  it("collapses same-title clones even when pubDateMs differs by hours on the same UTC day", () => {
+    const clones = [
+      ep(8, {
+        title: "Ezra Collective: 爵士乐里生长出灵魂的圣殿",
+        guid: "g-a",
+        enclosureUrl: "https://cdn-a.example.com/a.mp3",
+        dedupKey: "d-a",
+        pubDateMs: Date.UTC(2026, 11, 8, 2, 0, 0),
+        durationSec: 3534,
+      }),
+      ep(9, {
+        title: "Ezra Collective: 爵士乐里生长出灵魂的圣殿",
+        guid: "g-b",
+        enclosureUrl: "https://cdn-b.example.com/b.mp3",
+        dedupKey: "d-b",
+        pubDateMs: Date.UTC(2026, 11, 8, 14, 0, 0),
+        durationSec: 3534,
+      }),
+    ];
+    const merged = mergeEpisodeIndex([], clones, { mode: "window", windowSize: 10 });
+    expect(merged.episodes).toHaveLength(1);
+  });
+
+  it("keeps same-title episodes on different UTC days", () => {
+    const eps = [
+      ep(8, {
+        title: "每日新闻",
+        guid: "g-today",
+        enclosureUrl: "https://cdn.example.com/today.mp3",
+        dedupKey: "d-today",
+        pubDateMs: Date.UTC(2026, 11, 9),
+        durationSec: 1800,
+      }),
+      ep(9, {
+        title: "每日新闻",
+        guid: "g-yesterday",
+        enclosureUrl: "https://cdn.example.com/yesterday.mp3",
+        dedupKey: "d-yesterday",
+        pubDateMs: Date.UTC(2026, 11, 8),
+        durationSec: 1800,
+      }),
+    ];
+    const merged = mergeEpisodeIndex([], eps, { mode: "window", windowSize: 10 });
+    expect(merged.episodes).toHaveLength(2);
   });
 });

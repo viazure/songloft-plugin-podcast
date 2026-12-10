@@ -336,7 +336,7 @@ describe("play events (P1)", () => {
     expect((await lookupSongMapping(99))?.guid).toBe("ep-99");
   });
 
-  it("marks completed on finish and auto-removes from「播客」", async () => {
+  it("marks completed on finish and does not remove from「播客」", async () => {
     await handlePlayEvent({
       type: "play",
       song: { id: 99, title: "Ep", artist: "Show" },
@@ -351,7 +351,7 @@ describe("play events (P1)", () => {
     });
     const p = await getProgress("https://pod.example/feed.xml", "ep-99");
     expect(p?.completed).toBe(true);
-    expect(removedIds).toEqual([99]);
+    expect(removedIds).toEqual([]);
   });
 
   it("trusts miot / songloft-player; rejects landing_failed / empty finish", async () => {
@@ -376,7 +376,7 @@ describe("play events (P1)", () => {
     expect(await loadHistory()).toEqual([]);
   });
 
-  it("marks completed on miot finish and auto-removes from「播客」", async () => {
+  it("marks completed on miot finish and does not remove from「播客」", async () => {
     await handlePlayEvent({
       type: "play",
       song: { id: 99, title: "Ep", artist: "Show" },
@@ -391,7 +391,43 @@ describe("play events (P1)", () => {
     });
     const p = await getProgress("https://pod.example/feed.xml", "ep-99");
     expect(p?.completed).toBe(true);
-    expect(removedIds).toEqual([99]);
+    expect(removedIds).toEqual([]);
+  });
+
+  it("near-end advance marks completed without dropping the playlist row", async () => {
+    const songs = bag.__songs as Record<number, unknown>;
+    songs[100] = {
+      id: 100,
+      title: "Next",
+      artist: "Show",
+      source_data: JSON.stringify({
+        feedUrl: "https://pod.example/feed.xml",
+        guid: "ep-100",
+        enclosureUrl: "https://cdn/b.mp3",
+      }),
+    };
+    await handlePlayEvent({
+      type: "play",
+      song: { id: 99, title: "Ep", artist: "Show" },
+      source: "songloft-player",
+      timestamp: 1000,
+    });
+    await upsertProgress({
+      feedUrl: "https://pod.example/feed.xml",
+      guid: "ep-99",
+      positionSec: 59,
+      durationSec: 60,
+      lastSongId: 99,
+    });
+    await handlePlayEvent({
+      type: "play",
+      song: { id: 100, title: "Next", artist: "Show" },
+      source: "songloft-player",
+      timestamp: 8000,
+    });
+    const p = await getProgress("https://pod.example/feed.xml", "ep-99");
+    expect(p?.completed).toBe(true);
+    expect(removedIds).toEqual([]);
   });
 
   it("finish ledger gate blocks writes until enabled", async () => {

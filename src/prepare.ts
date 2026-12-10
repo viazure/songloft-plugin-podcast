@@ -9,8 +9,10 @@ import { episodeDedupKey } from "./dedup";
 import { normalizeFeedUrl } from "./hash";
 import {
   appendLog,
+  defaultHistoryIndexFields,
   episodeIdentityKey,
   getSubscription,
+  loadSubscriptions,
   sanitizeReason,
   upsertSubscription,
   type EpisodeSummary,
@@ -50,24 +52,174 @@ export type PrepareFail = {
 
 export type PrepareResult = PrepareOk | PrepareFail;
 
+export type PrepareInput = {
+  subscriptionId?: string;
+  guid?: string;
+  dedupKey?: string;
+  enclosureUrl?: string;
+  feedUrl?: string;
+  songId?: number;
+};
+
+function asPositiveSongId(raw: unknown): number | null {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function findEpisode(
   sub: Subscription,
-  opts: { guid?: string; dedupKey?: string; enclosureUrl?: string }
+  opts: { guid?: string; dedupKey?: string; enclosureUrl?: string; songId?: number }
 ): EpisodeSummary | null {
   const guid = opts.guid != null ? String(opts.guid) : "";
   const dedupKey = opts.dedupKey != null ? String(opts.dedupKey) : "";
   const enc = opts.enclosureUrl != null ? String(opts.enclosureUrl).trim() : "";
-  return (
-    sub.episodes.find((ep) => {
-      if (dedupKey && ep.dedupKey === dedupKey) return true;
-      if (guid) {
-        const id = episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl);
-        if (id.guid === guid || ep.guid === guid) return true;
+  const hit = sub.episodes.find((ep) => {
+    if (dedupKey && ep.dedupKey === dedupKey) return true;
+    if (guid) {
+      const id = episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl);
+      if (id.guid === guid || ep.guid === guid) return true;
+    }
+    if (enc && ep.enclosureUrl === enc) return true;
+    return false;
+  });
+  if (hit) return hit;
+  const songId = asPositiveSongId(opts.songId);
+  if (songId == null) return null;
+  return sub.episodes.find((ep) => ep.songId === songId) || null;
+}
+
+function sameFeed(a: string, b: string): boolean {
+  const left = normalizeFeedUrl(a) || String(a || "").trim();
+  const right = normalizeFeedUrl(b) || String(b || "").trim();
+  return !!left && left === right;
+}
+
+async function resolveSubscriptionAndEpisode(
+  opts: PrepareInput
+): Promise<{ sub: Subscription | null; ep: EpisodeSummary | null }> {
+  const all = await loadSubscriptions();
+  const tried = new Set<string>();
+  const candidates: Subscription[] = [];
+
+  const subscriptionId = typeof opts.subscriptionId === "string" ? opts.subscriptionId.trim() : "";
+  if (subscriptionId) {
+    const byId =
+      all.find((s) => s.id === subscriptionId) || (await getSubscription(subscriptionId));
+    if (byId) {
+      candidates.push(byId);
+      tried.add(byId.id);
+    }
+  }
+
+  const feedUrl = typeof opts.feedUrl === "string" ? opts.feedUrl.trim() : "";
+  if (feedUrl) {
+    for (const sub of all) {
+      if (tried.has(sub.id)) continue;
+      if (sameFeed(sub.url, feedUrl)) {
+        candidates.push(sub);
+        tried.add(sub.id);
       }
-      if (enc && ep.enclosureUrl === enc) return true;
-      return false;
-    }) || null
-  );
+    }
+  }
+
+  for (const sub of candidates) {
+    const ep = findEpisode(sub, opts);
+    if (ep) return { sub, ep };
+  }
+
+  const songId = asPositiveSongId(opts.songId);
+  if (songId != null) {
+    const pool = candidates.length ? candidates : all;
+    for (const sub of pool) {
+      const ep = sub.episodes.find((e) => e.songId === songId) || null;
+      if (ep) return { sub, ep };
+    }
+  }
+
+  return { sub: candidates[0] || null, ep: null };
+}
+
+function enclosureFromSong(song: Song | null | undefined): string {
+  const sd = parseSourceData((song as (Song & { source_data?: unknown }) | null | undefined)?.source_data);
+  return sd && typeof sd.enclosureUrl === "string" ? sd.enclosureUrl.trim() : "";
+}
+
+function stubSubscription(opts: PrepareInput, song: Song, episode: EpisodeSummary): Subscription {
+  const sd = parseSourceData((song as Song & { source_data?: unknown }).source_data);
+  const feedId = sd && typeof sd.feedId === "string" ? sd.feedId.trim() : "";
+  const feedUrl =
+    (typeof opts.feedUrl === "string" && opts.feedUrl.trim()) ||
+    (sd && typeof sd.feedUrl === "string" ? sd.feedUrl : "") ||
+    "";
+  return {
+    id: (typeof opts.subscriptionId === "string" && opts.subscriptionId.trim()) || feedId || "unknown",
+    url: feedUrl,
+    title: song.album || song.artist || "Podcast",
+    author: song.artist || null,
+    description: null,
+    coverUrl: song.cover_url || null,
+    createdAt: 0,
+    updatedAt: 0,
+    lastSuccessAt: null,
+    lastError: null,
+    lastSkippedNonAudio: 0,
+    episodeCount: 1,
+    truncated: false,
+    ...defaultHistoryIndexFields(),
+    episodes: [episode],
+  };
+}
+
+function episodeFromExistingSong(opts: PrepareInput, song: Song): EpisodeSummary {
+  const sd = parseSourceData((song as Song & { source_data?: unknown }).source_data);
+  const guid =
+    (typeof opts.guid === "string" && opts.guid.trim()) ||
+    (sd && typeof sd.guid === "string" ? sd.guid.trim() : "") ||
+    null;
+  const duration =
+    typeof song.duration === "number" && Number.isFinite(song.duration) && song.duration > 0
+      ? song.duration
+      : null;
+  const cover =
+    (typeof song.cover_url === "string" && song.cover_url) ||
+    (sd && typeof sd.coverUrl === "string" ? sd.coverUrl : null) ||
+    null;
+  return {
+    title: song.title || "Untitled",
+    guid,
+    guidSource: "rss",
+    pubDate: sd && typeof sd.pubDate === "string" ? sd.pubDate : null,
+    pubDateMs: null,
+    durationSec: duration,
+    coverUrl: cover,
+    enclosureUrl: enclosureFromSong(song) || (typeof opts.enclosureUrl === "string" ? opts.enclosureUrl : ""),
+    dedupKey: typeof opts.dedupKey === "string" ? opts.dedupKey : "",
+    songId: song.id,
+  };
+}
+
+async function tryReuseExistingSong(
+  opts: PrepareInput,
+  songsApi: SongsApi,
+  sub: Subscription | null
+): Promise<PrepareOk | null> {
+  const songId = asPositiveSongId(opts.songId);
+  if (songId == null || typeof songsApi.getById !== "function") return null;
+  try {
+    const existing = await songsApi.getById(songId);
+    const enc = enclosureFromSong(existing) || (typeof opts.enclosureUrl === "string" ? opts.enclosureUrl.trim() : "");
+    if (!songHasResolvableSource(existing, enc)) return null;
+    const episode = episodeFromExistingSong(opts, existing);
+    return {
+      ok: true,
+      songId,
+      created: false,
+      episode,
+      subscription: sub || stubSubscription(opts, existing, episode),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseSourceData(raw: unknown): Record<string, unknown> | null {
@@ -129,21 +281,24 @@ function toCreateInput(sub: Subscription, ep: EpisodeSummary) {
 
 /**
  * Prepare one episode: songs.create → cache songId on subscription episode index.
+ *
+ * History / host-bar rows may only have feedUrl+guid+songId. If the episode has
+ * already dropped out of the RSS window, reuse the existing host song instead
+ * of failing with「剧集不存在」.
  */
-export async function prepareEpisode(
-  opts: {
-    subscriptionId: string;
-    guid?: string;
-    dedupKey?: string;
-    enclosureUrl?: string;
-  },
-  songsApi: SongsApi
-): Promise<PrepareResult> {
-  const sub = await getSubscription(opts.subscriptionId);
-  if (!sub) return { ok: false, reason: "订阅不存在", code: "not_found" };
+export async function prepareEpisode(opts: PrepareInput, songsApi: SongsApi): Promise<PrepareResult> {
+  const { sub, ep } = await resolveSubscriptionAndEpisode(opts);
+  if (!sub) {
+    const reused = await tryReuseExistingSong(opts, songsApi, null);
+    if (reused) return reused;
+    return { ok: false, reason: "订阅不存在", code: "not_found" };
+  }
 
-  const ep = findEpisode(sub, opts);
-  if (!ep) return { ok: false, reason: "剧集不存在", code: "not_found" };
+  if (!ep) {
+    const reused = await tryReuseExistingSong(opts, songsApi, sub);
+    if (reused) return reused;
+    return { ok: false, reason: "剧集不存在", code: "not_found" };
+  }
   if (!ep.enclosureUrl) return { ok: false, reason: "缺少音频地址", code: "no_enclosure" };
 
   if (typeof ep.songId === "number" && Number.isFinite(ep.songId)) {
@@ -176,6 +331,8 @@ export async function prepareEpisode(
     const song = Array.isArray(batch) ? batch[0] : null;
     const songId = song && typeof song.id === "number" ? song.id : null;
     if (songId == null) {
+      const reused = await tryReuseExistingSong(opts, songsApi, sub);
+      if (reused) return reused;
       return { ok: false, reason: "入库未返回 songId", code: "create_failed" };
     }
 
@@ -197,6 +354,8 @@ export async function prepareEpisode(
       subscription: next,
     };
   } catch (e) {
+    const reused = await tryReuseExistingSong(opts, songsApi, sub);
+    if (reused) return reused;
     const reason = sanitizeReason(e);
     await appendLog("error", `准备音频失败 ${sub.title}/${ep.title}: ${reason}`);
     return { ok: false, reason, code: "create_failed" };
@@ -205,12 +364,7 @@ export async function prepareEpisode(
 
 /** Prepare many episodes; continues on individual failures. */
 export async function prepareEpisodes(
-  items: Array<{
-    subscriptionId: string;
-    guid?: string;
-    dedupKey?: string;
-    enclosureUrl?: string;
-  }>,
+  items: Array<PrepareInput>,
   songsApi: SongsApi
 ): Promise<{
   ok: boolean;
@@ -222,7 +376,7 @@ export async function prepareEpisodes(
   let allOk = true;
   for (const item of items) {
     const r = await prepareEpisode(item, songsApi);
-    results.push({ ...r, subscriptionId: item.subscriptionId });
+    results.push({ ...r, subscriptionId: item.subscriptionId || "" });
     if (r.ok) songIds.push(r.songId);
     else allOk = false;
   }

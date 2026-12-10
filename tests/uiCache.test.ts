@@ -134,11 +134,19 @@ describe("uiCache feed refresh policy", () => {
     );
     expect(changed).toBe(true);
     expect(patch.recent).toEqual([{ title: "cached" }]);
-    expect(patch.queueSongs).toEqual([{ id: 1 }]);
+    expect(patch.queueSongs).toBeUndefined();
     expect(patch.queueMeta).toEqual({ playlistId: 2 });
     // Intentional clears must not be resurrected from the soft-reload snapshot.
     expect(patch.favorites).toBeUndefined();
     expect(patch.history).toBeUndefined();
+  });
+
+  it("persists an empty「播客」list so another client cannot resurrect old rows", () => {
+    const store = memoryStore();
+    saveUiCache({ queueSongs: [{ id: 1 }], feedSyncedAt: 1 }, store as unknown as Storage, 1);
+    saveUiCache({ queueSongs: [] }, store as unknown as Storage, 2);
+    const loaded = loadUiCache(store as unknown as Storage);
+    expect(loaded?.queueSongs).toEqual([]);
   });
 
   it("slims showNote bodies and caps list length", () => {

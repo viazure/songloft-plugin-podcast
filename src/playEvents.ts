@@ -3,11 +3,12 @@
  *
  * PlayEvent carries only play | finish | skip + song id — no continuous
  * position stream. Mid-track position still comes from the plugin page
- * (Host.onStateChange → /api/progress). With the `events` permission we can
- * still record history / mark completed when the user plays from the host
- * queue or bottom bar without the plugin UI open.
+ * (Host.onStateChange → /api/progress). onPlayEvent (host ≥ 2.8.2) still
+ * records history / marks completed when the user plays from the host queue
+ * or bottom bar without the plugin UI open. No `events` permission is required
+ * (plugin-toolchain#10).
  *
- * Without `events`, only in-page play/queue paths write history (see settings).
+ * If the host lacks onPlayEvent, only in-page play/queue paths write history.
  *
  * Finish → ledger write uses `FINISH_LEDGER_WRITE` (default on) plus a
  * source blacklist (`landing_failed` / empty). Mid-track seconds still rely
@@ -17,7 +18,6 @@
 import type { PlayEvent } from "@songloft/plugin-sdk";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
 import { usableCoverUrl } from "./coverUrl";
-import { removeFromPodcastQueue } from "./podcastQueue";
 import { resumeSeekSec } from "./progressMath";
 import {
   getProgress,
@@ -123,7 +123,8 @@ function dedupe(key: DedupeKey, now: number): boolean {
 }
 
 /**
- * Trusted finishes may auto-complete (completed + full duration + drop from「播客」).
+ * Trusted finishes may auto-complete (completed + full duration). Playlist
+ * membership is left alone —「移除已听完」is the only cleanup path.
  * Allow miot (speaker natural end) and official-client sources.
  * Reject empty source and landing_failed / other pseudo-finish labels — never
  * blanket-reject source=miot.
@@ -136,7 +137,7 @@ export function isTrustedFinishSource(source: unknown): boolean {
   return true;
 }
 
-/** When the host advances to the next track, complete+drop the previous if near end. */
+/** When the host advances to the next track, mark the previous completed if near end. */
 async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
   const prev = await resolveEpisodeIdentity(prevSongId, { remember: true });
   if (!prev) return;
@@ -157,14 +158,6 @@ async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
     lastSongId: prevSongId,
     lastPlayedAt: Date.now(),
   }).catch(() => {});
-
-  try {
-    await removeFromPodcastQueue(songloft.playlists, [prevSongId]);
-  } catch (e) {
-    songloft.log.warn(
-      `[podcast] advance auto-remove songId=${prevSongId} failed: ${String(e ?? "")}`
-    );
-  }
 }
 
 async function applyPlay(songId: number, at: number): Promise<void> {
@@ -266,15 +259,6 @@ async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
     completed: true,
     positionSec: durationSec && durationSec > 0 ? durationSec : undefined,
   }).catch(() => {});
-
-  // Auto-drop from「播客」so users need not tap「移除已听完」after each episode.
-  try {
-    await removeFromPodcastQueue(songloft.playlists, [songId]);
-  } catch (e) {
-    songloft.log.warn(
-      `[podcast] finish auto-remove songId=${songId} failed: ${String(e ?? "")}`
-    );
-  }
 }
 
 async function applySkip(songId: number): Promise<void> {
@@ -323,7 +307,7 @@ export function subscribePlayEvents(): boolean {
     .events;
   if (!events || typeof events.onPlayEvent !== "function") {
     songloft.log.info(
-      "[podcast] songloft.events unavailable — history/progress only from plugin page (no events permission or host too old)"
+      "[podcast] songloft.events unavailable — history/progress only from plugin page (host too old or events API missing)"
     );
     return false;
   }

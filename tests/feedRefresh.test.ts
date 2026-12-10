@@ -12,6 +12,7 @@ import {
   onFeedRefreshState,
   runFeedRefresh,
   runFeedRefreshOne,
+  formatRefreshHint,
   waitUntilFullRefreshIdle,
   waitUntilSubscriptionRefreshIdle,
 } from "../ui/lib/feedRefresh.js";
@@ -260,6 +261,41 @@ describe("applyRefreshButtonBusy", () => {
     expect(btn.disabled).toBe(false);
     expect(btn.hasAttribute("aria-busy")).toBe(false);
     expect(String(btn.innerHTML)).toMatch(/rotateCcw/);
+  });
+});
+
+describe("formatRefreshHint", () => {
+  it("names the show currently being fetched", () => {
+    expect(
+      formatRefreshHint({
+        refreshActive: [{ title: "Hacker News 每日播报" }],
+        refreshCompletedCount: 0,
+        refreshTotalCount: 12,
+      })
+    ).toBe("正在获取「Hacker News 每日播报」更新（1/12）");
+  });
+});
+
+describe("waitUntilFullRefreshIdle onStatus", () => {
+  it("notifies each poll so the recent list can paint incrementally", async () => {
+    let n = 0;
+    const api = {
+      status: vi.fn(async () => {
+        n += 1;
+        return {
+          refreshBusy: n < 2,
+          refreshFull: n < 2,
+          refreshOneIds: n < 2 ? ["a"] : [],
+          refreshActive: n < 2 ? [{ id: "a", title: "Show A" }] : [],
+          refreshCompletedCount: n < 2 ? 0 : 1,
+          refreshTotalCount: 1,
+        };
+      }),
+    };
+    const onStatus = vi.fn();
+    const wait = await waitUntilFullRefreshIdle(api, { pollMs: 1, timeoutMs: 1000, onStatus });
+    expect(wait.timedOut).toBe(false);
+    expect(onStatus).toHaveBeenCalled();
   });
 });
 

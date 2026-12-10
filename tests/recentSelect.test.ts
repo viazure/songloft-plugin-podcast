@@ -129,4 +129,102 @@ describe("dedupeRecentRows", () => {
     expect(dedupeRecentRows(rows)).toHaveLength(1);
     expect(dedupeRecentRows(rows)[0].subscriptionId).toBe("http");
   });
+
+  it("collapses same-show clones that only differ by guid and enclosure", () => {
+    const rows = [
+      {
+        feedUrl: "https://catcher.fm/feed.xml",
+        subscriptionId: "a",
+        showTitle: "天才捕手FM-最带劲的职业故事",
+        sortMs: 2,
+        episode: {
+          title: "最近半年，我被播客吓到了",
+          guid: "guid-1",
+          enclosureUrl: "https://cdn1.example/one.mp3",
+          pubDateMs: 1000,
+          durationSec: 240,
+        },
+      },
+      {
+        feedUrl: "https://www.xiaoyuzhoufm.com/podcast/catcher",
+        subscriptionId: "b",
+        showTitle: "天才捕手FM-最带劲的职业故事",
+        sortMs: 1,
+        episode: {
+          title: "最近半年，我被播客吓到了",
+          guid: "guid-2",
+          enclosureUrl: "https://cdn2.example/two.mp3",
+          pubDateMs: 1000,
+          durationSec: 240,
+        },
+      },
+    ];
+    const out = dedupeRecentRows(rows);
+    expect(out).toHaveLength(1);
+    expect(out[0].subscriptionId).toBe("a");
+  });
+
+  it("collapses same-show same-title clones even when duration is missing on one row", () => {
+    const rows = [
+      {
+        feedUrl: "https://keychange.xyz/feed/audio.xml",
+        subscriptionId: "a",
+        showTitle: "周末变奏 Key Change",
+        sortMs: 2,
+        episode: {
+          title: "Ezra Collective: 爵士乐里生长出灵魂的圣殿",
+          guid: "g-1",
+          enclosureUrl: "https://cdn1.example/one.mp3",
+          pubDateMs: 1000,
+          durationSec: 3534,
+        },
+      },
+      {
+        feedUrl: "https://keychange.xyz/feed/audio.xml",
+        subscriptionId: "a",
+        showTitle: "周末变奏 Key Change",
+        sortMs: 1,
+        episode: {
+          title: "Ezra Collective: 爵士乐里生长出灵魂的圣殿",
+          guid: "g-2",
+          enclosureUrl: "https://cdn2.example/two.mp3",
+          pubDateMs: 1001,
+          durationSec: null,
+        },
+      },
+    ];
+    expect(dedupeRecentRows(rows)).toHaveLength(1);
+  });
+
+  it("keeps same-show same-title episodes on different days", () => {
+    const rows = [
+      {
+        feedUrl: "https://news.example/feed.xml",
+        subscriptionId: "a",
+        showTitle: "每日新闻",
+        sortMs: 2,
+        episode: {
+          title: "每日新闻",
+          guid: "g-today",
+          enclosureUrl: "https://cdn.example/today.mp3",
+          pubDateMs: Date.UTC(2026, 11, 9),
+          durationSec: 1800,
+        },
+      },
+      {
+        feedUrl: "https://news.example/feed.xml",
+        subscriptionId: "a",
+        showTitle: "每日新闻",
+        sortMs: 1,
+        episode: {
+          title: "每日新闻",
+          guid: "g-yesterday",
+          enclosureUrl: "https://cdn.example/yesterday.mp3",
+          pubDateMs: Date.UTC(2026, 11, 8),
+          durationSec: 1800,
+        },
+      },
+    ];
+    expect(dedupeRecentRows(rows)).toHaveLength(2);
+  });
 });

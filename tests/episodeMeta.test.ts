@@ -56,6 +56,8 @@ describe("episodeMeta", () => {
     expect(next.title).toBe(TITLE);
     expect(next.showTitle).toBe("三五环");
     expect(next.coverUrl).toBe("https://cdn/ep.jpg");
+    expect(next.subscriptionId).toBe("san");
+    expect(next.dedupKey).toBe("dk");
     expect(entry.title).toBe("Untitled");
   });
 

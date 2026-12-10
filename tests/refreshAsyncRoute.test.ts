@@ -26,6 +26,9 @@ function installStorage(initial: Bag = {}) {
       async list() {
         return [];
       },
+      async getSongs() {
+        return [];
+      },
     },
   };
   return bag;
@@ -72,6 +75,10 @@ describe("async POST /api/refresh", () => {
     expect(typeof status.json.refreshBusy).toBe("boolean");
     expect(typeof status.json.refreshFull).toBe("boolean");
     expect(Array.isArray(status.json.refreshOneIds)).toBe(true);
+    expect(Array.isArray(status.json.refreshActive)).toBe(true);
+    expect(typeof status.json.queueMembersRev).toBe("number");
+    expect(typeof status.json.playlistSongsChangeActive).toBe("boolean");
+    expect(status.json.queueSignature === null || typeof status.json.queueSignature === "string").toBe(true);
   });
 
   it("joins a second refresh into the in-flight full job instead of 409", async () => {

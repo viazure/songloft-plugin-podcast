@@ -84,5 +84,7 @@ export function enrichHistoryEntry(entry, subs) {
   if ((next.durationSec == null || next.durationSec <= 0) && meta.durationSec) {
     next.durationSec = meta.durationSec;
   }
+  if (!next.subscriptionId && meta.subscriptionId) next.subscriptionId = meta.subscriptionId;
+  if (!next.dedupKey && meta.dedupKey) next.dedupKey = meta.dedupKey;
   return next;
 }

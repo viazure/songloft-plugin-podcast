@@ -17,6 +17,7 @@ export type CapEpisode = {
   pubDateMs?: number | null;
   title?: string | null;
   pubDate?: string | null;
+  durationSec?: number | null;
 };
 
 
@@ -38,13 +39,57 @@ export function episodeEnclosureKey(ep: CapEpisode): string {
   return k ? `e:${k}` : "";
 }
 
+function normalizedEpisodeTitle(title: string | null | undefined): string {
+  const t = String(title || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!t || t === "untitled") return "";
+  return t;
+}
+
+/**
+ * Same-feed RSS clones often keep the title and pubDate but mint a new guid
+ * and a second enclosure. Collapse those on title+pubDate so「最近更新」
+ * does not show the same card twice.
+ */
+export function episodeTitleDateKey(ep: CapEpisode): string {
+  const title = normalizedEpisodeTitle(ep.title);
+  if (!title) return "";
+  if (typeof ep.pubDateMs === "number" && Number.isFinite(ep.pubDateMs) && ep.pubDateMs > 0) {
+    return `td:${title}::${Math.floor(ep.pubDateMs / 86_400_000)}`;
+  }
+  return "";
+}
+
+/**
+ * Same-feed clones that share a title and duration but mint a new guid.
+ * When pubDate is known, bucket by UTC day so weekly same-title shows stay distinct.
+ */
+export function episodeTitleDurationKey(ep: CapEpisode): string {
+  const title = normalizedEpisodeTitle(ep.title);
+  const dur =
+    typeof ep.durationSec === "number" && Number.isFinite(ep.durationSec) && ep.durationSec > 0
+      ? Math.round(ep.durationSec)
+      : 0;
+  if (!title || !dur) return "";
+  if (typeof ep.pubDateMs === "number" && Number.isFinite(ep.pubDateMs) && ep.pubDateMs > 0) {
+    return `tn:${title}::${dur}::${Math.floor(ep.pubDateMs / 86_400_000)}`;
+  }
+  return `tn:${title}::${dur}`;
+}
+
 /** All identity aliases used when collapsing duplicate index rows. */
 export function episodeAliasKeys(ep: CapEpisode): string[] {
   const keys = [episodeKey(ep)];
   const g = episodeGuidKey(ep);
   const e = episodeEnclosureKey(ep);
+  const td = episodeTitleDateKey(ep);
+  const tn = episodeTitleDurationKey(ep);
   if (g) keys.push(g);
   if (e) keys.push(e);
+  if (td) keys.push(td);
+  if (tn) keys.push(tn);
   return keys.filter(Boolean);
 }
 

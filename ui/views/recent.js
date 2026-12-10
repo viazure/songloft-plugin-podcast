@@ -1,9 +1,9 @@
 /** 「更新」tab（页内标题「最近更新」）: 订阅频道新上架的单集，不是收听记录. */
 
 import { $, escapeHtml } from "../lib/dom.js";
-import { dateGroupKey } from "../lib/format.js";
+import { dateGroupKey, absoluteCoverUrl } from "../lib/format.js";
 import { getData } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
 import { notify, onQueueChange, reloadRecent, reloadSubs } from "../lib/actions.js";
 import { api } from "../lib/api.js";
 import {
@@ -35,6 +35,8 @@ import { bindRowInteractions } from "./row-events.js";
 let recentShown = 0;
 /** Inline list error (load / refresh); cleared on a successful paint. */
 let recentError = null;
+/** Last identity sequence painted — used to prepend without wiping covers. */
+let lastRecentPainted = [];
 
 /**
  * Stable signature of the「最近更新」list. Queue membership and live
@@ -58,6 +60,34 @@ export function recentListSignature(items) {
       ].join("\t");
     })
     .join("\n");
+}
+
+/** Stable identity for a「最近更新」row (not title/cover, which patch in place). */
+export function recentEpisodeKey(ep) {
+  return `${(ep && ep.feedUrl) || ""}\t${(ep && ep.guid) || ""}`;
+}
+
+/**
+ * How to update an already-painted recent list.
+ * `prepend` = new episodes landed on top of the previous identity sequence.
+ */
+export function planRecentListPatch(prevItems, nextItems) {
+  const prev = Array.isArray(prevItems) ? prevItems : [];
+  const next = Array.isArray(nextItems) ? nextItems : [];
+  if (!next.length) return { kind: "empty", added: [] };
+  if (!prev.length) return { kind: "replace", added: [] };
+  const prevKeys = prev.map(recentEpisodeKey);
+  const nextKeys = next.map(recentEpisodeKey);
+  if (nextKeys.join("\n") === prevKeys.join("\n")) {
+    return { kind: "same-identity", added: [] };
+  }
+  if (
+    prevKeys.length <= nextKeys.length &&
+    nextKeys.slice(nextKeys.length - prevKeys.length).join("\n") === prevKeys.join("\n")
+  ) {
+    return { kind: "prepend", added: next.slice(0, nextKeys.length - prevKeys.length) };
+  }
+  return { kind: "replace", added: [] };
 }
 
 /**
@@ -250,13 +280,113 @@ function trailingLabel(groupEl) {
   return lab ? lab.textContent : "";
 }
 
+function patchRecentCover(row, ep) {
+  const abs = absoluteCoverUrl(ep && ep.coverUrl);
+  const img = row.querySelector("[data-cover]");
+  if (img) {
+    if (abs && img.getAttribute("src") !== abs) img.setAttribute("src", abs);
+    return;
+  }
+  if (!abs) return;
+  const btn = row.querySelector(".cover-btn");
+  if (btn) btn.innerHTML = coverHtml(ep.coverUrl, ep.title || ep.showTitle);
+}
+
+function patchRecentRowChrome(box, items) {
+  const byKey = new Map();
+  box.querySelectorAll("[data-row]").forEach((row) => {
+    const key = `${row.getAttribute("data-feed") || ""}\t${row.getAttribute("data-guid") || ""}`;
+    byKey.set(key, row);
+  });
+  (items || []).forEach((ep, idx) => {
+    const row = byKey.get(recentEpisodeKey(ep));
+    if (!row) return;
+    row.setAttribute("data-idx", String(idx));
+    row.querySelectorAll("[data-idx]").forEach((el) => el.setAttribute("data-idx", String(idx)));
+    const titleBtn = row.querySelector(".ep-title--tap");
+    const title = (ep && ep.title) || "未命名";
+    if (titleBtn && titleBtn.textContent !== title) titleBtn.textContent = title;
+    patchRecentCover(row, ep);
+    const fav = row.querySelector('[data-act="fav"]');
+    if (fav) fav.setAttribute("aria-pressed", ep && ep.favorited ? "true" : "false");
+    const prog = (ep && ep.progress) || null;
+    if (prog) row.setAttribute("data-progress", JSON.stringify(prog));
+    const slot = row.querySelector("[data-prog-slot]");
+    if (slot) slot.innerHTML = progressBadgeHtml(prog, ep && ep.durationSec);
+  });
+}
+
+/**
+ * Insert newly arrived episodes at the top without rebuilding already-painted
+ * rows (covers, scroll,「加载更多」window stay).
+ */
+function prependRecentRows(box, added, allItems) {
+  if (!added.length) return;
+  const qOpts = membershipOpts();
+  const queueIndex = buildQueueIndex(qOpts.queueSongs);
+  const rows = added.map((ep, idx) => ({ ep, idx }));
+  const tmp = document.createElement("div");
+  tmp.innerHTML = groupedHtml(rows, queueIndex, qOpts);
+  bindRowInteractions(tmp, allItems);
+
+  const newGroups = Array.from(tmp.querySelectorAll(".date-group"));
+  const existingFirst = box.querySelector(".date-group");
+  const pager = box.querySelector("#recentPager");
+
+  if (
+    existingFirst &&
+    newGroups.length &&
+    trailingLabel(newGroups[newGroups.length - 1]) === trailingLabel(existingFirst)
+  ) {
+    const merge = newGroups.pop();
+    const cards = Array.from(merge.children).filter(
+      (el) => !(el.classList && el.classList.contains("date-label"))
+    );
+    let anchor = existingFirst.querySelector(".date-label");
+    for (const card of cards) {
+      if (anchor) anchor.after(card);
+      else existingFirst.insertBefore(card, existingFirst.firstChild);
+      anchor = card;
+    }
+  }
+
+  const before = existingFirst || pager || null;
+  for (const group of newGroups) {
+    box.insertBefore(group, before);
+  }
+
+  recentShown += added.length;
+  paintRecentPager(box, allItems.length);
+}
+
 export function renderRecent() {
   const box = $("recentList");
   if (!box) return;
   const items = getData().recent || [];
   const sig = recentListSignature(items);
   if (box.dataset.renderSig === sig && !recentError) {
-    // Signature unchanged: keep DOM (covers, open menus, scroll, paging window).
+    lastRecentPainted = items.slice();
+    return;
+  }
+
+  const plan = planRecentListPatch(lastRecentPainted, items);
+  const hasRows = !!box.querySelector("[data-row]");
+
+  if (plan.kind === "same-identity" && hasRows && !recentError) {
+    box.dataset.renderSig = sig;
+    box.classList.remove("is-skeleton");
+    patchRecentRowChrome(box, items);
+    lastRecentPainted = items.slice();
+    bindRowInteractions(box, items);
+    return;
+  }
+
+  if (plan.kind === "prepend" && hasRows && !recentError) {
+    box.dataset.renderSig = sig;
+    box.classList.remove("is-skeleton");
+    delete box.dataset.bootPending;
+    prependRecentRows(box, plan.added, items);
+    lastRecentPainted = items.slice();
     return;
   }
 
@@ -267,6 +397,7 @@ export function renderRecent() {
   if (!items.length) {
     if (box.dataset.bootPending === "1" && !recentError) return;
     recentShown = 0;
+    lastRecentPainted = [];
     const emptyMsg = recentError
       ? recentError
       : "还没有更新。先在「订阅」里添加频道。";
@@ -278,19 +409,16 @@ export function renderRecent() {
   }
 
   delete box.dataset.bootPending;
-  // Signature change resets to the first page.
+  // Full rebuild (identity reshuffle): reset to the first page.
   if (sigChanged || recentShown <= 0) recentShown = 0;
 
   const qOpts = membershipOpts();
   const queueIndex = buildQueueIndex(qOpts.queueSongs);
   const page = pageEpisodes(items, 0, EPISODE_PAGE_SIZE);
-  // After a soft re-render with the same sig we never reach here; on sig change
-  // always start at page 1. (Load-more grows recentShown without changing sig.)
   const initial = page.items.map((ep, idx) => ({ ep, idx }));
   recentShown = page.nextOffset;
 
   const err = recentError;
-  // A successful paint of real rows clears a stale load/refresh banner.
   recentError = null;
 
   box.innerHTML =
@@ -298,6 +426,7 @@ export function renderRecent() {
     groupedHtml(initial, queueIndex, qOpts) +
     pagerHtml(page.hasMore);
 
+  lastRecentPainted = items.slice();
   bindRowInteractions(box, items);
   bindRecentLoadMore(box);
 }
@@ -334,7 +463,21 @@ export function requestFeedRefresh({ quietBusy = false } = {}) {
     refreshAll: () => wrapRefreshCall(() => api.refreshAll()),
     afterRefresh: async (r) => {
       if (!r || r.noop) return;
-      const wait = await awaitRefreshAccept(r, api);
+      let lastCompleted = -1;
+      const wait = await awaitRefreshAccept(r, api, {
+        onStatus: async (status) => {
+          const completed = Number(status && status.refreshCompletedCount) || 0;
+          if (completed === lastCompleted) return;
+          lastCompleted = completed;
+          if (completed <= 0) return;
+          try {
+            await reloadRecent();
+            renderRecent();
+          } catch (_) {
+            /* next tick retries */
+          }
+        },
+      });
       if (wait.skipped) {
         if (!quietBusy) notify(REFRESH_BUSY_TOAST, "warn");
         return;
@@ -348,6 +491,7 @@ export function requestFeedRefresh({ quietBusy = false } = {}) {
         await reloadSubs();
         markFeedSynced();
         setRecentListError(null);
+        renderRecent();
       } catch (e) {
         if (!quietBusy) {
           notify(humanizeRefreshFailure(e, "刷新后读取更新失败"), "err");

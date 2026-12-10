@@ -4,6 +4,10 @@ import { refreshScheduler } from "./schedule";
 import { loadRefreshSchedule, loadSubscriptions, saveRefreshSchedule } from "./store";
 import { runScheduledRefreshAll } from "./refresh";
 import { subscribePlayEvents, unsubscribePlayEvents } from "./playEvents";
+import {
+  subscribePlaylistSongsChange,
+  unsubscribePlaylistSongsChange,
+} from "./playlistSongsChange";
 import { ensureHostKeepAlive } from "./keepalive";
 
 async function onInit(): Promise<void> {
@@ -17,9 +21,12 @@ async function onInit(): Promise<void> {
   await refreshScheduler.applyState(saved, { rearm: true, persist: false });
 
   // P1: background history/progress when host broadcasts play events.
-  // Without the `events` permission (or on older hosts) this no-ops and only
-  // the plugin page can write play_history / progress.
+  // onPlayEvent needs host ≥ 2.8.2; no `events` permission (plugin-toolchain#10).
   const eventsOk = subscribePlayEvents();
+
+  // #563: elsewhere add/remove on the「播客」playlist → bump queueMembersRev.
+  // Host ≥ 2.13.10; older hosts no-op. Does not recast or touch RSS schedule.
+  const playlistSongsOk = await subscribePlaylistSongsChange();
 
   // Prevent idle unload from dropping play-event subscription (history gaps).
   // Host does not wake onPlayEvent subscribers; keep-alive whitelist is the fix.
@@ -39,7 +46,9 @@ async function onInit(): Promise<void> {
 
   const subs = await loadSubscriptions();
   songloft.log.info(
-    `[podcast] ready; subscriptions=${subs.length}; playEvents=${eventsOk ? "on" : "off"}`
+    `[podcast] ready; subscriptions=${subs.length}; playEvents=${
+      eventsOk ? "on" : "off"
+    }; playlistSongsChange=${playlistSongsOk ? "on" : "off"}`
   );
   if (saved.enabled) {
     songloft.log.info(
@@ -52,6 +61,7 @@ async function onInit(): Promise<void> {
 
 async function onDeinit(): Promise<void> {
   unsubscribePlayEvents();
+  await unsubscribePlaylistSongsChange();
   refreshScheduler.dispose();
   songloft.log.info("[podcast] stopped");
 }
