@@ -2,9 +2,9 @@
  * Speaker-cast helpers.
  *
  * 「播客」is the real playback queue, so a cast is never a separate snapshot
- * table: the server moves the chosen episode to the front of that same playlist
- * and asks the speaker to play it from index 0 in order. The UI only needs the
- * target episode and the current list order for optimistic repainting.
+ * table: the server reads that same playlist, starts on the chosen episode's
+ * own row and never rewrites the saved order. The UI only needs the target
+ * episode and the current list order for the request body.
  */
 
 export function queueSongIds(queueSongs) {
@@ -14,14 +14,16 @@ export function queueSongIds(queueSongs) {
 }
 
 /**
- * Order of the queue after the target is moved to the front (what the speaker
- * will play). Returns the untouched list for an invalid id.
+ * The saved「播客」order, untouched. A cast starts on the target's own row, so
+ * nothing is moved to the front and a missing episode is left for the server
+ * to append.
  */
 export function queueIdsWithFront(queueSongs, songId) {
   const ids = queueSongIds(queueSongs);
   const tid = Number(songId);
   if (!Number.isFinite(tid) || tid <= 0) return ids;
-  return [tid, ...ids.filter((id) => id !== tid)];
+  if (ids.includes(tid)) return ids;
+  return [...ids, tid];
 }
 
 /**
@@ -41,8 +43,8 @@ export function resolveSpeakerCastPlan({ songId, forceSingle, queueSongs } = {})
 
 /**
  * Body for POST /api/cast/miot-playlist.
- * The server always starts at the front of「播客」, so startIndex is only sent
- * when a caller explicitly asks for a different anchor.
+ * The server derives the start row from the saved playlist order, so
+ * startIndex is only sent when a caller explicitly asks for a different anchor.
  */
 export function buildCastMiotPlaylistBody({ deviceId, songIds, startIndex, songId } = {}) {
   const body = {};

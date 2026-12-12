@@ -12,6 +12,11 @@ export interface RssEnclosure {
   length?: number;
 }
 
+export type RssChapter = {
+  startSec: number;
+  title: string;
+};
+
 export interface RssEpisode {
   title: string;
   guid: string | null;
@@ -21,6 +26,8 @@ export interface RssEpisode {
   coverUrl: string | null;
   enclosure: RssEnclosure;
   description: string | null;
+  /** Inline chapters from Podlove / shownote timestamps. */
+  chapters?: RssChapter[];
 }
 
 export interface RssChannel {
@@ -307,6 +314,106 @@ export function parseDuration(raw: string | null | undefined): number | null {
   return null;
 }
 
+const MAX_CHAPTERS = 200;
+const MAX_CHAPTER_TITLE_CHARS = 120;
+
+function normalizeChapterList(list: RssChapter[]): RssChapter[] | undefined {
+  if (!list.length) return undefined;
+  const byStart = new Map<number, RssChapter>();
+  for (const ch of list) {
+    if (!Number.isFinite(ch.startSec) || ch.startSec < 0) continue;
+    const startSec = Math.round(ch.startSec);
+    const titleRaw = String(ch.title || "").trim();
+    const title =
+      titleRaw.length > MAX_CHAPTER_TITLE_CHARS
+        ? titleRaw.slice(0, MAX_CHAPTER_TITLE_CHARS) + "…"
+        : titleRaw || `章节 ${startSec}s`;
+    if (!byStart.has(startSec)) byStart.set(startSec, { startSec, title });
+  }
+  if (!byStart.size) return undefined;
+  return Array.from(byStart.values())
+    .sort((a, b) => a.startSec - b.startSec)
+    .slice(0, MAX_CHAPTERS);
+}
+
+/**
+ * Podlove Simple Chapters (`psc:chapters` / `psc:chapter`).
+ * Prefers namespaced tags; also accepts unprefixed `chapters`/`chapter` with start+title attrs.
+ */
+export function parsePodloveChapters(itemXml: string): RssChapter[] | undefined {
+  const xml = String(itemXml || "");
+  if (!xml) return undefined;
+  const block =
+    tagBody(xml, "psc:chapters") ||
+    tagBody(xml, "chapters") ||
+    null;
+  const scope = block || xml;
+  const chapters: RssChapter[] = [];
+  const re = /<(?:psc:)?chapter\b([^>]*)\/?>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(scope)) !== null) {
+    const attrs = m[1] || "";
+    const startRaw = tagAttr(`<x ${attrs}>`, "start");
+    const titleRaw = tagAttr(`<x ${attrs}>`, "title");
+    const startSec = parseDuration(startRaw);
+    if (startSec == null) continue;
+    const title = titleRaw != null ? decodeEntities(titleRaw).trim() : "";
+    chapters.push({ startSec, title });
+  }
+  return normalizeChapterList(chapters);
+}
+
+/**
+ * Extract line-leading timestamps from shownotes, e.g. `00:12 开场` / `1:02:33 - Intro`.
+ * Requires at least 2 hits so a lone date/time is not treated as chapters.
+ */
+export function extractShowNoteTimestamps(text: string): RssChapter[] | undefined {
+  const raw = String(text || "");
+  if (!raw.trim()) return undefined;
+  // Work on a lightly de-HTML'd plain text so <p>00:12 …</p> still matches.
+  const plain = raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<\/li>/gi, "\n")
+    .replace(/<\/div>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ");
+  const decoded = decodeEntities(plain);
+  const chapters: RssChapter[] = [];
+  const lineRe =
+    /^\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—:、. ]\s*(.+?)\s*$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = lineRe.exec(decoded)) !== null) {
+    const startSec = parseDuration(m[1]);
+    if (startSec == null) continue;
+    let title = String(m[2] || "").trim();
+    title = title.replace(/[。．.！!？?；;，,]+$/u, "").trim();
+    if (!title) continue;
+    chapters.push({ startSec, title });
+  }
+  if (chapters.length < 2) return undefined;
+  return normalizeChapterList(chapters);
+}
+
+/** Merge Podlove chapters with shownote timestamps; Podlove wins on the same startSec. */
+export function mergeEpisodeChapters(
+  podlove: RssChapter[] | undefined,
+  fromNotes: RssChapter[] | undefined
+): RssChapter[] | undefined {
+  const merged: RssChapter[] = [];
+  if (podlove && podlove.length) merged.push(...podlove);
+  if (fromNotes && fromNotes.length) {
+    const seen = new Set(merged.map((c) => c.startSec));
+    for (const ch of fromNotes) {
+      if (seen.has(ch.startSec)) continue;
+      seen.add(ch.startSec);
+      merged.push(ch);
+    }
+  }
+  return normalizeChapterList(merged);
+}
+
 export function parsePubDate(raw: string | null | undefined): number | null {
   if (!raw) return null;
   const ms = Date.parse(raw);
@@ -434,6 +541,10 @@ function parseItem(itemXml: string, channelCover: string | null): {
   const durationRaw = textField(itemXml, ["itunes:duration"]);
   const cover = extractImage(itemXml) || channelCover;
   const description = extractShowNote(itemXml);
+  const chapters = mergeEpisodeChapters(
+    parsePodloveChapters(itemXml),
+    extractShowNoteTimestamps(description || "")
+  );
   return {
     episode: {
       title,
@@ -448,6 +559,7 @@ function parseItem(itemXml: string, channelCover: string | null): {
         length: pick.enclosure.length,
       },
       description,
+      ...(chapters && chapters.length ? { chapters } : {}),
     },
     skippedVideo: false,
     skippedNone: false,

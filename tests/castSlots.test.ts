@@ -12,9 +12,9 @@ import {
   executionKeyFor,
   isInUseByStatus,
   listCastCleanupCandidates,
-  moveEpisodeToFront,
   parseMiotGroups,
   parsePlayerStatus,
+  resolveCastStartIndex,
   type CastSlotRuntime,
   type DeviceTarget,
   type MiotGroup,
@@ -128,12 +128,22 @@ function makeRuntime(opts: {
   statuses?: Record<string, PlayerState | null>;
   play?: (playlistId: number, target: DeviceTarget) => Promise<PlayAttempt> | PlayAttempt;
   podcastPlaylistId?: number | null;
-}): CastSlotRuntime & { plays: number[]; playlists: ReturnType<typeof memoryPlaylists> } {
+}): CastSlotRuntime & {
+  plays: number[];
+  playOptions: Array<{ startIndex?: number; songId?: number; playMode?: string }>;
+  playlists: ReturnType<typeof memoryPlaylists>;
+} {
   const devices = opts.devices || [device({ deviceId: "dev1", deviceName: "客厅" })];
   const plays: number[] = [];
-  const runtime: CastSlotRuntime & { plays: number[]; playlists: ReturnType<typeof memoryPlaylists> } = {
+  const playOptions: Array<{ startIndex?: number; songId?: number; playMode?: string }> = [];
+  const runtime: CastSlotRuntime & {
+    plays: number[];
+    playOptions: Array<{ startIndex?: number; songId?: number; playMode?: string }>;
+    playlists: ReturnType<typeof memoryPlaylists>;
+  } = {
     playlists: opts.playlists,
     plays,
+    playOptions,
     async getWaitlistId() {
       return opts.podcastPlaylistId === undefined ? PODCAST_ID : opts.podcastPlaylistId;
     },
@@ -156,8 +166,9 @@ function makeRuntime(opts: {
       if (Object.prototype.hasOwnProperty.call(map, deviceId)) return map[deviceId];
       return { playlistId: 0, state: "idle" };
     },
-    async play(playlistId, target) {
+    async play(playlistId, target, playOpts) {
       plays.push(playlistId);
+      playOptions.push({ ...(playOpts || {}) });
       if (opts.play) return opts.play(playlistId, target);
       return { ok: true, playIssued: true, uncertain: false };
     },
@@ -221,16 +232,17 @@ describe("group and status parsers", () => {
 });
 
 describe("casting plays the persistent「播客」queue", () => {
-  it("moves the episode to the front and plays that same playlist id", async () => {
+  it("plays the existing playlist from the episode's own row", async () => {
     const playlists = memoryPlaylists([podcastRow([11, 22, 33])]);
     const runtime = makeRuntime({ playlists });
     const result = await executeCastToSpeaker(runtime, { songIds: [33], kind: "one", songId: 33 });
 
     expect(result.ok).toBe(true);
     expect(result.playlistId).toBe(PODCAST_ID);
-    expect(result.orderChanged).toBe(true);
+    expect(result.orderChanged).toBe(false);
     expect(runtime.plays).toEqual([PODCAST_ID]);
-    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([33, 11, 22]);
+    expect(runtime.playOptions).toEqual([{ startIndex: 2, songId: 33, playMode: "order" }]);
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([11, 22, 33]);
   });
 
   it("never creates or refills a separate cast table", async () => {
@@ -242,29 +254,29 @@ describe("casting plays the persistent「播客」queue", () => {
     expect(playlists.calls.filter((c) => c.startsWith("create:"))).toEqual([]);
     expect(playlists.calls.filter((c) => c.startsWith("replace:"))).toEqual([]);
     expect(playlists.calls.filter((c) => c.startsWith("add:"))).toEqual([]);
-    expect(playlists.calls.filter((c) => c.startsWith("reorder:"))).toEqual([
-      `reorder:${PODCAST_ID}:22,11`,
-    ]);
+    expect(playlists.calls.filter((c) => c.startsWith("reorder:"))).toEqual([]);
   });
 
-  it("inserts an episode that is not yet queued at the front", async () => {
+  it("appends an episode that is not yet queued and starts on it", async () => {
     const playlists = memoryPlaylists([podcastRow([11])]);
     const runtime = makeRuntime({ playlists });
     const result = await executeCastToSpeaker(runtime, { songIds: [99], kind: "one", songId: 99 });
 
     expect(result.ok).toBe(true);
-    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([99, 11]);
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([11, 99]);
+    expect(runtime.playOptions).toEqual([{ startIndex: 1, songId: 99, playMode: "order" }]);
     expect(runtime.plays).toEqual([PODCAST_ID]);
   });
 
-  it("casts onto an empty「播客」list by seeding the episode at position 1", async () => {
+  it("casts onto an empty「播客」list by seeding the episode", async () => {
     const playlists = memoryPlaylists([podcastRow([])]);
     const runtime = makeRuntime({ playlists });
     const result = await executeCastToSpeaker(runtime, { songIds: [52], kind: "one", songId: 52 });
 
     expect(result.ok).toBe(true);
-    expect(result.orderChanged).toBe(true);
+    expect(result.orderChanged).toBe(false);
     expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([52]);
+    expect(runtime.playOptions).toEqual([{ startIndex: 0, songId: 52, playMode: "order" }]);
     expect(runtime.plays).toEqual([PODCAST_ID]);
   });
 
@@ -283,16 +295,17 @@ describe("casting plays the persistent「播客」queue", () => {
 
     expect(result.ok).toBe(false);
     expect(result.playIssued).toBe(false);
-    expect(String(result.error || "")).toMatch(/无法把这一集/);
+    expect(String(result.error || "")).toMatch(/没能加入列表/);
     expect(runtime.plays).toEqual([]);
   });
 
-  it("does not reorder when the episode is already first", async () => {
+  it("starts on the requested episode without reordering anything", async () => {
     const playlists = memoryPlaylists([podcastRow([33, 11])]);
     const runtime = makeRuntime({ playlists });
-    const result = await executeCastToSpeaker(runtime, { songIds: [33, 11], kind: "list", songId: 33 });
+    const result = await executeCastToSpeaker(runtime, { songIds: [33, 11], kind: "list", songId: 11 });
     expect(result.orderChanged).toBe(false);
     expect(playlists.calls.some((c) => c.startsWith("reorder:"))).toBe(false);
+    expect(runtime.playOptions).toEqual([{ startIndex: 1, songId: 11, playMode: "order" }]);
     expect(runtime.plays).toEqual([PODCAST_ID]);
   });
 
@@ -336,8 +349,8 @@ describe("casting plays the persistent「播客」queue", () => {
   });
 });
 
-describe("moveEpisodeToFront", () => {
-  it("throws when the host rejects the add instead of pretending nothing changed", async () => {
+describe("resolveCastStartIndex", () => {
+  it("returns -1 when the host rejects the add instead of pretending nothing changed", async () => {
     const playlists = memoryPlaylists([podcastRow([1, 2])]);
     const rejected = {
       ...playlists,
@@ -345,19 +358,27 @@ describe("moveEpisodeToFront", () => {
         return { added: 0, skipped: 1 };
       },
     };
-    await expect(moveEpisodeToFront(rejected, PODCAST_ID, "播客", 9)).rejects.toThrow(
-      /无法把这一集加入「播客」列表/
-    );
+    const plan = await resolveCastStartIndex(rejected, PODCAST_ID, 9);
+    expect(plan.startIndex).toBe(-1);
+    expect(plan.added).toBe(false);
     expect(playlists.calls.some((c) => c.startsWith("reorder:"))).toBe(false);
     expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([1, 2]);
   });
 
-  it("seeds an empty「播客」list so cast can start from position 1", async () => {
+  it("seeds an empty「播客」list so cast can start on that episode", async () => {
     const playlists = memoryPlaylists([podcastRow([])]);
-    const move = await moveEpisodeToFront(playlists, PODCAST_ID, "播客", 42);
-    expect(move.moved).toBe(true);
-    expect(move.songIds).toEqual([42]);
+    const plan = await resolveCastStartIndex(playlists, PODCAST_ID, 42);
+    expect(plan.startIndex).toBe(0);
+    expect(plan.added).toBe(true);
+    expect(plan.songIds).toEqual([42]);
     expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([42]);
+  });
+
+  it("keeps the saved order and reports the target's own index", async () => {
+    const playlists = memoryPlaylists([podcastRow([5, 6, 7])]);
+    const plan = await resolveCastStartIndex(playlists, PODCAST_ID, 6);
+    expect(plan).toEqual({ songIds: [5, 6, 7], startIndex: 1, added: false });
+    expect(playlists.calls.some((c) => c.startsWith("reorder:"))).toBe(false);
   });
 
   it("falls back to replaceSongs when addSongs leaves an empty list unchanged", async () => {
@@ -374,9 +395,9 @@ describe("moveEpisodeToFront", () => {
         playlists.calls.push(`replace:${playlistId}:${songIds.join(",")}`);
       },
     };
-    const move = await moveEpisodeToFront(flaky, PODCAST_ID, "播客", 7);
-    expect(move.moved).toBe(true);
-    expect(move.songIds).toEqual([7]);
+    const plan = await resolveCastStartIndex(flaky, PODCAST_ID, 7);
+    expect(plan.startIndex).toBe(0);
+    expect(plan.added).toBe(true);
     expect(playlists.calls.some((c) => c.startsWith("replace:"))).toBe(true);
   });
 });
@@ -398,7 +419,7 @@ describe("play issuance and concurrency", () => {
     expect(playlists.rows).toHaveLength(1);
   });
 
-  it("says the list order may already have changed when the request was not issued", async () => {
+  it("says the list order is untouched when the request was not issued", async () => {
     const playlists = memoryPlaylists([podcastRow([1, 2])]);
     const runtime = makeRuntime({
       playlists,
@@ -406,9 +427,9 @@ describe("play issuance and concurrency", () => {
     });
     const result = await executeCastToSpeaker(runtime, { songIds: [2], kind: "list", songId: 2 });
     expect(result.ok).toBe(false);
-    expect(result.orderChanged).toBe(true);
-    expect(String(result.error || "")).toContain("列表顺序已调整");
-    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([2, 1]);
+    expect(result.orderChanged).toBe(false);
+    expect(String(result.error || "")).toContain("「播客」列表顺序未改变");
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([1, 2]);
   });
 
   it("keeps uncertain protection after an issued timeout and creates no backup table", async () => {
@@ -422,7 +443,7 @@ describe("play issuance and concurrency", () => {
     expect(result.playIssued).toBe(true);
     expect(result.uncertain).toBe(true);
     expect(String(result.error || "")).toContain("已向音箱发出播放请求，但结果不明确");
-    expect(String(result.error || "")).toContain("列表顺序已调整");
+    expect(String(result.error || "")).toContain("「播客」列表顺序未改变");
     expect(playlists.rows).toHaveLength(1);
   });
 
@@ -455,8 +476,8 @@ describe("play issuance and concurrency", () => {
     expect(second.ok).toBe(true);
     expect(second.playlistId).toBe(PODCAST_ID);
     expect(playlists.rows).toHaveLength(1);
-    // The last cast's episode is at the front, and nothing else was created.
-    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs[0]).toBe(20);
+    // Each cast appended its own episode; the saved order was never rewritten.
+    expect(playlists.rows.find((p) => p.id === PODCAST_ID)?.songs).toEqual([10, 20]);
     expect(targets).toEqual(["devA", "devB"]);
     expect(runtime.plays).toEqual([PODCAST_ID, PODCAST_ID]);
   });

@@ -54,4 +54,38 @@ describe("RefreshScheduler", () => {
     const first = await p1;
     expect(first).toEqual({ skipped: false, result: 1 });
   });
+
+  it("catchUpIfOverdue fires when nextDueAt is past and the timer was lost", async () => {
+    let now = 1_000_000;
+    const timers: Array<{ ms: number; fn: () => void }> = [];
+    const sched = new RefreshScheduler({
+      now: () => now,
+      setTimeout: (fn, ms) => {
+        timers.push({ ms, fn });
+        return timers.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: () => {
+        timers.length = 0;
+      },
+    });
+    const tick = vi.fn(async () => {});
+    sched.setOnTick(tick);
+    await sched.applyState(
+      {
+        enabled: true,
+        intervalHours: 6,
+        lastSuccessAt: now - 8 * 3600 * 1000,
+        nextDueAt: now - 3600 * 1000,
+      },
+      { persist: false, rearm: false }
+    );
+    expect(sched.hasTimer()).toBe(false);
+    expect(sched.catchUpIfOverdue()).toBe("due");
+    expect(timers).toHaveLength(1);
+    expect(timers[0].ms).toBe(0);
+    timers[0].fn();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tick).toHaveBeenCalled();
+  });
 });

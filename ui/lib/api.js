@@ -44,6 +44,8 @@ export const api = {
   saveSettings: (body) => post("/api/settings", body),
 
   listSubscriptions: () => get("/api/subscriptions"),
+  /** One subscription row (no episodes): cheap enough to use for skip settings. */
+  getSubscription: (id) => get(`/api/subscriptions/${enc(id)}`),
   addSubscription: (url) => post("/api/subscriptions", { url }),
   getEpisodes: async (id, opts = {}) => {
     const singlePage = !!(opts && opts.limit != null && opts.follow !== true);
@@ -86,6 +88,8 @@ export const api = {
   batchDeleteSubscriptions: (ids) =>
     post("/api/subscriptions/batch-delete", { ids }),
   updateSubscriptionUrl: (id, url) => put(`/api/subscriptions/${enc(id)}`, { url }),
+  /** Persist skip-intro / skip-outro without refetching the feed. */
+  updateSubscriptionSkip: (id, body) => put(`/api/subscriptions/${enc(id)}`, body),
 
   prepare: (body) => post("/api/episodes/prepare", body),
 
@@ -95,8 +99,6 @@ export const api = {
   queueRemove: (songIds) => post("/api/queue/remove", { songIds }),
   queueRemovePlayed: (body = {}) => post("/api/queue/remove-played", body),
   queueMove: (songId, direction) => post("/api/queue/move", { songId, direction }),
-  /** Move one episode to row 0 of「播客」before a play/cast. */
-  queuePlayFront: (songId) => post("/api/queue/play-front", { songId }),
   queueReorder: (songIds) => post("/api/queue/reorder", { songIds }),
   queueClear: () => post("/api/queue/clear", {}),
   queueAddIds: (songIds) => post("/api/queue/add-ids", { songIds }),

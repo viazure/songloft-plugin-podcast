@@ -18,7 +18,7 @@ import { withStorageLock } from "./store";
 export const CAST_LEDGER_KEY = "cast_playlist_ledger";
 export const CAST_PLAYLIST_DESCRIPTION = "插件历史投放列表（旧版本使用）";
 export const CAST_SHARED_TABLE_DISCLAIMER =
-  "「播客」歌单本身就是播放队列：投放会先把这一集移到它的第一位，再让音箱从第一位按顺序播放。因此列表顺序在播放请求之前就已调整，即使请求失败也不会自动恢复。";
+  "「播客」歌单本身就是播放队列：投放会让音箱从这一集在列表里的位置开始按顺序播放，不会改动你排好的列表顺序。";
 export const CLEANUP_DISCLAIMER =
   "这里列出旧版本留下的历史投放表，可手动清理。引用检测可能不完整。不会自动删除，「播客」歌单不会被列出，也不会被删除。";
 

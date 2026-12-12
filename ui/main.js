@@ -300,6 +300,9 @@ async function init() {
 
   const caps = await Host.getCapabilities();
   actions.setCapabilities(caps);
+  // Load settings before any playback accounting starts: 「播完后从列表移除」is
+  // read from here, and an empty store would silently fall back to its default.
+  await loadSettings();
   if (caps.available && caps.hasPlayer) {
     actions.startProgressTracking();
     try {

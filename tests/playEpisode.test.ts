@@ -30,6 +30,7 @@ vi.mock("../ui/lib/api.js", () => ({
     getProgressOne: vi.fn(async () => ({ ok: true, progress: null })),
     queueReorder: vi.fn(),
     queuePlayFront: (...args: [number]) => queuePlayFront(...args),
+    queueAddIds: vi.fn(async () => ({ ok: true, added: 1 })),
     queue: vi.fn(),
   },
 }));
@@ -39,7 +40,6 @@ import {
   ensureSequentialPlayMode,
   onQueueViewChange,
   playEpisode,
-  playFrontTargetIsFirst,
   replaceQueueAndPlay,
   setCapabilities,
 } from "../ui/lib/actions.js";
@@ -65,7 +65,7 @@ function playingState(songId: number, extra: Record<string, unknown> = {}) {
   };
 }
 
-describe("playEpisode starts from the front of「播客」", () => {
+describe("playEpisode starts from the tapped row without reordering「播客」", () => {
   beforeEach(() => {
     const doc = globalThis as typeof globalThis & { document?: { querySelector: (s: string) => null } };
     if (!doc.document || typeof doc.document.querySelector !== "function") {
@@ -86,29 +86,25 @@ describe("playEpisode starts from the front of「播客」", () => {
   });
 
   afterEach(async () => {
-    // Let a background play-front persist (and its finally) settle between tests.
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
   });
 
-  it("moves the tapped episode to the front, then setQueue at index 0 in order mode", async () => {
+  it("plays from the tapped row and leaves the saved order untouched", async () => {
     host.getState
       .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
+      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [11, 12, 13], current_index: 1 }));
 
     await playEpisode(
       { songId: 12, title: "two", feedUrl: "https://ex/2", guid: "g2", showTitle: "Show" },
       { fromWaitlist: true }
     );
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(12));
 
     expect(host.replaceQueueAndPlay).toHaveBeenCalledTimes(1);
-    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([12, 11, 13], 0, { sourcePlaylistId: 8 });
-    expect(host.replaceQueueAndPlay.mock.invocationCallOrder[0]).toBeLessThan(
-      queuePlayFront.mock.invocationCallOrder[0]
-    );
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([12, 11, 13]);
+    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([11, 12, 13], 1, { sourcePlaylistId: 8 });
+    expect(queuePlayFront).not.toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12, 13]);
     expect(host.setPlayMode).toHaveBeenCalledWith("order");
     expect(host.setPlayMode).not.toHaveBeenCalledWith("autoAdvance");
     expect(host.play).not.toHaveBeenCalled();
@@ -137,18 +133,21 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.replaceQueueAndPlay).toHaveBeenCalled();
   });
 
-  it("behaves the same for a row outside the list (no single-episode fallback)", async () => {
+  it("appends a row outside the list instead of prepending it", async () => {
     host.getState
       .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(99, { queue: [99, 11, 12, 13], current_index: 0 }));
+      .mockResolvedValue(playingState(99, { queue: [11, 12, 13, 99], current_index: 3 }));
 
     await playEpisode({ songId: 99, title: "new", feedUrl: "https://ex/9", guid: "g9" });
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(99));
 
-    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([99, 11, 12, 13], 0, {
+    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([11, 12, 13, 99], 3, {
       sourcePlaylistId: 8,
     });
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)[0]).toBe(99);
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12, 13]);
+    const { api } = await import("../ui/lib/api.js");
+    await vi.waitFor(() =>
+      expect(api.queueAddIds).toHaveBeenCalledWith([99])
+    );
   });
 
   it("does not reorder or play when the user declines single play mode", async () => {
@@ -163,23 +162,22 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.setPlayMode).not.toHaveBeenCalled();
   });
 
-  it("switches single mode to order before moving the episode and playing", async () => {
+  it("switches single mode to order before playing", async () => {
     host.getState
       .mockResolvedValueOnce(idleState({ play_mode: "single" }))
       .mockResolvedValueOnce(idleState({ play_mode: "single" }))
-      .mockResolvedValue(playingState(13, { play_mode: "order", queue: [13, 11, 12], current_index: 0 }));
+      .mockResolvedValue(playingState(13, { play_mode: "order", queue: [11, 12, 13], current_index: 2 }));
 
     await playEpisode({ songId: 13, title: "three" }, { fromWaitlist: true });
 
     expect(uiConfirm).toHaveBeenCalled();
     expect(host.setPlayMode).toHaveBeenCalledWith("order");
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(13));
-    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([13, 11, 12], 0, {
+    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([11, 12, 13], 2, {
       sourcePlaylistId: 8,
     });
   });
 
-  it("does not move or play when the replacement confirm is cancelled", async () => {
+  it("does not play when the replacement confirm is cancelled", async () => {
     // First confirm (replace) declines → nothing may change.
     uiConfirm.mockResolvedValueOnce(false);
     host.getState.mockResolvedValue(playingState(11, { queue: [11], current_index: 0 }));
@@ -249,23 +247,20 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
   });
 
-  it("re-anchors the same episode to the front when it is not row 0", async () => {
-    host.getState
-      .mockResolvedValueOnce({
-        is_playing: true,
-        current_song: { id: 12 },
-        queue: [11, 12, 13],
-        current_index: 1,
-        source_playlist_id: 8,
-      })
-      .mockResolvedValue(playingState(12, { queue: [12, 11, 13], current_index: 0 }));
+  it("does nothing when the tapped episode is the one already playing", async () => {
+    host.getState.mockResolvedValue({
+      is_playing: true,
+      current_song: { id: 12 },
+      queue: [11, 12, 13],
+      current_index: 1,
+      source_playlist_id: 55,
+    });
 
     await playEpisode({ songId: 12, title: "two" });
 
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(12));
-    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([12, 11, 13], 0, {
-      sourcePlaylistId: 8,
-    });
+    expect(queuePlayFront).not.toHaveBeenCalled();
+    expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12, 13]);
   });
 
   it("define ensureSequentialPlayMode and keep replace-from-start on order", async () => {
@@ -297,19 +292,19 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.setPlayMode).toHaveBeenCalledWith("order");
   });
 
-  it("says the list order may already have changed when setQueue throws", async () => {
+  it("says the list order is untouched when setQueue throws", async () => {
     const { toast } = await import("../ui/lib/toast.js");
     host.getState.mockResolvedValue(idleState({ play_mode: "order" }));
     host.replaceQueueAndPlay.mockRejectedValueOnce(new Error("setQueue rejected"));
 
     await playEpisode({ songId: 12, title: "two" });
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(12));
 
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([12, 11, 13]);
+    expect(queuePlayFront).not.toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12, 13]);
     const messages = (toast as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) =>
       String(c[0])
     );
-    expect(messages.some((m) => m.includes("播放请求失败") && m.includes("提前放到第一位"))).toBe(true);
+    expect(messages.some((m) => m.includes("播放请求失败") && m.includes("列表顺序未改"))).toBe(true);
   });
 
   it("never falls back to play(id) when setQueue is unavailable", async () => {
@@ -322,98 +317,34 @@ describe("playEpisode starts from the front of「播客」", () => {
     expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
   });
 
-  it("starts setQueue without waiting for play-front to finish", async () => {
-    let releaseFront: (value?: unknown) => void = () => {};
-    const frontGate = new Promise((resolve) => {
-      releaseFront = resolve;
-    });
-    queuePlayFront.mockImplementation(async (songId: number) => {
-      await frontGate;
-      return {
-        ok: true,
-        moved: true,
-        playlistId: 8,
-        playlistName: "播客",
-        songIds: [Number(songId), 11, 13],
-      };
-    });
-    host.replaceQueueAndPlay.mockImplementation(async () => {
-      expect(queuePlayFront).not.toHaveBeenCalled();
-    });
+  it("does not call the retired play-front route at all", async () => {
     host.getState
       .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
+      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [11, 12, 13], current_index: 1 }));
 
     const done = playEpisode({ songId: 12, title: "two", feedUrl: "https://ex/2", guid: "g2" });
     await vi.waitFor(() => expect(host.replaceQueueAndPlay).toHaveBeenCalledTimes(1));
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([12, 11, 13]);
-
-    // Playback can finish while the write is still in flight.
     await done;
-    expect(queuePlayFront).toHaveBeenCalledWith(12);
-    expect(host.replaceQueueAndPlay.mock.invocationCallOrder[0]).toBeLessThan(
-      queuePlayFront.mock.invocationCallOrder[0]
-    );
 
-    releaseFront();
-    await vi.waitFor(() => expect(queuePlayFront).toHaveReturned());
+    expect(queuePlayFront).not.toHaveBeenCalled();
+    const { api } = await import("../ui/lib/api.js");
+    expect(api.queueAddIds).not.toHaveBeenCalled();
   });
 
-  it("keeps the optimistic pin when play-front returns the old order", async () => {
-    const { toast } = await import("../ui/lib/toast.js");
-    queuePlayFront.mockResolvedValue({
-      ok: true,
-      moved: false,
-      playlistId: 8,
-      playlistName: "播客",
-      songIds: [11, 12, 13],
+  it("adds an episode outside the list once, without reordering the rest", async () => {
+    const { api } = await import("../ui/lib/api.js");
+    (api.queueAddIds as ReturnType<typeof vi.fn>).mockClear();
+    host.getState
+      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
+      .mockResolvedValue(playingState(99, { play_mode: "order", queue: [11, 12, 13, 99], current_index: 3 }));
+
+    await playEpisode({ songId: 99, title: "new", feedUrl: "https://ex/9", guid: "g9" });
+    await vi.waitFor(() => expect(api.queueAddIds).toHaveBeenCalledWith([99]));
+
+    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([11, 12, 13, 99], 3, {
+      sourcePlaylistId: 8,
     });
-    host.getState
-      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
-
-    await playEpisode({ songId: 12, title: "two" });
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(12));
-
-    expect(host.replaceQueueAndPlay).toHaveBeenCalledWith([12, 11, 13], 0, { sourcePlaylistId: 8 });
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([12, 11, 13]);
-    const messages = (toast as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) =>
-      String(c[0])
-    );
-    expect(messages.some((m) => m.includes("未能把这一集写到「播客」列表第一位"))).toBe(true);
-  });
-
-  it("keeps the optimistic pin when play-front throws", async () => {
-    const { toast } = await import("../ui/lib/toast.js");
-    queuePlayFront.mockRejectedValue(new Error("write failed"));
-    host.getState
-      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
-
-    await playEpisode({ songId: 12, title: "two" });
-    await vi.waitFor(() => expect(queuePlayFront).toHaveBeenCalledWith(12));
-
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([12, 11, 13]);
-    const messages = (toast as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) =>
-      String(c[0])
-    );
-    expect(messages.some((m) => m.includes("未能把这一集写到「播客」列表第一位"))).toBe(true);
-  });
-
-  it("re-renders the queue panel when the optimistic pin lands", async () => {
-    const views: number[][] = [];
-    const stop = onQueueViewChange(() => {
-      views.push(getData().queueSongs.map((s: { id: number }) => s.id));
-    });
-    host.getState
-      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
-
-    await playEpisode({ songId: 12, title: "two" });
-    stop();
-
-    expect(views.some((v) => v[0] === 12 && v.length === 3)).toBe(true);
-    expect(host.replaceQueueAndPlay).toHaveBeenCalled();
+    expect(queuePlayFront).not.toHaveBeenCalled();
   });
 
   it("prepares with feedUrl and songId when RSS no longer lists the episode", async () => {
@@ -421,14 +352,7 @@ describe("playEpisode starts from the front of「播客」", () => {
     (api.prepare as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, songId: 77 });
     host.getState
       .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(77, { play_mode: "order", queue: [77], current_index: 0 }));
-    queuePlayFront.mockResolvedValue({
-      ok: true,
-      moved: true,
-      playlistId: 8,
-      playlistName: "播客",
-      songIds: [77],
-    });
+      .mockResolvedValue(playingState(77, { play_mode: "order", queue: [11, 12, 13, 77], current_index: 3 }));
 
     await playEpisode(
       {
@@ -453,10 +377,20 @@ describe("playEpisode starts from the front of「播客」", () => {
     );
   });
 
-  it("playFrontTargetIsFirst rejects a list that does not start with the target", () => {
-    expect(playFrontTargetIsFirst({ ok: true, songIds: [12, 11, 13] }, 12)).toBe(true);
-    expect(playFrontTargetIsFirst({ ok: true, songIds: [11, 12, 13] }, 12)).toBe(false);
-    expect(playFrontTargetIsFirst({ ok: false, songIds: [12] }, 12)).toBe(false);
-    expect(playFrontTargetIsFirst({ ok: true, songIds: [] }, 12)).toBe(false);
+  it("keeps the saved order and starts at the target's index", async () => {
+    const views: number[][] = [];
+    const stop = onQueueViewChange(() => {
+      views.push(getData().queueSongs.map((s: { id: number }) => s.id));
+    });
+    host.getState
+      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
+      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [11, 12, 13], current_index: 1 }));
+
+    await playEpisode({ songId: 12, title: "two" });
+    stop();
+
+    expect(host.replaceQueueAndPlay).toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12, 13]);
+    expect(views.every((v) => v.join(",") === "11,12,13")).toBe(true);
   });
 });

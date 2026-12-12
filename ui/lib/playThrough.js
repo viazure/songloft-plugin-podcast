@@ -1,9 +1,9 @@
 /**
  * Pure helpers for playing an episode from the real「播客」queue.
  *
- * 「播客」is the playback queue itself, not a listen-later plan: starting an
- * episode moves it to position 0 and the host then plays the whole list from
- * the first row. Side effects (host calls, toasts, confirms) stay in actions.js.
+ * 「播客」is the playback queue itself, but its saved order belongs to the user:
+ * starting an episode plays the list from that episode's row and leaves the
+ * order alone. Side effects (host calls, toasts, confirms) stay in actions.js.
  */
 
 export const PLAY_THROUGH_LABEL = "从这一集开始，顺序播完「播客」列表";
@@ -12,7 +12,7 @@ export const SET_QUEUE_UNAVAILABLE =
   "宿主不支持整表播放。请在 Songloft 客户端内打开本插件，或升级宿主后再试。";
 export const PLAY_FROM_START_TITLE = "从列表开头播放";
 export const PLAY_FROM_START_MESSAGE =
-  "会用「播客」列表替换当前正在播放的内容，并从第一首开始。按顺序播到末尾后停止，不循环。";
+  "会用「播客」列表替换当前正在播放的内容，并从第一首开始。列表顺序不变，按顺序播到末尾后停止，不循环。";
 export const PLAY_FROM_START_OK = "开始播放";
 export const SINGLE_MODE_TITLE = "改为顺序播放？";
 export const SINGLE_MODE_MESSAGE =
@@ -20,9 +20,9 @@ export const SINGLE_MODE_MESSAGE =
 export const SINGLE_MODE_OK = "改为顺序播放";
 
 /**
- * The move-to-front happens before the play request, so it can stand even when
- * playback fails. Every user-visible message about playing/casting must say so
- * instead of implying the order only changes when playback succeeds.
+ * Playing never rewrites the saved order. Only a missing episode is appended
+ * (that is a membership write, not a reorder), so every user-visible message
+ * about playing/casting can promise that the existing order stays as it is.
  */
 
 /** Prefer songId, then the host playlist row's `id`. */
@@ -53,9 +53,10 @@ export function readyQueueSongIds(songs) {
 }
 
 /**
- * Full ready-id list for setQueue, with the target moved to the front so the
- * queue starts at index 0. A target that is not in the list is prepended
- * (never appended, never a truncated suffix).
+ * Full ready-id list for setQueue in saved order, plus the index playback
+ * should start from. The persisted「播客」order is never rewritten by playing:
+ * a target already in the list starts where it sits, and a missing target is
+ * appended (never prepended).
  */
 export function queueIdsForStart(songs, targetId) {
   const ids = readyQueueSongIds(songs);
@@ -63,8 +64,9 @@ export function queueIdsForStart(songs, targetId) {
   if (tid == null || !Number.isFinite(tid)) {
     return { ids, startIndex: 0 };
   }
-  const rest = ids.filter((id) => id !== tid);
-  return { ids: [tid, ...rest], startIndex: 0 };
+  const at = ids.indexOf(tid);
+  if (at >= 0) return { ids, startIndex: at };
+  return { ids: [...ids, tid], startIndex: ids.length };
 }
 
 export function isSinglePlayMode(mode) {

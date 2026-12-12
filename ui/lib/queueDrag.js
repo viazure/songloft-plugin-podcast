@@ -1,160 +1,56 @@
 /**
- * Waitlist reorder helpers. These only plan the persisted「播客」list order;
- * they never rebuild the host's now-playing queue.
+ * Waitlist reorder helpers. These only plan the persisted「播客」list order
+ * the user maintains by dragging; they never rebuild the host's now-playing
+ * queue and never pin a row to the front for playback.
  */
 
-/**
- * Move `fromId` to the current index of `toId`.
- * @param {number[]} ids
- * @param {number} fromId
- * @param {number} toId
- * @returns {number[]|null} next order, or null when there is nothing to change
- */
-
-export const FRONT_LOCKED_LABEL = "正在播放，不能拖动排序";
-/** @deprecated use FRONT_CLAMPED_PLAYING / FRONT_CLAMPED_PAUSED */
-export const FRONT_CLAMPED_HINT = "正在播放，已排到下一首。";
-export const FRONT_CLAMPED_PLAYING = "正在播放，已排到下一首。";
-export const FRONT_CLAMPED_PAUSED = "当前一集仍在第一位，已排到下一首。";
 export const FRONT_MOVED_TO_FIRST = "已排到第一位";
 
 /**
- * Explicit (non-muted) clamp tip; one message per drag gesture.
+ * @param {number[]} ids
+ * @param {number} fromId
+ * @param {number} toId
+ * @param {{ placeAfter?: boolean }|null} [opts]
+ *   When `placeAfter` is true, insert after `toId` (needed to land on the
+ *   true end of the list; drop-on-row alone can only insert before a target).
+ * @returns {{ next: number[]|null, blocked: boolean }}
  */
-export function createFrontClampHint() {
-  let hinted = false;
-  return {
-    /** @returns {string|null} */
-    take(clamped, phase) {
-      if (!clamped || hinted) return null;
-      hinted = true;
-      return phase === "paused" ? FRONT_CLAMPED_PAUSED : FRONT_CLAMPED_PLAYING;
-    },
-    wasShown() {
-      return hinted;
-    },
-    reset() {
-      hinted = false;
-    },
-  };
-}
-
-/**
- * Lock the playhead only for a plugin-owned「播客」session:
- * phase playing|paused, current song in this list, and host sourcePlaylistId
- * matches the podcast playlist id (e.g. 2934 on this host).
- *
- * If the current song is in the list but not at index 0, still lock (so others
- * cannot take first) and report needsRepair so the UI can pin it back.
- *
- * @returns {{ lockedSongId: number|null, needsRepair: boolean, phase: string|null }}
- */
-export function resolvePlayheadLock({
-  songIds,
-  currentSongId,
-  phase,
-  podcastPlaylistId,
-  sourcePlaylistId,
-} = {}) {
-  const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter(Number.isFinite);
-  const cur = Number(currentSongId);
-  const ph = phase || null;
-  if (ph !== "playing" && ph !== "paused") {
-    return { lockedSongId: null, needsRepair: false, phase: ph };
-  }
-  if (!Number.isFinite(cur) || cur <= 0) {
-    return { lockedSongId: null, needsRepair: false, phase: ph };
-  }
-  const want = Number(podcastPlaylistId);
-  const have = Number(sourcePlaylistId);
-  if (!Number.isFinite(want) || want <= 0) {
-    return { lockedSongId: null, needsRepair: false, phase: ph };
-  }
-  if (!Number.isFinite(have) || have !== want) {
-    return { lockedSongId: null, needsRepair: false, phase: ph };
-  }
-  const idx = ids.indexOf(cur);
-  if (idx < 0) {
-    return { lockedSongId: null, needsRepair: false, phase: ph };
-  }
-  return { lockedSongId: cur, needsRepair: idx !== 0, phase: ph };
-}
-
-/**
- * Backward-compatible lock id helper.
- * @returns {number|null}
- */
-export function lockedFrontSongId(opts = {}) {
-  return resolvePlayheadLock(opts).lockedSongId;
-}
-
-/** Move `songId` to index 0; null when already first or missing. */
-export function planPinSongToFront(ids, songId) {
-  const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Number.isFinite);
-  const id = Number(songId);
-  const from = list.indexOf(id);
-  if (from < 0 || from === 0) return null;
-  const next = list.slice();
-  next.splice(from, 1);
-  next.unshift(id);
-  return next;
-}
-
-function normalizeLockedId(lockedSongId) {
-  const locked = Number(lockedSongId);
-  return Number.isFinite(locked) && locked > 0 ? locked : null;
-}
-
-export function canDragQueueRow(fromId, lockedSongId) {
-  const from = Number(fromId);
-  if (!Number.isFinite(from)) return false;
-  const locked = normalizeLockedId(lockedSongId);
-  return !(locked && from === locked);
-}
-
-/**
- * @returns {{ next: number[]|null, clampedToNext: boolean, blocked: boolean }}
- */
-export function planReorderResult(ids, fromId, toId, lockedSongId) {
+export function planReorderResult(ids, fromId, toId, opts = null) {
   const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Number.isFinite);
   const from = Number(fromId);
   const to = Number(toId);
-  const locked = normalizeLockedId(lockedSongId);
   if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) {
-    return { next: null, clampedToNext: false, blocked: false };
-  }
-  if (locked && from === locked) {
-    return { next: null, clampedToNext: false, blocked: true };
+    return { next: null, blocked: false };
   }
   const fromIndex = list.indexOf(from);
   if (fromIndex < 0 || list.indexOf(to) < 0) {
-    return { next: null, clampedToNext: false, blocked: false };
+    return { next: null, blocked: false };
   }
+  const placeAfter = !!(opts && opts.placeAfter);
   const next = list.slice();
   const [moved] = next.splice(fromIndex, 1);
   let insertAt = next.indexOf(to);
-  if (insertAt < 0) return { next: null, clampedToNext: false, blocked: false };
-  let clampedToNext = false;
-  if (locked) {
-    // Protect index 0 whenever a playhead lock is active (including desync repair).
-    if (to === locked) {
-      insertAt = Math.min(Math.max(1, next.indexOf(locked) + 1), next.length);
-      clampedToNext = true;
-    }
-    if (insertAt < 1) {
-      insertAt = Math.min(1, next.length);
-      clampedToNext = true;
-    }
-  }
+  if (insertAt < 0) return { next: null, blocked: false };
+  if (placeAfter) insertAt += 1;
   next.splice(insertAt, 0, moved);
   if (next.length === list.length && next.every((id, i) => id === list[i])) {
-    return { next: null, clampedToNext, blocked: false };
+    return { next: null, blocked: false };
   }
-  return { next, clampedToNext, blocked: false };
+  return { next, blocked: false };
 }
 
-export function planReorder(ids, fromId, toId, lockedSongId) {
-  return planReorderResult(ids, fromId, toId, lockedSongId).next;
+export function planReorder(ids, fromId, toId, opts = null) {
+  return planReorderResult(ids, fromId, toId, opts).next;
+}
+
+/** Drop on the lower half of a row → insert after that row. */
+export function placeAfterFromClientY(rowTop, rowBottom, clientY) {
+  const top = Number(rowTop);
+  const bottom = Number(rowBottom);
+  const y = Number(clientY);
+  if (!Number.isFinite(top) || !Number.isFinite(bottom) || !Number.isFinite(y)) return false;
+  if (!(bottom > top)) return false;
+  return y > top + (bottom - top) / 2;
 }
 
 /**
@@ -228,7 +124,7 @@ export function followTranslate(startX, startY, x, y, { maxX = 56, scrollDelta =
   };
 }
 
-export function targetIndexForCenter(slots, fromId, centerY, lockedSongId) {
+export function targetIndexForCenter(slots, fromId, centerY) {
   const list = Array.isArray(slots) ? slots : [];
   const fromIndex = list.findIndex((s) => s.id === Number(fromId));
   if (fromIndex < 0 || !Number.isFinite(centerY)) return Math.max(0, fromIndex);
@@ -237,19 +133,15 @@ export function targetIndexForCenter(slots, fromId, centerY, lockedSongId) {
     if (s.id === Number(fromId)) continue;
     if (centerY > s.top + s.height / 2) insert += 1;
   }
-  if (normalizeLockedId(lockedSongId) && insert < 1) insert = 1;
   return insert;
 }
 
-export function planReorderToIndex(ids, fromId, toIndex, lockedSongId) {
+export function planReorderToIndex(ids, fromId, toIndex) {
   const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Number.isFinite);
   const from = Number(fromId);
   const fromIndex = list.indexOf(from);
   if (fromIndex < 0) return null;
-  const locked = normalizeLockedId(lockedSongId);
-  if (locked && from === locked) return null;
-  let dest = clamp(Math.round(Number(toIndex)), 0, Math.max(0, list.length - 1));
-  if (locked && dest < 1) dest = Math.min(1, Math.max(0, list.length - 1));
+  const dest = clamp(Math.round(Number(toIndex)), 0, Math.max(0, list.length - 1));
   if (dest === fromIndex) return null;
   const next = list.slice();
   const [moved] = next.splice(fromIndex, 1);
@@ -299,23 +191,19 @@ export function planPointerMotion({
   y,
   maxX = 56,
   scrollDelta = 0,
-  lockedSongId,
 } = {}) {
   const follow = followTranslate(startX, startY, x, y, { maxX, scrollDelta });
   const from = (Array.isArray(slots) ? slots : []).find((s) => s.id === Number(fromId));
   const centerY = from ? from.top + from.height / 2 + follow.y : Number(y) || 0;
-  const rawIndex = targetIndexForCenter(slots, fromId, centerY);
-  const toIndex = targetIndexForCenter(slots, fromId, centerY, lockedSongId);
-  const clampedToNext = !!(normalizeLockedId(lockedSongId) && rawIndex < 1 && toIndex >= 1);
+  const toIndex = targetIndexForCenter(slots, fromId, centerY);
   const shifts = shiftMapForMove(slots, fromId, toIndex);
   const settle = settleTranslate(slots, fromId, toIndex);
   const nextIds = planReorderToIndex(
     (Array.isArray(slots) ? slots : []).map((s) => s.id),
     fromId,
-    toIndex,
-    lockedSongId
+    toIndex
   );
-  return { fromId: Number(fromId), follow, toIndex, shifts, settle, nextIds, clampedToNext };
+  return { fromId: Number(fromId), follow, toIndex, shifts, settle, nextIds };
 }
 
 /**
@@ -355,39 +243,6 @@ export function settleDurationMs(reducedMotion) {
 }
 
 /**
- * Motion plan for pinning one existing row to index 0. Same language as a
- * drag-settle so the queue panel shows a visible list-internal move.
- * @param {Array<{id:number,top:number,bottom:number,height?:number,slot?:number}>} slots
- * @param {number} songId
- */
-export function planPinToFrontMotion(slots, songId) {
-  const list = Array.isArray(slots) ? slots : [];
-  const fromId = Number(songId);
-  const fromIndex = list.findIndex((s) => s.id === fromId);
-  if (fromIndex < 0) return { kind: "insert", fromId, fromIndex: -1, toIndex: 0 };
-  if (fromIndex === 0) {
-    return {
-      kind: "already-first",
-      fromId,
-      fromIndex: 0,
-      toIndex: 0,
-      follow: { x: 0, y: 0 },
-      shifts: [],
-      settle: { x: 0, y: 0 },
-    };
-  }
-  return {
-    kind: "move",
-    fromId,
-    fromIndex,
-    toIndex: 0,
-    follow: { x: 0, y: 0 },
-    shifts: shiftMapForMove(list, fromId, 0),
-    settle: settleTranslate(list, fromId, 0),
-  };
-}
-
-/**
  * Pointer-driven row drag for touch (and any case where HTML5 DnD never fires drop).
  * `commit` receives the next id list, or is skipped when the order is unchanged.
  * @param {{
@@ -419,8 +274,6 @@ export function createQueuePointerDrag(opts = {}) {
 
   function motionAt(x, y) {
     if (!session) return null;
-    const locked =
-      typeof opts.getLockedSongId === "function" ? opts.getLockedSongId() : opts.lockedSongId;
     return planPointerMotion({
       slots: currentSlots(),
       fromId: session.fromId,
@@ -430,7 +283,6 @@ export function createQueuePointerDrag(opts = {}) {
       y,
       maxX: opts.maxX,
       scrollDelta: scrollTopNow() - restScrollTop,
-      lockedSongId: locked,
     });
   }
 
@@ -449,9 +301,6 @@ export function createQueuePointerDrag(opts = {}) {
     onPointerDown(ev, fromId) {
       const id = Number(fromId);
       if (!Number.isFinite(id) || !ev) return;
-      const locked =
-        typeof opts.getLockedSongId === "function" ? opts.getLockedSongId() : opts.lockedSongId;
-      if (!canDragQueueRow(id, locked)) return;
       session = {
         fromId: id,
         pointerId: ev.pointerId,

@@ -959,6 +959,14 @@ main > section > .card:not(.card--fill) {
   box-shadow: var(--shadow-1);
 }
 .queue-sheet__grab { display: none; }
+/* Count rides next to the title; playlist name is already the h2. */
+.queue-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .queue-list-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .queue-list-wrap .q-list {
   flex: 1;
@@ -978,10 +986,6 @@ main > section > .card:not(.card--fill) {
   cursor: default;
   opacity: 0.45;
   pointer-events: none;
-}
-
-.q-row.is-front-locked.drag-over {
-  outline: none;
 }
 
 .q-row.is-drop-after-front {
@@ -1016,7 +1020,7 @@ main > section > .card:not(.card--fill) {
   }
 }
 
-/* Play-to-front: a brief highlight so the new first row is obvious after the move. */
+/* Playback start: a brief highlight on the row that just began playing. */
 .q-row.is-pin-flash {
   animation: q-pin-flash 0.45s ease;
 }
@@ -1116,6 +1120,18 @@ main > section > .card:not(.card--fill) {
   background: var(--surface-3);
   color: var(--text);
 }
+/* Brand-filled variant so a chip-row primary keeps the chip silhouette. */
+.chip-btn--primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--brand-ink);
+  font-weight: 600;
+}
+.chip-btn--primary:hover {
+  background: var(--brand-strong);
+  border-color: var(--brand-strong);
+  color: var(--brand-ink);
+}
 .chip-btn .ico { color: currentColor; }
 .sub-card__err { font-size: 0.73rem; color: var(--err); }
 
@@ -1191,6 +1207,26 @@ main > section > .card:not(.card--fill) {
   color: var(--text);
 }
 
+/* Block switch row for settings cards: toggle on the left, label + hint right. */
+.switch-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  cursor: pointer;
+  user-select: none;
+}
+.switch-card .switch { margin-top: 1px; }
+.switch-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.switch-card__label { font-size: 0.85rem; font-weight: 600; }
+.switch-card__hint { font-size: 0.76rem; line-height: 1.45; }
+.switch-card:has(.switch:checked) .switch-card__label { color: var(--text); }
+
 /* ---------- settings ---------- */
 .settings-card { gap: var(--space-2); }
 .settings-card > p { margin: 0; }
@@ -1207,6 +1243,88 @@ main > section > .card:not(.card--fill) {
   font-variant-numeric: tabular-nums;
 }
 #logBox { margin: 0; }
+
+/*
+ * Settings footer: deliberately quiet. Version is metadata, not a control, so it
+ * stays small and muted and never competes with the cards above it.
+ */
+.settings-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px 12px;
+  font-size: 0.74rem;
+  line-height: 1;
+}
+.settings-foot__version {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  opacity: 0.75;
+  padding: 2px 4px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: none;
+}
+.settings-foot__version:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  opacity: 1;
+  text-decoration: underline;
+}
+.settings-foot__sep { opacity: 0.4; }
+.settings-foot__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: none;
+  opacity: 0.75;
+}
+.settings-foot__link:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  opacity: 1;
+}
+.settings-foot__link .ico { color: currentColor; }
+
+/* Feedback kind picker: three plain rows, no icons — the label is the content. */
+.feedback-picker { display: flex; flex-direction: column; gap: 8px; }
+.feedback-picker__lead {
+  margin: 0 0 4px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.feedback-picker__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+}
+.feedback-picker__item:hover {
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--border));
+  background: var(--brand-soft);
+}
+.feedback-picker__label { font-size: 0.9rem; font-weight: 600; }
+.feedback-picker__hint { font-size: 0.76rem; line-height: 1.35; }
 
 /* speaker device picker */
 .cast-devices {
@@ -1256,8 +1374,7 @@ main > section > .card:not(.card--fill) {
   font-weight: 650;
 }
 .pre-log {
-  white-space: pre-wrap;
-  word-break: break-word;
+  white-space: pre-wrap;  word-break: break-word;
   font-size: 0.75rem;
   max-height: 300px;
   overflow: auto;
@@ -1533,6 +1650,49 @@ main > section > .card:not(.card--fill) {
   cursor: text;
 }
 .channel-dialog__last-success { font-size: 0.75rem; }
+.channel-dialog__skip {
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, var(--card));
+  overflow: hidden;
+}
+.channel-dialog__skip-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+.channel-dialog__skip-summary::-webkit-details-marker { display: none; }
+.channel-dialog__skip-summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.channel-dialog__skip[open] > .channel-dialog__skip-summary::before {
+  transform: rotate(90deg);
+}
+.channel-dialog__skip-summary > span:first-of-type { flex: 1; }
+.channel-dialog__skip-value { font-weight: 500; font-size: 0.8rem; }
+.channel-dialog__skip-hint {
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.channel-dialog__skip-mount { display: block; }
+
 .channel-dialog__title {
   font-weight: 650;
   font-size: 0.95rem;
@@ -1719,6 +1879,13 @@ main > section > .card:not(.card--fill) {
   align-items: flex-start;
   gap: 12px;
 }
+/* Dismiss (×) sits top-right — standard desktop dialog affordance.
+   When the title is empty/hidden, without this the lone button hugs the left
+   and reads as「返回」. Leading back (channel dialog) opts out below. */
+.modal__head #appModalClose {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
 .modal__head--nav {
   align-items: center;
 }
@@ -1733,6 +1900,7 @@ main > section > .card:not(.card--fill) {
 }
 .modal__head--nav #appModalClose {
   flex: 0 0 auto;
+  margin-left: 0;
 }
 
 .modal__title { font-size: 1.02rem; font-weight: 700; line-height: 1.35; flex: 1; min-width: 0; }
@@ -1800,7 +1968,8 @@ main > section > .card:not(.card--fill) {
 
 /* ---------- show note ---------- */
 .sn-frame { display: flex; flex-direction: column; min-height: 0; max-height: inherit; }
-.sn-head { padding: 16px 18px 10px; border-bottom: 1px solid var(--border); }
+/* No rule under the title: the skip/chapters cards already frame themselves. */
+.sn-head { padding: 16px 18px 8px; }
 .sn-meta {
   display: flex;
   flex-wrap: wrap;
@@ -1821,6 +1990,123 @@ main > section > .card:not(.card--fill) {
   color: var(--brand);
 }
 .sn-title { font-size: 1.1rem; font-weight: 700; line-height: 1.35; }
+.sn-chapters {
+  margin: 0 18px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, var(--card));
+  overflow: hidden;
+}
+.sn-chapters__summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+.sn-chapters__summary::-webkit-details-marker { display: none; }
+.sn-chapters__summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.sn-chapters[open] > .sn-chapters__summary::before {
+  transform: rotate(90deg);
+}
+.sn-chapters__list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  max-height: 240px;
+  overflow: auto;
+}
+.sn-chapters__item {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.sn-chapters__item:last-child { border-bottom: 0; }
+.sn-chapters__item:hover,
+.sn-chapters__item:focus-visible {
+  background: var(--hover, rgba(127, 127, 127, 0.08));
+  outline: none;
+}
+.sn-chapters__time {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.78rem;
+  color: var(--play, var(--accent));
+  font-weight: 600;
+}
+.sn-chapters__title {
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+.skip-edit { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.skip-edit__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+/* `label` is block + has global margins; this row is an inline field pair. */
+.skip-edit__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.skip-edit__row > span {
+  flex: 0 0 auto;
+  min-width: 2.2em;
+}
+/* Needs the type prefix to out-rank the global `input[type="text"]` rule. */
+input.skip-edit__field {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--canvas);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.skip-edit__field:focus-visible {
+  outline: 2px solid var(--play, var(--brand));
+  outline-offset: 1px;
+}
+.skip-edit__hints { font-size: 0.76rem; line-height: 1.4; }
+.skip-edit__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.skip-edit__status { font-size: 0.78rem; }
+
+@media (max-width: 560px) {
+  .skip-edit__grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 .sn-body {
   padding: 14px 18px;
   overflow: auto;

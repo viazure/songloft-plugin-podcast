@@ -75,7 +75,8 @@ export function closeModal(result) {
  * @param {string} [opts.footClass]  extra class on #appModalFoot (e.g. episode actions)
  * @param {string} [opts.closeIcon]  icon name for the head dismiss control (default "x")
  * @param {string} [opts.closeLabel] aria/title for the head dismiss control
- * @param {boolean} [opts.closeLeading] place dismiss control before the title (back nav)
+ * @param {boolean} [opts.closeLeading] place dismiss before the title as back nav
+ *   (left). Default dismiss (×) stays top-right for standard dialog close.
  * @param {Function} [opts.onClose] called from closeModal after the dialog hides
  * @returns {Promise<any>} resolves with the clicked action value (or undefined)
  */

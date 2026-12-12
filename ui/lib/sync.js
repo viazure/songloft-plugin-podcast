@@ -12,8 +12,10 @@
  *
  * A third, cheaper poll watches /api/status.queueMembersRev (add/remove
  * events). It does **not** treat queueSignature as a live host read — that
- * field is only the last successful list cache. Host reorder has no event;
- * order is reconciled on the ~20s full reread and on return-to-foreground.
+ * field is only the last successful list cache. Host reorder has no event and
+ * is not auto-written into「播客」(SoT); users adopt it explicitly from the
+ * queue menu. Persisted order is refreshed on the ~20s full reread and on
+ * return-to-foreground.
  *
  * Refreshes are skipped while the user is mid-interaction (open dialog,
  * popover, focused input, row drag) so the list never shifts under them.

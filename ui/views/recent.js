@@ -1,7 +1,7 @@
 /** 「更新」tab（页内标题「最近更新」）: 订阅频道新上架的单集，不是收听记录. */
 
 import { $, escapeHtml } from "../lib/dom.js";
-import { dateGroupKey, absoluteCoverUrl } from "../lib/format.js";
+import { dateGroupKey, absoluteCoverUrl, fmtTime } from "../lib/format.js";
 import { getData } from "../lib/store.js";
 import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
 import { notify, onQueueChange, reloadRecent, reloadSubs } from "../lib/actions.js";
@@ -20,7 +20,7 @@ import {
   trackRemoteRefreshBusy,
   wrapRefreshCall,
 } from "../lib/feedRefresh.js";
-import { markFeedSynced } from "../lib/uiCache.js";
+import { loadUiCache, markFeedSynced } from "../lib/uiCache.js";
 import {
   buildQueueIndex,
   queueButtonAttrs,
@@ -37,6 +37,28 @@ let recentShown = 0;
 let recentError = null;
 /** Last identity sequence painted — used to prepend without wiping covers. */
 let lastRecentPainted = [];
+/** Last known successful feed sync (ms). Prefer schedule.lastSuccessAt. */
+let recentLastSuccessAt = 0;
+
+export function setRecentLastSuccessAt(ms) {
+  const n = Number(ms);
+  recentLastSuccessAt = Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function getRecentLastSuccessAt() {
+  return recentLastSuccessAt;
+}
+
+export function formatRecentIdleHint(ms = recentLastSuccessAt) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "还没有成功刷新记录";
+  return `上次刷新 ${fmtTime(n)}`;
+}
+
+function paintRecentRefreshHint(busy) {
+  const hint = $("recentRefreshHint");
+  applyRefreshHint(hint, !!busy, null, formatRecentIdleHint());
+}
 
 /**
  * Stable signature of the「最近更新」list. Queue membership and live
@@ -126,10 +148,12 @@ function membershipOpts() {
   };
 }
 
-/** 更多 menu: cast only — queue membership lives on the inline icon. */
+/** 更多 menu: cast + skip-intro/outro; queue membership lives on the inline icon. */
 function actionsFor(ep, idx) {
   return moreMenuHtml(
-    [{ key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` }],
+    [
+      { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+      { key: "skip", label: "跳过片头片尾", iconName: "clock", attrs: `data-idx="${idx}"` },    ],
     "recent-" + idx
   );
 }
@@ -490,6 +514,8 @@ export function requestFeedRefresh({ quietBusy = false } = {}) {
         await reloadRecent();
         await reloadSubs();
         markFeedSynced();
+        setRecentLastSuccessAt(Date.now());
+        paintRecentRefreshHint(false);
         setRecentListError(null);
         renderRecent();
       } catch (e) {
@@ -512,20 +538,45 @@ export function requestFeedRefresh({ quietBusy = false } = {}) {
 /** Wire the recent toolbar (refresh only; the old「全部加入」was removed). */
 export function bindRecentToolbar() {
   const btn = $("btnRecentRefresh");
-  const hint = $("recentRefreshHint");
   if (!btn) return;
+
+  // Seed idle hint from local cache; status/settings may refine it later.
+  const cached = loadUiCache();
+  if (cached && cached.feedSyncedAt) setRecentLastSuccessAt(cached.feedSyncedAt);
+  paintRecentRefreshHint(isFullRefreshBusy());
 
   onFeedRefreshState(() => {
     const busy = isFullRefreshBusy();
     applyRefreshButtonBusy(btn, busy);
-    applyRefreshHint(hint, busy);
+    paintRecentRefreshHint(busy);
   });
+
+  // Best-effort: prefer the server schedule timestamp when available.
+  void (async () => {
+    try {
+      const status = await api.status();
+      const last =
+        status &&
+        status.schedule &&
+        typeof status.schedule.lastSuccessAt === "number"
+          ? status.schedule.lastSuccessAt
+          : null;
+      if (last) {
+        setRecentLastSuccessAt(last);
+        if (!isFullRefreshBusy()) paintRecentRefreshHint(false);
+      }
+    } catch (_) {
+      /* keep cache fallback */
+    }
+  })();
 
   btn.addEventListener("click", async () => {
     if (isFullRefreshBusy()) return;
     try {
       const r = await requestFeedRefresh({ quietBusy: false });
       if (r && r.noop) return;
+      setRecentLastSuccessAt(Date.now());
+      paintRecentRefreshHint(false);
       renderRecent();
     } catch (e) {
       if (isSkippedBusy(e)) {

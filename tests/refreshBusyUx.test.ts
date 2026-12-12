@@ -46,5 +46,15 @@ describe("refresh busy UX copy and wiring", () => {
     expect(feed).toMatch(/waitUntilFullRefreshIdle/);
     expect(feed).toMatch(/waitUntilSubscriptionRefreshIdle/);
   });
+
+  it("shows idle last-refresh copy on the recent tab (not only while busy)", () => {
+    expect(feed).toMatch(/function applyRefreshHint\(el, busy, text, idleText\)/);
+    expect(recent).toMatch(/formatRecentIdleHint/);
+    expect(recent).toMatch(/上次刷新/);
+    expect(recent).toMatch(/paintRecentRefreshHint/);
+    // Hint starts visible; JS fills busy/idle text (no permanent hidden attribute).
+    expect(html).toMatch(/id="recentRefreshHint"/);
+    expect(html).not.toMatch(/id="recentRefreshHint"[^>]*\bhidden\b/);
+  });
 });
 

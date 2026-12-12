@@ -12,6 +12,7 @@ import { fetchRss, type RssEpisode, type RssChannel } from "./rss";
 import {
   appendLog,
   clampMaxEpisodes,
+  clampSkipSec,
   defaultHistoryIndexFields,
   episodeIdentityKey,
   findByUrl,
@@ -224,7 +225,7 @@ export type RefreshResult = RefreshOk | RefreshFail;
 function toSummaries(feedId: string, feedUrl: string, eps: RssEpisode[]): EpisodeSummary[] {
   return eps.map((ep) => {
     const identity = episodeIdentityKey(feedUrl, ep.guid, ep.enclosure.url);
-    return {
+    const summary: EpisodeSummary = {
       title: ep.title,
       guid: ep.guid,
       guidSource: identity.guidSource,
@@ -236,6 +237,10 @@ function toSummaries(feedId: string, feedUrl: string, eps: RssEpisode[]): Episod
       dedupKey: episodeDedupKey(feedId, ep.guid, ep.enclosure.url),
       description: ep.description || null,
     };
+    if (Array.isArray(ep.chapters) && ep.chapters.length) {
+      summary.chapters = ep.chapters;
+    }
+    return summary;
   });
 }
 
@@ -678,6 +683,8 @@ async function addSubscriptionUnlocked(
     episodeCount: 0,
     truncated: false,
     ...defaultHistoryIndexFields(),
+    skipIntroSec: 0,
+    skipOutroSec: 0,
     episodes: [],
   };
   await upsertSubscription(stub);
@@ -758,6 +765,41 @@ export async function updateSubscriptionUrl(
   deps: RefreshDeps = {}
 ): Promise<RefreshResult> {
   return runStoreMutation(() => updateSubscriptionUrlUnlocked(id, urlRaw, deps));
+}
+
+export type SubscriptionSkipPatch = {
+  skipIntroSec?: number;
+  skipOutroSec?: number;
+};
+
+async function updateSubscriptionSkipUnlocked(
+  id: string,
+  patch: SubscriptionSkipPatch
+): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
+  const sub = await getSubscription(id);
+  if (!sub) return { ok: false, reason: "订阅不存在" };
+  const next: Subscription = {
+    ...sub,
+    skipIntroSec:
+      patch.skipIntroSec !== undefined ? clampSkipSec(patch.skipIntroSec, 0) : sub.skipIntroSec,
+    skipOutroSec:
+      patch.skipOutroSec !== undefined ? clampSkipSec(patch.skipOutroSec, 0) : sub.skipOutroSec,
+    updatedAt: Date.now(),
+  };
+  await upsertSubscription(next);
+  await appendLog(
+    "info",
+    `已更新「${next.title}」跳过头尾：片头 ${next.skipIntroSec}s / 片尾 ${next.skipOutroSec}s`
+  );
+  return { ok: true, subscription: next };
+}
+
+/** Persist skip-intro / skip-outro without refetching the feed. */
+export async function updateSubscriptionSkip(
+  id: string,
+  patch: SubscriptionSkipPatch
+): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
+  return runStoreMutation(() => updateSubscriptionSkipUnlocked(id, patch));
 }
 
 async function deleteSubscriptionUnlocked(id: string): Promise<{
@@ -968,7 +1010,19 @@ export function startManualRefreshAll(): { skipped: false; started: true; joined
       if (fullJob) return;
       const list = await loadSubscriptions();
       if (fullJob) return;
-      beginFullJob({}, list.map((s) => s.id));
+      const job = beginFullJob(
+        {},
+        list.map((s) => s.id)
+      );
+      // HTTP returns before RSS settles — still advance the schedule clock when
+      // this pass finishes, otherwise「上次刷新」stays stuck on an older auto run.
+      void job.promise
+        .then(async (result) => {
+          await refreshScheduler.noteAttemptFinished(!!result.ok);
+        })
+        .catch(async () => {
+          await refreshScheduler.noteAttemptFinished(false);
+        });
     } catch (e) {
       try {
         await appendLog("error", `手动刷新异常: ${sanitizeReason(e)}`);
@@ -1029,8 +1083,8 @@ export async function startManualRefreshOne(
         const p = refreshSubscription(id, {});
         oneJobs.set(id, p);
         try {
-          const result = await p;
-          if (result.ok) await refreshScheduler.noteSuccess();
+          await p;
+          // One-channel refresh must not push the global schedule clock.
         } finally {
           oneJobs.delete(id);
           kickMutationsIfIdle();
@@ -1048,8 +1102,8 @@ export async function startManualRefreshOne(
   oneJobs.set(id, p);
   void (async () => {
     try {
-      const result = await p;
-      if (result.ok) await refreshScheduler.noteSuccess();
+      await p;
+      // One-channel refresh must not push the global schedule clock.
     } finally {
       oneJobs.delete(id);
       kickMutationsIfIdle();
@@ -1091,7 +1145,7 @@ export async function runManualRefreshOne(id: string): Promise<
   oneJobs.set(id, p);
   try {
     const result = await p;
-    if (result.ok) await refreshScheduler.noteSuccess();
+    // One-channel refresh must not push the global schedule clock.
     return { skipped: false, result, joined: false };
   } finally {
     oneJobs.delete(id);

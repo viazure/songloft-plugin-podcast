@@ -10,6 +10,7 @@ import {
   SHOWNNOTE_FOOT_CLASS,
 } from "../ui/lib/shownoteActions.js";
 import { buildQueueIndex, QUEUE_ADD_LABEL, QUEUE_IN_LABEL } from "../ui/lib/queueMembership.js";
+import { chaptersForShowNote, renderChaptersHtml } from "../ui/views/show-note.js";
 
 describe("shownoteFootActions", () => {
   it("keeps play / queue / cast / favorite order; favorite stays open to flip in place", () => {
@@ -111,6 +112,30 @@ describe("episodeActionsLayout (CSS model, not measured UI)", () => {
     expect(layout.rows).toBe(1);
     expect(layout.cols).toBe(4);
     expect(layout.hitAreaOk).toBe(true);
+  });
+});
+
+describe("shownote chapters panel", () => {
+  it("requires at least two chapters before rendering", () => {
+    expect(chaptersForShowNote({ chapters: [{ startSec: 0, title: "Only" }] })).toEqual([]);
+    expect(
+      chaptersForShowNote({
+        chapters: [
+          { startSec: 0, title: "A" },
+          { startSec: 60, title: "B" },
+        ],
+      })
+    ).toHaveLength(2);
+    expect(renderChaptersHtml({ chapters: [{ startSec: 0, title: "Only" }] })).toBe("");
+    const html = renderChaptersHtml({
+      chapters: [
+        { startSec: 0, title: "Intro" },
+        { startSec: 90, title: "Main" },
+      ],
+    });
+    expect(html).toContain('class="sn-chapters"');
+    expect(html).toContain("章节（2）");
+    expect(html).toContain('data-sn-chapter="90"');
   });
 });
 

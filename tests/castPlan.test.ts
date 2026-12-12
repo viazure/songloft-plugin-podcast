@@ -14,12 +14,12 @@ const QUEUE = [
 ];
 
 describe("resolveSpeakerCastPlan", () => {
-  it("plans the whole「播客」order with the cast episode moved to the front", () => {
+  it("keeps the saved「播客」order and targets the cast episode", () => {
     const plan = resolveSpeakerCastPlan({ songId: 33, queueSongs: QUEUE });
     expect(plan).toEqual({
       kind: "queue",
       songId: 33,
-      songIds: [33, 11, 22, 44],
+      songIds: [11, 22, 33, 44],
     });
   });
 
@@ -32,11 +32,11 @@ describe("resolveSpeakerCastPlan", () => {
     expect(body).toEqual({ songIds: [11, 22, 33, 44], songId: 11 });
   });
 
-  it("prepends an episode that is not in the queue instead of casting only it", () => {
+  it("appends an episode that is not in the queue instead of prepending it", () => {
     expect(resolveSpeakerCastPlan({ songId: 99, queueSongs: QUEUE })).toEqual({
       kind: "queue",
       songId: 99,
-      songIds: [99, 11, 22, 33, 44],
+      songIds: [11, 22, 33, 44, 99],
     });
   });
 
@@ -72,8 +72,8 @@ describe("buildCastMiotPlaylistBody", () => {
     });
   });
 
-  it("omits startIndex when the caller relies on the front-of-list default", () => {
-    const body = buildCastMiotPlaylistBody({ songIds: [33, 11], songId: 33 });
-    expect(body).toEqual({ songIds: [33, 11], songId: 33 });
+  it("omits startIndex when the caller relies on the saved-order anchor", () => {
+    const body = buildCastMiotPlaylistBody({ songIds: [11, 22], songId: 22 });
+    expect(body).toEqual({ songIds: [11, 22], songId: 22 });
   });
 });

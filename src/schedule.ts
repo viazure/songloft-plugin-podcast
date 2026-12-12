@@ -1,6 +1,13 @@
 /**
  * Podcast feed scheduled refresh (plugin-local timer).
- * Default OFF; suggested interval 6h. Not miot cron / keep-alive.
+ *
+ * Default OFF; suggested interval 6h. This is NOT an OS cron: it is a
+ * QuickJS `setTimeout` inside the plugin VM. If Songloft unloads the plugin
+ * while idle, the timer dies until the next `onInit` / catch-up. Keep-alive
+ * (and opening the plugin page) are what make the schedule actually fire.
+ *
+ * Contrast AntennaPod: WorkManager wakes hourly, then refreshes only feeds
+ * whose last attempt is older than the configured interval.
  */
 
 export const INTERVAL_OPTIONS = [6, 12, 24] as const;
@@ -56,6 +63,8 @@ export class RefreshScheduler {
   private timers: ScheduleTimers;
   private timerId: ReturnType<typeof setTimeout> | null = null;
   private busy = false;
+  /** True while `fire()` awaits onTick — blocks catch-up from double-arming. */
+  private firing = false;
   private skippedBusy = 0;
   private state: RefreshScheduleState = { ...DEFAULT_REFRESH_SCHEDULE };
   private onTick: ScheduledSyncFn | null = null;
@@ -207,26 +216,58 @@ export class RefreshScheduler {
     }, delay);
   }
 
-  private async fire(): Promise<void> {
-    this.timerId = null;
-    if (!this.state.enabled || !this.onTick) return;
-    try {
-      await this.onTick();
-    } catch {
-      await this.noteAttemptFinished(false);
-      return;
+  /**
+   * After idle unload the in-memory timer is gone even when nextDueAt is past.
+   * Call on boot and cheap status polls so an overdue schedule catches up.
+   */
+  catchUpIfOverdue(): "off" | "armed" | "due" {
+    if (!this.state.enabled) return "off";
+    const now = this.timers.now();
+    if (this.state.nextDueAt == null) {
+      void this.applyState(
+        { nextDueAt: computeNextDueAt(now, this.state.intervalHours) },
+        { rearm: true }
+      );
+      return "armed";
     }
-    if (this.state.enabled) {
-      const due = this.state.nextDueAt;
-      const now = this.timers.now();
-      if (due == null || due <= now) {
-        await this.applyState(
-          { nextDueAt: computeNextDueAt(now, this.state.intervalHours) },
-          { rearm: true }
-        );
-      } else {
-        this.rearmTimer();
+    if (this.state.nextDueAt > now) {
+      if (!this.hasTimer()) this.rearmTimer();
+      return "armed";
+    }
+    // Already running a tick (or its catch-up arm): do not schedule a second full pass.
+    if (this.firing || this.hasTimer()) return "due";
+    this.timerId = this.timers.setTimeout(() => {
+      void this.fire();
+    }, 0);
+    return "due";
+  }
+
+  private async fire(): Promise<void> {
+    if (this.firing) return;
+    this.firing = true;
+    this.timerId = null;
+    try {
+      if (!this.state.enabled || !this.onTick) return;
+      try {
+        await this.onTick();
+      } catch {
+        await this.noteAttemptFinished(false);
+        return;
       }
+      if (this.state.enabled) {
+        const due = this.state.nextDueAt;
+        const now = this.timers.now();
+        if (due == null || due <= now) {
+          await this.applyState(
+            { nextDueAt: computeNextDueAt(now, this.state.intervalHours) },
+            { rearm: true }
+          );
+        } else {
+          this.rearmTimer();
+        }
+      }
+    } finally {
+      this.firing = false;
     }
   }
 }

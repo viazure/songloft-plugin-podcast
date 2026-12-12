@@ -143,6 +143,13 @@ describe("openShowNote source contract", () => {
     expect(openBody.indexOf("openModal(")).toBeLessThan(openBody.indexOf("enrichShownoteDuration"));
     expect(openBody.indexOf("openModal(")).toBeLessThan(openBody.indexOf("enrichShownoteBody"));
   });
+
+  it("does not embed skip-intro settings in ShowNote (channel dialog owns them)", () => {
+    const src = readFileSync(resolve(process.cwd(), "ui/views/show-note.js"), "utf8");
+    expect(src).not.toMatch(/sn-skip/);
+    expect(src).not.toMatch(/renderShownoteSkipBlock/);
+    expect(src).not.toMatch(/skipEditor/);
+  });
 });
 
 describe("metaLineHtml channel link", () => {

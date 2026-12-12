@@ -127,9 +127,11 @@ describe("POST /api/queue/play-front", () => {
     delete (globalThis as unknown as { songloft?: unknown }).songloft;
   });
 
-  it("rejects a missing songId", async () => {
+  it("is retired: playing no longer reorders「播客」", async () => {
     (globalThis as unknown as { songloft: unknown }).songloft = { playlists: {} };
-    const res = await handleHTTP(req({}, "/api/queue/play-front"));
-    expect(res.statusCode).toBe(400);
+    const res = await handleHTTP(req({ songId: 3 }, "/api/queue/play-front"));
+    expect(res.statusCode).toBe(410);
+    expect(parse(res).ok).toBe(false);
+    expect(String(parse(res).error)).toContain("播放不再调整「播客」列表顺序");
   });
 });

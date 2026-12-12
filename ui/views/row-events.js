@@ -11,6 +11,8 @@
  */
 
 import { togglePopover, closePopovers } from "../lib/modal.js";
+import { getData } from "../lib/store.js";
+import { openSkipEditorModal, resolveSubscriptionIdForEpisode } from "../lib/skipEditor.js";
 import {
   notify,
   playEpisode,
@@ -170,6 +172,21 @@ export function bindRowInteractions(box, items, handlers = {}) {
       if (act === "queue") await toggleQueueMembership(ep, btn);
       else if (act === "cast") await castToSpeaker(ep.songId, { prepareIfMissing: ep });
       else if (act === "fav") await toggleFavorite(ep, null);
+      else if (act === "skip") {
+        const subId = resolveSubscriptionIdForEpisode(ep);
+        if (!subId) {
+          notify("这一集找不到所属频道，无法设置跳过头尾", "warn");
+          return;
+        }
+        const sub = (getData().subs || []).find((s) => s && String(s.id) === subId) || null;
+        openSkipEditorModal({
+          subscriptionId: subId,
+          showTitle: (sub && sub.title) || ep.showTitle || "",
+          skipIntroSec: sub && sub.skipIntroSec,
+          skipOutroSec: sub && sub.skipOutroSec,
+          positionSec: ep.positionSec != null ? ep.positionSec : null,
+        });
+      }
     });
   });
 }

@@ -7,9 +7,77 @@ import { api } from "../lib/api.js";
 import { notify, castToSpeaker } from "../lib/actions.js";
 import * as Playback from "../lib/playback.js";
 import { escapeHtml } from "../lib/dom.js";
-import { icon } from "../lib/icons.js";
+import { copyText } from "../lib/clipboard.js";
+import { FEEDBACK_URL, REPO_URL, versionLabel } from "../lib/about.js";
 
 let selectedDeviceId = "";
+
+/**
+ * Open an external URL from inside the host WebView.
+ *
+ * `window.open` is frequently blocked (no user gesture after awaits, or a
+ * WebView that ignores it) and returns null when it fails. Try it first because
+ * it reports success honestly. A blocked WebView may still honour an anchor
+ * click, but an anchor cannot report success — so the URL is copied as
+ * insurance and the caller tells the user both things happened.
+ *
+ * @returns {Promise<"window"|"maybe"|"copied"|"failed">}
+ */
+async function openExternal(url) {
+  try {
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    if (win) return "window";
+  } catch (_) {
+    /* some WebViews throw instead of returning null */
+  }
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // Cannot detect whether that opened; copy so the user can still paste it.
+    const copied = await copyText(url);
+    return copied ? "maybe" : "failed";
+  } catch (_) {
+    /* fall through to copy */
+  }
+  const copied = await copyText(url);
+  return copied ? "copied" : "failed";
+}
+
+/** Static footer: version, repo link, feedback. */
+function paintAbout() {
+  const versionEl = $("pluginVersion");
+  if (versionEl) versionEl.textContent = versionLabel();
+
+  const bindOpen = (el, url, label) => {
+    if (!el || el.dataset.bound === "1") return;
+    el.dataset.bound = "1";
+    el.addEventListener("click", async () => {
+      const how = await openExternal(url);
+      if (how === "maybe") {
+        notify(`已尝试打开${label}；如果没弹出，链接已复制，可粘贴到浏览器`, "muted");
+      } else if (how === "copied") {
+        notify(`没能自动打开，${label}链接已复制，粘贴到浏览器即可`, "warn");
+      } else if (how === "failed") {
+        notify(`没能打开，请手动访问：${url}`, "err");
+      }
+    });
+  };
+
+  // Straight to the issue list, with no prefilled form: that is the page where
+  // GitHub offers its own template chooser, so the reporter picks bug / feature
+  // / question themselves instead of being funnelled into one preset.
+  bindOpen($("btnFeedback"), FEEDBACK_URL, "反馈");
+  bindOpen($("btnRepo"), REPO_URL, "仓库");
+  // The version doubles as a shortcut to the repo, which is where most people
+  // want to go after reading a version number.
+  bindOpen($("pluginVersion"), REPO_URL, "仓库");
+}
 
 export async function loadSettings() {
   try {
@@ -33,7 +101,16 @@ export async function loadSettings() {
     }
     const meta = $("scheduleMeta");
     if (meta) {
-      meta.textContent = "下次：" + (r.scheduleNextDueAt ? fmtTime(r.scheduleNextDueAt) : "—");
+      const last = r.scheduleLastSuccessAt ? fmtTime(r.scheduleLastSuccessAt) : "—";
+      const next = r.scheduleNextDueAt ? fmtTime(r.scheduleNextDueAt) : "—";
+      meta.textContent = `上次：${last} · 下次：${next}`;
+    }
+    const removeFinished = $("removeFinishedFromQueue");
+    if (removeFinished) {
+      // Absent field = older plugin build; the server default is on.
+      const on = r.removeFinishedFromQueue !== false;
+      removeFinished.checked = on;
+      removeFinished.setAttribute("aria-checked", on ? "true" : "false");
     }
   } catch (_) {
     /* settings are non-critical on boot */
@@ -136,6 +213,31 @@ export function bindSettings() {
     });
   }
 
+  // Saves on toggle: a switch with a separate 保存 button reads like a mistake.
+  const removeFinished = $("removeFinishedFromQueue");
+  if (removeFinished && removeFinished.dataset.bound !== "1") {
+    removeFinished.dataset.bound = "1";
+    removeFinished.addEventListener("change", async () => {
+      const next = !!removeFinished.checked;
+      removeFinished.setAttribute("aria-checked", next ? "true" : "false");
+      try {
+        const r = await api.saveSettings({ removeFinishedFromQueue: next });
+        const saved = r && r.removeFinishedFromQueue !== undefined
+          ? r.removeFinishedFromQueue !== false
+          : next;
+        removeFinished.checked = saved;
+        removeFinished.setAttribute("aria-checked", saved ? "true" : "false");
+        patch({ settings: { ...(getData().settings || {}), removeFinishedFromQueue: saved } });
+        notify(saved ? "听完一集会从「播客」列表移除" : "听完不再自动移除，需手动清理", "ok");
+      } catch (e) {
+        // Never leave the switch showing a state the server did not take.
+        removeFinished.checked = !next;
+        removeFinished.setAttribute("aria-checked", !next ? "true" : "false");
+        notify(`保存失败：${String((e && e.message) || e)}`, "err");
+      }
+    });
+  }
+
   const saveIndex = $("btnSaveIndex");
   if (saveIndex) {
     saveIndex.addEventListener("click", async () => {
@@ -207,6 +309,8 @@ export function bindSettings() {
 
   const reloadLog = $("btnReloadLog");
   if (reloadLog) reloadLog.addEventListener("click", () => loadLog());
+
+  paintAbout();
 }
 
 export function renderSettings() {
@@ -214,6 +318,8 @@ export function renderSettings() {
   if (!settings) return;
   const meta = $("scheduleMeta");
   if (meta) {
-    meta.textContent = "下次：" + (settings.scheduleNextDueAt ? fmtTime(settings.scheduleNextDueAt) : "—");
+    const last = settings.scheduleLastSuccessAt ? fmtTime(settings.scheduleLastSuccessAt) : "—";
+    const next = settings.scheduleNextDueAt ? fmtTime(settings.scheduleNextDueAt) : "—";
+    meta.textContent = `上次：${last} · 下次：${next}`;
   }
 }

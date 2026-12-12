@@ -1,19 +1,19 @@
 /**
  * Fixed host playlist「播客」= the one real playback queue.
  *
- * The whole ordered playlist *is* what plays: pressing play (or casting to a
- * speaker) moves the chosen episode to position 0 and then plays from there.
+ * The playlist is what plays, but its order belongs to the user: starting an
+ * episode plays from that episode's own row and never rewrites the order.
  * It is not a listen-later plan that gets copied somewhere else.
  * type=normal (remote songs). Not per-subscription playlists.
  */
 
 import {
   DEFAULT_PODCAST_PLAYLIST_NAME,
-  appendLog,
   loadSettings,
   saveSettings,
 } from "./store";
 import { bumpQueueMembersRev, notePodcastQueueIds } from "./playlistSongsChange";
+import { mirrorAppendToLiveQueue } from "./liveQueueSync";
 
 export const ADD_CHUNK = 200;
 
@@ -38,28 +38,6 @@ export type QueueHandle = {
 
 function playlistRow(p: Playlist): { id: number; name: string } {
   return { id: p.id, name: p.name };
-}
-
-function songIdList(songs: Array<{ id?: number } | null | undefined> | null | undefined): number[] {
-  return (songs || [])
-    .map((s) => Number(s && s.id))
-    .filter((n) => Number.isFinite(n));
-}
-
-/** Host log + plugin log; must never fail the queue mutation. */
-async function logPlayFront(songId: number, moved: boolean, first: number | undefined): Promise<void> {
-  const firstLabel = Number.isFinite(Number(first)) ? String(first) : "none";
-  const line = `play-front songId=${songId} moved=${moved} first=${firstLabel}`;
-  try {
-    console.log(`[podcast] ${line}`);
-  } catch {
-    /* ignore */
-  }
-  try {
-    await appendLog("info", line);
-  } catch {
-    /* logging must not fail the move */
-  }
 }
 
 /**
@@ -136,6 +114,13 @@ export async function appendToPodcastQueue(
   }
   const r = await addInChunks(api, handle.playlistId, unique);
   bumpQueueMembersRev();
+  // Persist alone is not enough: keep a running podcast session's live queue growing.
+  if (r.added > 0) {
+    void mirrorAppendToLiveQueue({
+      playlistId: handle.playlistId,
+      addedSongIds: unique,
+    }).catch(() => {});
+  }
   return {
     playlistId: handle.playlistId,
     playlistName: handle.playlistName,
@@ -157,6 +142,17 @@ export async function removeFromPodcastQueue(
   // 29-track clear into 29 round trips (which is why clearing felt slow).
   await api.removeSongs(handle.playlistId, unique);
   bumpQueueMembersRev();
+  try {
+    const remaining = await api.getSongs(handle.playlistId);
+    const nextIds = (remaining || [])
+      .map((s) => Number(s && s.id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    notePodcastQueueIds(nextIds);
+    // Live-queue reshape is owned by the UI (`rebuildHostQueueFromPodcastList`)
+    // via silent mutators. Server-side setQueue would autoplay and race the UI.
+  } catch {
+    /* listing after remove is best-effort; persist write already succeeded */
+  }
   return {
     playlistId: handle.playlistId,
     playlistName: handle.playlistName,
@@ -231,67 +227,6 @@ export async function moveInPodcastQueue(
     songIds: next,
     moved: true,
   };
-}
-
-/**
- * Move one song to the front of the fixed queue — the state a play/cast needs
- * before it starts, because「播客」is the real playback queue.
- *
- * Already first → no reorder call (avoid churn). In the list → reorder. Not in
- * the list → add it, then reorder it to index 0. `appendToPodcastQueue` keeps
- * appending at the end; only play/cast moves a row to the front.
- */
-export async function moveToFrontInPodcastQueue(
-  api: PlaylistsApi,
-  songId: number
-): Promise<{
-  playlistId: number;
-  playlistName: string;
-  songIds: number[];
-  moved: boolean;
-  added: number;
-}> {
-  const handle = await ensurePodcastPlaylist(api);
-  const id = Number(songId);
-  const listed = await api.getSongs(handle.playlistId);
-  const current = songIdList(listed);
-  const base = {
-    playlistId: handle.playlistId,
-    playlistName: handle.playlistName,
-  };
-
-  if (!Number.isFinite(id) || id <= 0) {
-    await logPlayFront(id, false, current[0]);
-    return { ...base, songIds: current, moved: false, added: 0 };
-  }
-  if (current[0] === id) {
-    await logPlayFront(id, false, current[0]);
-    return { ...base, songIds: current, moved: false, added: 0 };
-  }
-
-  let ids = current;
-  let added = 0;
-  if (!current.includes(id)) {
-    const r = await api.addSongs(handle.playlistId, [id]);
-    added = r && typeof r.added === "number" ? r.added : 0;
-    // Re-read so the order is the host's truth (it may dedupe or append elsewhere).
-    ids = songIdList(await api.getSongs(handle.playlistId));
-    if (!ids.includes(id)) {
-      // Host refused the row: report the unchanged order instead of a fake move.
-      await logPlayFront(id, false, ids[0]);
-      return { ...base, songIds: ids, moved: false, added };
-    }
-  }
-
-  const next = [id, ...ids.filter((x) => x !== id)];
-  await api.reorder(handle.playlistId, next);
-  // Confirm the host write; do not return the intended list if it did not stick.
-  const songIds = songIdList(await api.getSongs(handle.playlistId));
-  const moved = songIds[0] === id;
-  await logPlayFront(id, moved, songIds[0]);
-  if (moved || added) bumpQueueMembersRev();
-  notePodcastQueueIds(songIds);
-  return { ...base, songIds, moved, added };
 }
 
 /** Replace full order of the fixed podcast playlist. */

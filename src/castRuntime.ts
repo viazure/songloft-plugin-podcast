@@ -3,8 +3,7 @@
  * Kept out of castSlots.ts so unit tests can inject a fake runtime.
  */
 
-import { moveEpisodeToFront } from "./castSlots";
-import { loadSettings } from "./store";
+import type { CastSlotRuntime } from "./castSlots";
 import {
   fetchMiotGroups,
   fetchMiotPlayerStatus,
@@ -12,7 +11,7 @@ import {
   pickDeviceTarget,
   playPlaylistOnDevice,
 } from "./castMiot";
-import type { CastSlotRuntime } from "./castSlots";
+import { loadSettings } from "./store";
 
 export function buildHostCastRuntime(): CastSlotRuntime {
   const anyGlobal = globalThis as unknown as { songloft?: { playlists?: CastSlotRuntime["playlists"] } };
@@ -30,15 +29,6 @@ export function buildHostCastRuntime(): CastSlotRuntime {
     pickTarget: pickDeviceTarget,
     listGroups: fetchMiotGroups,
     playerStatus: fetchMiotPlayerStatus,
-    async moveToFront(songId, playlistId) {
-      const settings = await loadSettings();
-      return moveEpisodeToFront(
-        playlists,
-        playlistId,
-        settings.podcastPlaylistName || "播客",
-        songId
-      );
-    },
     play: playPlaylistOnDevice,
   };
 }

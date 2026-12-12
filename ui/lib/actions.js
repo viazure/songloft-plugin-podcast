@@ -12,6 +12,11 @@ import * as Playback from "./playback.js";
 import { getData, patch } from "./store.js";
 import { effectiveProgress, fmtSec, isNearEnd } from "./format.js";
 import { resumeSeekSec } from "./resumePosition.js";
+import {
+  applyIntroSkip,
+  outroSeekSec,
+  shouldSkipOutro,
+} from "./playbackTrim.js";
 import { toast, clearToast } from "./toast.js";
 import { openModal, uiConfirm, closeModal } from "./modal.js";
 import { escapeHtml } from "./dom.js";
@@ -21,11 +26,11 @@ import {
   isInPodcastQueue as isEpInQueue,
   resolveQueueSongId,
 } from "./queueMembership.js";
+import { peekSkipSettings, resolveSkipSettings } from "./skipSettings.js";
 import {
   appendPendingSong,
   createQueueWriteTracker,
   hasPendingSong,
-  pinQueueSongsLocally,
   playedSongs,
   reorderSongs,
   rollbackPlan,
@@ -47,11 +52,13 @@ import {
   readPlayMode,
 } from "./playThrough.js";
 import {
-  REPLACE_PLAYBACK_MESSAGE,
-  REPLACE_PLAYBACK_OK,
-  REPLACE_PLAYBACK_TITLE,
   decidePlayAction,
+  idsToAppendToLiveQueue,
+  planAdoptHostOrder,
+  planLiveQueuePatches,
+  planRebuildLiveQueue,
   readHostPlayback,
+  replacePlaybackCopy,
 } from "./playSession.js";
 
 /**
@@ -303,7 +310,42 @@ function hydrateCurrentIdentityFromLists() {
   }
 }
 
-/** Mark a「播客」row completed in local state. Does not change playlist membership. */
+/**
+ * Should a finished episode leave the「播客」playlist on its own?
+ *
+ * Opt-out (default on) because the host never drops finished tracks itself, so
+ * without it the list grows forever.
+ *
+ * Only answers true when the settings actually loaded. `settings` is null until
+ * the first successful read, and treating that as "on" would override a user who
+ * turned removal off while the page was starting up. The server always re-checks
+ * its own stored value, so the fallback here is simply "let the server decide".
+ */
+function shouldAutoRemoveFinished() {
+  const settings = getData().settings;
+  if (!settings) return false;
+  return settings.removeFinishedFromQueue !== false;
+}
+
+/**
+ * Drop one finished episode from the fixed「播客」playlist.
+ *
+ * Never touches the track the host is still pointing at while it plays — that
+ * would pull the row out from under an active session. Failures stay silent:
+ * the episode is already marked finished, so「移除已听完」can finish the job.
+ */
+async function autoRemoveFinished(songId) {
+  if (!shouldAutoRemoveFinished()) return;
+  const id = Number(songId);
+  if (!Number.isFinite(id) || id <= 0) return;
+  const snap = Playback.get();
+  if (snap.phase === "playing" && Number(Playback.currentSongId(snap)) === id) return;
+  const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === id);
+  if (!inQueue) return;
+  await removeSongs([id], { quiet: true }).catch(() => {});
+}
+
+/** Mark a「播客」row completed in local state. */
 function markQueueSongCompleted(songId) {
   const id = Number(songId);
   if (!Number.isFinite(id) || id <= 0) return;
@@ -374,6 +416,7 @@ async function completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) 
       .catch(() => {});
   }
   markQueueSongCompleted(prevId);
+  void autoRemoveFinished(prevId);
 }
 
 /** Auto-advance / host next: seek saved mid-progress (playEpisode does its own seek). */
@@ -382,6 +425,78 @@ let lastAutoResumeSongId = null;
 let autoResumeInFlight = null;
 const AUTO_RESUME_RETRY = 5;
 const AUTO_RESUME_GAP_MS = 400;
+/** Outro-skip latch: do not re-fire seek-to-tail for the same songId. */
+let skipOutroFiredFor = null;
+
+/**
+ * Seek to an explicit second (chapter jump / startAtSec). Shares the resume
+ * hold / progress write path with bookmark seeks.
+ * @returns {Promise<number|null>}
+ */
+async function seekToExplicitSec(songId, sec, ctx, opts = {}) {
+  const target = Number(sec);
+  if (!Number.isFinite(target) || target < 0) return null;
+  const resumeSec = target;
+  const retries = opts.retries != null ? opts.retries : 1;
+  const gapMs = opts.gapMs != null ? opts.gapMs : 0;
+  let landed = false;
+  for (let i = 0; i < retries; i++) {
+    if (opts.requireCurrent !== false && Number(Playback.currentSongId()) !== Number(songId)) {
+      return null;
+    }
+    let seekOk = false;
+    try {
+      await Host.seek(resumeSec);
+      seekOk = true;
+    } catch (_) {
+      /* retry */
+    }
+    if (!seekOk && retries === 1) break;
+    Playback.holdResumeProgress(songId, resumeSec);
+    patchQueueSongProgress(songId, resumeSec, (ctx && ctx.durationSec) || null);
+    const snap = Playback.get();
+    Playback.setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+      positionSec: resumeSec,
+    });
+    if (retries === 1) {
+      landed = seekOk;
+      break;
+    }
+    if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+    try {
+      const st = await Host.getState();
+      const curId = st && st.current_song && st.current_song.id;
+      if (curId != null && Number(curId) !== Number(songId)) return null;
+      const t = st && typeof st.current_time === "number" ? st.current_time : 0;
+      if (t >= resumeSec - 3) {
+        landed = true;
+        break;
+      }
+    } catch (_) {
+      /* retry */
+    }
+  }
+  if (!landed) {
+    if (opts.warnOnFail) notify(`已开始播放，但跳转到进度失败`, "warn");
+    return null;
+  }
+  lastAutoResumeSongId = songId;
+  if (ctx && ctx.feedUrl && ctx.guid) {
+    api
+      .saveProgress({
+        feedUrl: ctx.feedUrl,
+        guid: ctx.guid,
+        positionSec: resumeSec,
+        durationSec: ctx.durationSec || undefined,
+        completed: false,
+        lastSongId: songId,
+        lastPlayedAt: Date.now(),
+        seek: true,
+      })
+      .catch(() => {});
+  }
+  return resumeSec;
+}
 
 /**
  * Seek to a saved bookmark after play has started.
@@ -505,6 +620,102 @@ async function maybeResumeAfterTrackChange(songId) {
   }
 }
 
+/**
+ * Progress body written when outro-skip fires.
+ * Intentionally omits `seek: true` — that flag clears completed on the server.
+ */
+export function skipOutroProgressBody({ feedUrl, guid, durationSec, songId }) {
+  return {
+    feedUrl,
+    guid,
+    positionSec: durationSec,
+    durationSec,
+    completed: true,
+    lastSongId: songId,
+    lastPlayedAt: Date.now(),
+  };
+}
+
+/** Test-only: clear the outro-skip latch. */
+export function __resetSkipOutroForTests() {
+  skipOutroFiredFor = null;
+}
+
+/**
+ * If the live position is inside the configured outro window, seek to the
+ * tail and mark completed. Must NOT use flushProgress({ seek: true }) — that
+ * path clears completed. Latch by songId so the 8s tick cannot re-fire.
+ */
+async function maybeFireSkipOutro() {
+  const snap = Playback.get();
+  if (snap.phase !== "playing" && snap.phase !== "paused") return;
+  const cur = snap.current;
+  if (!cur || !cur.feedUrl || !cur.guid) return;
+  const songId = Playback.currentSongId(snap);
+  if (songId == null) return;
+  if (
+    cur.songId != null &&
+    snap.hostSongId != null &&
+    Number(cur.songId) !== Number(snap.hostSongId)
+  ) {
+    return;
+  }
+
+  // Clear the latch when the track changes, or when the playhead rewound
+  // outside the outro window (user scrubbed back).
+  if (skipOutroFiredFor != null && Number(skipOutroFiredFor) !== Number(songId)) {
+    skipOutroFiredFor = null;
+  }
+
+  const { skipOutroSec } = peekSkipSettingsFor(cur, cur);
+  if (!(skipOutroSec > 0)) return;
+
+  const durationSec =
+    (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) ||
+    (typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null);
+  if (!(durationSec > 0)) return;
+
+  const pos = snap.phase === "playing" ? Playback.livePositionSec(snap) : snap.positionSec;
+  if (
+    skipOutroFiredFor != null &&
+    Number(skipOutroFiredFor) === Number(songId) &&
+    durationSec - Number(pos) > skipOutroSec
+  ) {
+    // User scrubbed back out of the outro — allow a later re-fire.
+    skipOutroFiredFor = null;
+  }
+
+  if (
+    !shouldSkipOutro({
+      positionSec: pos,
+      durationSec,
+      skipOutroSec,
+      firedSongId: skipOutroFiredFor,
+      songId,
+    })
+  ) {
+    return;
+  }
+
+  skipOutroFiredFor = Number(songId);
+  const target = outroSeekSec(durationSec);
+  try {
+    await Host.seek(target);
+  } catch (_) {
+    /* host may refuse; still mark completed below */
+  }
+  Playback.holdResumeProgress(songId, durationSec);
+  Playback.setPhase("ended", { positionSec: durationSec, durationSec });
+  markQueueSongCompleted(songId);
+  // Explicit completed:true — do not pass seek:true (that path clears completed).
+  api.saveProgress(skipOutroProgressBody({
+    feedUrl: cur.feedUrl,
+    guid: cur.guid,
+    durationSec,
+    songId,
+  })).catch(() => {});
+}
+
 export function startProgressTracking() {
   if (!caps.available || !caps.hasPlayer) return () => {};
   let off = null;
@@ -525,12 +736,17 @@ export function startProgressTracking() {
       const nextId = Playback.currentSongId(snap);
 
       if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
+        skipOutroFiredFor = null;
         void completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
         void maybeResumeAfterTrackChange(nextId);
       }
       if (snap.phase === "ended") {
-        markQueueSongCompleted(Playback.currentSongId(snap));
+        const endedId = Playback.currentSongId(snap);
+        markQueueSongCompleted(endedId);
+        // Host paused at the true tail: nothing else will fire, so clean up here.
+        void autoRemoveFinished(endedId);
       }
+      void maybeFireSkipOutro();
       const cur = snap.current;
       if (!cur || !cur.feedUrl || !cur.guid) return;
       if (
@@ -592,6 +808,7 @@ export function startProgressTracking() {
     const snap = Playback.get();
     if (snap.phase !== "playing") return;
     void flushProgress();
+    void maybeFireSkipOutro();
   }, FOREGROUND_FLUSH_INTERVAL_MS);
 
   return () => {
@@ -714,71 +931,167 @@ function ensureQueueVisible() {
   }
 }
 
-/** The queue panel registers the pin animation (move-to-front transition). */
-let queuePinRunner = null;
+/**
+ * The queue panel may register a small post-play hook (e.g. flash the row).
+ * Playing no longer moves rows, so there is nothing to animate to the front.
+ */
+let queueAfterPlayRunner = null;
 
-/** @param {(phase: "before"|"after", songId: number) => (void|Promise<void>)} fn */
-export function setQueuePinRunner(fn) {
-  queuePinRunner = typeof fn === "function" ? fn : null;
+/** @param {(songId: number) => (void|Promise<void>)} fn */
+export function setQueueAfterPlayRunner(fn) {
+  queueAfterPlayRunner = typeof fn === "function" ? fn : null;
 }
 
-async function runQueuePinPhase(phase, songId) {
-  if (typeof queuePinRunner !== "function") return;
+async function runQueueAfterPlay(songId) {
+  if (typeof queueAfterPlayRunner !== "function") return;
   try {
-    await queuePinRunner(phase, songId);
+    await queueAfterPlayRunner(songId);
   } catch (_) {
-    /* animation must not block playback */
+    /* UI feedback must not block playback */
   }
 }
 
-/** True when the play-front payload actually has the target at row 0. */
-export function playFrontTargetIsFirst(result, songId) {
-  if (!result || result.ok === false) return false;
-  const ids = Array.isArray(result.songIds) ? result.songIds.map(Number) : [];
-  return ids.length > 0 && ids[0] === Number(songId);
+/**
+ * After「播客」playlist membership grows, also append onto the host's live
+ * play queue when that queue is already a podcast session. Otherwise the
+ * player keeps the old setQueue snapshot and stops before the new tail.
+ *
+ * Best-effort: never fails the membership write if the host rejects append.
+ *
+ * @param {number[]} songIds
+ * @returns {Promise<{ mirrored: number }>}
+ */
+export async function mirrorPodcastAddsToHostQueue(songIds) {
+  const ids = (Array.isArray(songIds) ? songIds : [])
+    .map(Number)
+    .filter((id) => Number.isFinite(id) && id > 0);
+  if (!ids.length || !caps.available || !caps.hasPlayer) return { mirrored: 0 };
+
+  let hostState = null;
+  try {
+    hostState = await Host.getState();
+  } catch (_) {
+    return { mirrored: 0 };
+  }
+  const host = readHostPlayback(hostState);
+  const data = getData();
+  const pending = idsToAppendToLiveQueue({
+    host,
+    podcastPlaylistId: data.queueMeta && data.queueMeta.playlistId,
+    addedSongIds: ids,
+    podcastMemberIds: (data.queueSongs || [])
+      .map((s) => (s && s.id != null ? Number(s.id) : NaN))
+      .filter((id) => Number.isFinite(id)),
+  });
+  if (!pending.length) return { mirrored: 0 };
+  try {
+    await Host.addToHostQueue(pending);
+    return { mirrored: pending.length };
+  } catch (_) {
+    return { mirrored: 0 };
+  }
 }
 
-const PLAY_FRONT_FAIL =
-  "未能把这一集写到「播客」列表第一位。当前播放顺序未改，稍后可刷新列表核对。";
-
 /**
- * Persist the optimistic pin after playback has been issued.
- * Never apply a server list whose first id is not the target.
+ * After remove / reorder / clear, rebuild the live host queue from the saved
+ * 「播客」list when a podcast session is active. Restores mid-track position.
+ *
+ * @returns {Promise<{ rebuilt: boolean }>}
  */
-async function persistPlayFrontAfterStart({ songId, episode, gen, playlistIdRef }) {
+export async function rebuildHostQueueFromPodcastList() {
+  if (
+    !caps.available ||
+    !caps.hasPlayer ||
+    (!Host.hasSetQueue() && !Host.hasSilentQueueMutators())
+  ) {
+    return { rebuilt: false };
+  }
+  const data = getData();
+  const playlistId = data.queueMeta && data.queueMeta.playlistId;
+  const nextIds = (data.queueSongs || [])
+    .map((s) => (s && s.id != null ? Number(s.id) : NaN))
+    .filter((id) => Number.isFinite(id) && id > 0);
+
+  let hostState = null;
   try {
-    const moved = await api.queuePlayFront(songId);
-    if (!playFrontTargetIsFirst(moved, songId)) {
-      notify(
-        moved && moved.error
-          ? `${PLAY_FRONT_FAIL}（${String(moved.error)}）`
-          : PLAY_FRONT_FAIL,
-        "err"
-      );
-      return;
+    hostState = await Host.getState();
+  } catch (_) {
+    return { rebuilt: false };
+  }
+  const host = readHostPlayback(hostState);
+  const plan = planRebuildLiveQueue({
+    host,
+    podcastPlaylistId: playlistId,
+    nextIds,
+    podcastMemberIds: nextIds,
+  });
+  if (!plan) return { rebuilt: false };
+
+  // Prefer silent mutators: host setQueue always auto-plays (no play:false).
+  const patches = planLiveQueuePatches(host.queue, plan.ids);
+  if (!patches.length) return { rebuilt: true };
+  if (Host.canApplyLiveQueuePatches(patches)) {
+    try {
+      const ok = await Host.applyLiveQueuePatches(patches, host.queue.length);
+      if (ok) return { rebuilt: true };
+    } catch (_) {
+      /* fall through */
     }
-    if (Number.isFinite(Number(moved.playlistId))) {
-      const playlistId = Number(moved.playlistId);
-      if (playlistIdRef) playlistIdRef.value = playlistId;
-      if (moved.playlistName) {
-        const data = getData();
-        patch({
-          queueMeta: {
-            playlistId,
-            playlistName: moved.playlistName,
-          },
-          queueSongs: data.queueSongs,
-        });
+  }
+
+  const wasPaused = host.isPlaying === false;
+  // Never setQueue while paused — that is the audible flash. Skip and keep
+  // the persisted「播客」order; next explicit play path will setQueue.
+  if (wasPaused || !Host.hasSetQueue()) return { rebuilt: false };
+
+  try {
+    await Host.replaceQueueAndPlay(plan.ids, plan.startIndex, {
+      sourcePlaylistId: playlistId == null ? undefined : playlistId,
+    });
+    if (plan.resumeSec != null && plan.ids.length) {
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => setTimeout(r, i === 0 ? 400 : 350));
+        try {
+          await Host.seek(plan.resumeSec);
+          const st = await Host.getState();
+          const t =
+            st && typeof st.current_time === "number"
+              ? st.current_time
+              : st && typeof st.currentTime === "number"
+                ? st.currentTime
+                : 0;
+          if (t >= plan.resumeSec - 3) break;
+        } catch (_) {
+          /* retry */
+        }
       }
     }
-    // Confirmed first id matches; sync metadata without clobbering the pin.
-    applyQueueOrderLocally(
-      moved.songIds.map(Number).filter(Number.isFinite),
-      episode
-    );
+    return { rebuilt: true };
+  } catch (_) {
+    return { rebuilt: false };
+  }
+}
+
+/**
+ * Append an episode that was not in「播客」yet, without touching the saved
+ * order of the rows already there. This is a membership write, not a reorder.
+ */
+async function ensureQueueMembershipAfterStart(songId) {
+  const gen = beginQueueWrite();
+  try {
+    const r = await api.queueAddIds([Number(songId)]);
+    if (r && r.ok === false) {
+      notify(`这一集未能加入「播客」列表：${r.error || "宿主拒绝"}`, "warn");
+      return;
+    }
     await reloadQueueIfCurrent(gen);
+    const mirrorIds =
+      Array.isArray(r && r.songIds) && r.songIds.length
+        ? r.songIds
+        : [Number(songId)];
+    void mirrorPodcastAddsToHostQueue(mirrorIds);
   } catch (e) {
-    notify(`${PLAY_FRONT_FAIL}（${String((e && e.message) || e)}）`, "err");
+    notify(`这一集未能加入「播客」列表：${String((e && e.message) || e)}`, "warn");
   } finally {
     queueWrites.end();
   }
@@ -1006,8 +1319,27 @@ async function syncPlayStateAfterRequest(songId) {
 }
 
 /**
+ * Skip settings for playback.
+ *
+ * `resolveSkipSettings` asks the server when the in-memory subscription list
+ * cannot answer, so a failed/pending `reloadSubs` no longer silently disables
+ * skip-intro. The sync variant is for the per-tick outro check, which must not
+ * do network I/O every few seconds.
+ */
+async function skipSettingsFor(ep, ctx) {
+  const pair = await resolveSkipSettings(ep, ctx);
+  return { skipIntroSec: pair.intro, skipOutroSec: pair.outro };
+}
+
+function peekSkipSettingsFor(ep, ctx) {
+  const pair = peekSkipSettings(ep, ctx);
+  return { skipIntroSec: pair.intro, skipOutroSec: pair.outro };
+}
+
+/**
  * Resolve a resume seek target from row progress, queue row, or server progress.
  * Returns null to start from 0 (no/tiny progress, or already finished).
+ * Applies per-subscription skip-intro when there is no mid-track bookmark.
  */
 async function resolveResumeSeekSec(ep, songId, ctx) {
   const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
@@ -1033,7 +1365,8 @@ async function resolveResumeSeekSec(ep, songId, ctx) {
     const sec = resumeSeekSec(prog, dur || (prog && prog.durationSec) || null);
     if (sec != null && (best == null || sec > best)) best = sec;
   }
-  return best;
+  const { skipIntroSec } = await skipSettingsFor(ep, ctx);
+  return applyIntroSkip(best, skipIntroSec, dur);
 }
 
 /**
@@ -1073,7 +1406,12 @@ async function resolveResumePlan(ep, songId, ctx) {
       finished = true;
     }
   }
-  return { resumeSec: best, finished, known: candidates.length > 0 || serverKnown };
+  const { skipIntroSec } = await skipSettingsFor(ep, ctx);
+  return {
+    resumeSec: applyIntroSkip(best, skipIntroSec, dur),
+    finished,
+    known: candidates.length > 0 || serverKnown,
+  };
 }
 
 /** Optimistic: mirror "replay from 0, not completed" onto the in-memory「播客」row. */
@@ -1124,11 +1462,12 @@ async function clearCompletedForRelisten(songId, feedUrl, guid, durationSec) {
   return true;
 }
 
-async function confirmReplacePlayback() {
+async function confirmReplacePlayback(targetTitle, currentTitle) {
+  const copy = replacePlaybackCopy({ targetTitle, currentTitle });
   return uiConfirm({
-    title: REPLACE_PLAYBACK_TITLE,
-    message: REPLACE_PLAYBACK_MESSAGE,
-    okText: REPLACE_PLAYBACK_OK,
+    title: copy.title,
+    message: copy.message,
+    okText: copy.okText,
   });
 }
 
@@ -1164,13 +1503,12 @@ export async function ensureSequentialPlayMode() {
 /**
  * Play an episode from the real「播客」queue.
  *
- * 「播客」is the playback queue itself: the chosen episode is moved to row 0
- * first, then the host gets `setQueue` with that whole order and startIndex 0.
+ * 「播客」is the playback queue itself, but its saved order is the user's. The
+ * chosen episode starts where it already sits in that order (or is appended if
+ * absent); playing never rewrites the list.
+ *
  * List rows (`{ fromWaitlist: true }`) and rows outside the list behave the
  * same — there is no "only this episode" path and no separate listen-later copy.
- *
- * Cancelling a replacement confirm leaves both the music and the queue order
- * untouched; the move only happens after the user agrees.
  *
  * @param {object} ep
  * @param {{forcePrepare?: boolean, fromWaitlist?: boolean}} [opts]
@@ -1182,10 +1520,6 @@ export async function playEpisode(ep, opts = {}) {
   }
   if (!Host.hasSetQueue()) {
     notify(SET_QUEUE_UNAVAILABLE, "err");
-    return;
-  }
-  if (typeof api.queuePlayFront !== "function") {
-    notify("当前插件版本无法调整「播客」列表顺序，请刷新页面后重试", "err");
     return;
   }
 
@@ -1221,8 +1555,9 @@ export async function playEpisode(ep, opts = {}) {
 
     const queueSongs = getData().queueSongs || [];
     const queueMeta = getData().queueMeta || null;
-    // Target first, then the rest of「播客」in order. Start index is always 0.
-    const intendedIds = queueIdsForStart(queueSongs, songId).ids;
+    // Saved order stays as-is: start at the target's own row.
+    const plan = queueIdsForStart(queueSongs, songId);
+    const intendedIds = plan.ids;
     if (!intendedIds.length) {
       notify("没有可播放的内容", "warn");
       return;
@@ -1242,7 +1577,7 @@ export async function playEpisode(ep, opts = {}) {
     });
 
     if (decision.type === "noop-playing") {
-      notify("正在播放这一集，且已在「播客」列表第一位，无需重新开始", "ok");
+      notify("正在播放这一集，无需重新开始", "ok");
       return;
     }
     if (decision.type === "resume") {
@@ -1253,65 +1588,52 @@ export async function playEpisode(ep, opts = {}) {
         /* onStateChange will catch up */
       }
       // Host may sit at ~0 after a restart while the bookmark is mid-track.
-      const resumed = await seekToResumeBookmark(songId, ep, ctx);
+      const resumed = await seekToResumeBookmark(songId, ep, ctx, {
+        retries: AUTO_RESUME_RETRY,
+        gapMs: AUTO_RESUME_GAP_MS,
+      });
       if (resumed == null) notify("继续播放当前单集", "ok");
       return;
     }
     if (decision.type === "confirm-replace") {
       // Cancelling must not touch the music or the queue order.
-      const ok = await confirmReplacePlayback();
+      const playing = Playback.get().current || {};
+      const ok = await confirmReplacePlayback(ctx.title, playing.title);
       if (!ok) return;
     }
 
     const modeOk = await ensureSequentialPlayMode();
     if (modeOk === false) return;
 
-    // Optimistic pin + play first; persist「播客」order in the background after
-    // the play request has been issued. Cancelled confirms never reach here.
-    let orderIds = decision.ids;
-    let playlistId = queueMeta ? queueMeta.playlistId : null;
-    const persistGen = beginQueueWrite();
+    // The saved order is never rewritten here: play from the target's row.
+    const orderIds = decision.ids;
+    const startIndex = decision.startIndex;
+    const playlistId = queueMeta ? queueMeta.playlistId : null;
+    const wasMember = queueSongs.some((s) => episodeSongId(s) === Number(songId));
 
-    // Play/pin must not force-open the queue panel: keep whatever open/closed
+    // Play must not force-open the queue panel: keep whatever open/closed
     // state the user already has (same contract as addToQueue).
-    await runQueuePinPhase("before", songId);
-    applyQueueOrderLocally(orderIds, { ...ctx, songId, title: ctx.title, showTitle: ctx.showTitle });
-    await runQueuePinPhase("after", songId);
-
     Playback.beginPlayRequest({ ...ctx, songId });
     // Claim auto-resume for this song so onStateChange does not double-seek
     // while playEpisode still owns the resume path.
     lastAutoResumeSongId = songId;
     try {
-      await Host.replaceQueueAndPlay(orderIds, 0, {
+      await Host.replaceQueueAndPlay(orderIds, startIndex, {
         sourcePlaylistId: playlistId == null ? undefined : playlistId,
       });
     } catch (e) {
       Playback.playFailed(String((e && e.message) || e));
-      notify(
-        `播放请求失败：${String((e && e.message) || e)}。列表已在本页提前放到第一位，正在同步到「播客」列表。`,
-        "err"
-      );
-      void persistPlayFrontAfterStart({
-        songId,
-        episode: { ...ctx, songId },
-        gen: persistGen,
-        playlistIdRef: { value: playlistId },
-      });
+      notify(`播放请求失败：${String((e && e.message) || e)}。列表顺序未改。`, "err");
       return;
     }
     try {
       await Host.setPlayMode("order");
     } catch (_) {
-      /* older hosts may lack setPlayMode */
+      /* older hosts may set setPlayMode */
     }
-    notify(`正在按「播客」列表顺序播放「${ctx.title || "当前单集"}」`, "ok");
-    void persistPlayFrontAfterStart({
-      songId,
-      episode: { ...ctx, songId },
-      gen: persistGen,
-      playlistIdRef: { value: playlistId },
-    });
+    notify(`正在播放「${ctx.title || "当前单集"}」，按「播客」列表顺序往下播`, "ok");
+    void runQueueAfterPlay(songId);
+    if (!wasMember) void ensureQueueMembershipAfterStart(songId);
 
     const ok = await syncPlayStateAfterRequest(songId);
     if (!ok) {
@@ -1320,12 +1642,32 @@ export async function playEpisode(ep, opts = {}) {
       return;
     }
 
-    // Resume from saved progress so the list bookmark is actually useful.
-    const resumeSec = await seekToResumeBookmark(songId, ep, ctx, { warnOnFail: true });
+    // Explicit chapter / startAtSec wins over progress + skip-intro.
+    const startAt =
+      opts.startAtSec != null && Number.isFinite(Number(opts.startAtSec))
+        ? Math.max(0, Number(opts.startAtSec))
+        : null;
+    let resumeSec = null;
+    if (startAt != null) {
+      resumeSec = await seekToExplicitSec(songId, startAt, ctx, {
+        retries: AUTO_RESUME_RETRY,
+        gapMs: AUTO_RESUME_GAP_MS,
+        warnOnFail: true,
+      });
+    } else {
+      // Resume from saved progress (or skip-intro) so the list bookmark is useful.
+      // setQueue just replaced the host queue; the host often ignores seek until
+      // the new track has buffered, so verify and retry instead of seeking once.
+      resumeSec = await seekToResumeBookmark(songId, ep, ctx, {
+        retries: AUTO_RESUME_RETRY,
+        gapMs: AUTO_RESUME_GAP_MS,
+        warnOnFail: true,
+      });
+    }
 
     if (ctx.feedUrl && ctx.guid) {
       rememberMapping(songId, ctx.feedUrl, ctx.guid);
-      if (resumeSec == null) {
+      if (resumeSec == null && startAt == null) {
         // Explicit play from the plugin that starts from the beginning. If the
         // episode was「已听完」, this is a replay: clear completed and rewind the
         // ledger to 0 (P2). Otherwise just touch lastSongId / lastPlayedAt.
@@ -1412,6 +1754,14 @@ export async function togglePlayPause() {
   }
 }
 
+/**
+ * Skip forward / back in the host queue.
+ *
+ * Delegates to the host player (`next` / `prev`) instead of re-deriving the
+ * order here: the host owns the live queue and already knows what "next" means
+ * while an episode is auto-advancing. Progress for the track being left is
+ * flushed first so a manual skip cannot lose the last few seconds.
+ */
 export async function addToQueue(ep, btn, opts = {}) {
   const quiet = !!opts.quiet;
   const data = getData();
@@ -1461,6 +1811,16 @@ export async function addToQueue(ep, btn, opts = {}) {
       notify(bits.join(""), r.added > 0 ? "ok" : "warn");
     }
     await reloadQueueIfCurrent(gen);
+    // Persist alone is not enough: keep the live host queue growing too.
+    if ((r.added || 0) > 0) {
+      const mirrorIds =
+        Array.isArray(r.songIds) && r.songIds.length
+          ? r.songIds
+          : episodeSongId(ep)
+            ? [episodeSongId(ep)]
+            : [];
+      void mirrorPodcastAddsToHostQueue(mirrorIds);
+    }
     return { ok: true, already: (r.skipped || 0) > 0, added: (r.added || 0) > 0 };
   } catch (e) {
     rollbackQueue(before, gen);
@@ -1722,7 +2082,8 @@ export async function castToSpeaker(songId, opts = {}) {
     }
 
     // Both the "settings test cast" and a normal cast play the same persistent
-    // 「播客」queue: the server moves this episode to row 0 and starts there.
+    // 「播客」queue: the server starts on this episode's own row without
+    // rewriting the saved order.
     const plan = resolveSpeakerCastPlan({
       songId: id,
       forceSingle: opts.forceSingle,
@@ -1745,13 +2106,10 @@ export async function castToSpeaker(songId, opts = {}) {
 /**
  * Play「播客」on the speaker, starting at the chosen episode.
  *
- * The server moves that episode to the front of the persistent「播客」playlist
- * (identified only by the id this plugin saved) and asks MIoT to play it in
- * order from index 0. No separate snapshot table is created or refilled, and a
- * failure or concurrency never produces a spare one.
- *
- * The order change happens before the play request, so it can stand even when
- * casting fails; the copy says so instead of promising otherwise.
+ * The server reads the persistent「播客」playlist (identified only by the id
+ * this plugin saved), starts on that episode's own row and asks MIoT to play
+ * in order. No separate snapshot table is created or refilled, and a failure
+ * or concurrency never produces a spare one. The saved order is never rewritten.
  */
 export async function castQueueToSpeaker(opts = {}) {
   const data = getData();
@@ -1767,7 +2125,7 @@ export async function castQueueToSpeaker(opts = {}) {
       ? Number(opts.songId)
       : songIds[0];
   // Empty「播客」after finishing the queue is normal. A cast that names the
-  // episode must still seed position 1 instead of asking the user to pre-fill.
+  // episode must still seed the list instead of asking the user to pre-fill.
   if (!songIds.length && Number.isFinite(songId) && songId > 0) {
     songIds = [songId];
   }
@@ -1776,7 +2134,7 @@ export async function castQueueToSpeaker(opts = {}) {
     return;
   }
   try {
-    notify("正在把这一集移到「播客」第一位并投放…", "muted");
+    notify("正在从这一集投放到音箱…", "muted");
     const r = await api.castMiotPlaylist({
       deviceId: opts.deviceId,
       songIds,
@@ -1800,18 +2158,16 @@ export async function castQueueToSpeaker(opts = {}) {
       await castUnavailableDialog(r.reason, r.error);
       return;
     }
-    // Failure copy must be honest: the list may already be reordered.
-    const orderNote = r && r.orderChanged === false
-      ? "「播客」列表顺序未改变。"
-      : "「播客」列表顺序会在播放请求之前调整，可能已经改成从这一集开始。";
-    notify(`${(r && r.error) || "投放失败"} ${orderNote}`.trim(), "err");
-    if (r && r.orderChanged !== false) reloadQueue().catch(() => {});
+    // Casting never reorders the saved list. Only a first-time append changes
+    // membership, so re-read only when the speaker run added the episode.
+    const addedNote = r && r.orderChanged === false && r.added ? "这一集已追加到「播客」列表末尾。" : "";
+    notify(`${(r && r.error) || "投放失败"} 「播客」列表顺序未改变。${addedNote}`.trim(), "err");
+    if (r && r.added) reloadQueue().catch(() => {});
   } catch (e) {
     notify(
-      `投放失败：${String((e && e.message) || e)}。「播客」列表顺序可能在请求前已调整。`,
+      `投放失败：${String((e && e.message) || e)}。「播客」列表顺序未改变。`,
       "err"
     );
-    reloadQueue().catch(() => {});
   }
 }
 
@@ -1866,24 +2222,6 @@ async function reloadQueueIfCurrent(gen) {
 }
 
 /**
- * Reflect the server's new「播客」order locally, without a full re-read.
- *
- * Only rows already known locally are reordered: an episode that was inserted
- * by the move is not in `queueSongs` yet, and inventing a row without its
- * episode data would make the panel show a broken item. The periodic sync (or
- * opening the panel) fills that in.
- */
-function applyQueueOrderLocally(ids, episode) {
-  const data = getData();
-  const songs = data.queueSongs || [];
-  const next = pinQueueSongsLocally(songs, ids, episode);
-  patch({ queueSongs: next, queueMeta: data.queueMeta });
-  repaintQueueButtonsNow();
-  notifyQueueViews();
-  return next;
-}
-
-/**
  * Restore the pre-mutation list unless a newer mutation now owns it.
  * @returns {boolean} true when the rollback was applied
  */
@@ -1918,7 +2256,7 @@ export async function removeSongs(songIds, opts = {}) {
   repaintQueueButtonsNow();
   notifyQueueViews();
   if (!opts.quiet) {
-    notify(opts.message || `已从播放列表移除 ${removedCount} 首`, "ok");
+    notify(opts.message || `已从播放列表移除 ${removedCount} 集`, "ok");
   }
 
   try {
@@ -1929,6 +2267,7 @@ export async function removeSongs(songIds, opts = {}) {
       return r || { ok: false, error: "移除失败" };
     }
     await reloadQueueIfCurrent(gen);
+    void rebuildHostQueueFromPodcastList();
     return r;
   } catch (e) {
     rollbackQueue(before, gen);
@@ -1963,10 +2302,11 @@ export async function clearQueue() {
     // Repaint immediately: `reloadQueue` re-reads every song via `songs.getById`,
     // which on a long list made the UI look frozen for a second or two.
     patch({ queueSongs: [], queueMeta: before.queueMeta });
-    notify(`已清空 ${r.removed} 首`, "ok");
+    notify(`已清空 ${r.removed} 集`, "ok");
     repaintQueueButtonsNow();
     notifyQueueViews();
     await reloadQueueIfCurrent(gen);
+    void rebuildHostQueueFromPodcastList();
   } catch (e) {
     rollbackQueue(before, gen);
     notify(String(e), "err");
@@ -2005,7 +2345,7 @@ export async function removePlayed() {
   });
   repaintQueueButtonsNow();
   notifyQueueViews();
-  notify(`已移除 ${drop.size} 首已听完的节目`, "ok");
+  notify(`已移除 ${drop.size} 集已听完的节目`, "ok");
 
   try {
     const r = await api.queueRemovePlayed({ excludeSongIds });
@@ -2015,6 +2355,7 @@ export async function removePlayed() {
       return;
     }
     await reloadQueueIfCurrent(gen);
+    void rebuildHostQueueFromPodcastList();
   } catch (e) {
     rollbackQueue(before, gen);
     notify("移除已听完失败，已恢复列表", "err");
@@ -2042,13 +2383,14 @@ export async function replaceQueueAndPlay() {
   try {
     const modeOk = await ensureSequentialPlayMode();
     if (modeOk === false) return;
-    const { ids } = queueIdsForStart(getData().queueSongs, null);
+    const plan = queueIdsForStart(getData().queueSongs, null);
+    const ids = plan.ids;
     if (!ids.length) {
       notify("「播客」列表里还没有可播放的单集", "warn");
       return;
     }
     const meta = getData().queueMeta;
-    await Host.replaceQueueAndPlay(ids, 0, {
+    await Host.replaceQueueAndPlay(ids, plan.startIndex, {
       sourcePlaylistId: meta ? meta.playlistId : undefined,
     });
     try {
@@ -2064,9 +2406,13 @@ export async function replaceQueueAndPlay() {
   }
 }
 
-export async function reorderQueue(songIds) {
+/**
+ * @param {number[]} songIds
+ * @param {{ skipLiveRebuild?: boolean, quiet?: boolean }} [opts]
+ */
+export async function reorderQueue(songIds, opts = {}) {
   const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter(Number.isFinite);
-  if (!ids.length) return;
+  if (!ids.length) return { ok: false };
   const gen = beginQueueWrite();
   const before = snapshotQueue(getData());
   patch({
@@ -2078,16 +2424,59 @@ export async function reorderQueue(songIds) {
     const r = await api.queueReorder(ids);
     if (!r || !r.ok) {
       rollbackQueue(before, gen);
-      notify((r && r.error) || "排序失败，已恢复列表", "err");
-      return;
+      if (!opts.quiet) notify((r && r.error) || "排序失败，已恢复列表", "err");
+      return r || { ok: false, error: "排序失败" };
     }
     await reloadQueueIfCurrent(gen);
+    // Adopting host order: live queue already matches — skip reshape.
+    if (!opts.skipLiveRebuild) void rebuildHostQueueFromPodcastList();
+    return r;
   } catch (e) {
     rollbackQueue(before, gen);
-    notify("排序失败，已恢复列表", "err");
+    if (!opts.quiet) notify("排序失败，已恢复列表", "err");
+    return { ok: false, error: String(e) };
   } finally {
     queueWrites.end();
   }
+}
+
+/**
+ * Explicit inbound sync: copy the host live order into「播客」when it is a
+ * pure reorder of the same members under our source playlist.
+ */
+export async function adoptHostPlaybackOrder() {
+  if (!caps.available || !caps.hasPlayer) {
+    notify("宿主播放器不可用", "warn");
+    return { ok: false };
+  }
+  let hostState = null;
+  try {
+    hostState = await Host.getState();
+  } catch (e) {
+    notify(String(e), "err");
+    return { ok: false };
+  }
+  const data = getData();
+  const playlistId = data.queueMeta && data.queueMeta.playlistId;
+  const podcastIds = (data.queueSongs || [])
+    .map((s) => (s && s.id != null ? Number(s.id) : NaN))
+    .filter((id) => Number.isFinite(id) && id > 0);
+  const plan = planAdoptHostOrder({
+    host: readHostPlayback(hostState),
+    podcastPlaylistId: playlistId,
+    podcastIds,
+  });
+  if (!plan) {
+    notify("没有可采用的播放顺序（需正在播「播客」且曲目集合一致）", "muted");
+    return { ok: false };
+  }
+  const r = await reorderQueue(plan.nextIds, { skipLiveRebuild: true, quiet: true });
+  if (!r || r.ok === false) {
+    notify((r && r.error) || "未能采用当前播放顺序", "err");
+    return r || { ok: false };
+  }
+  notify("已用当前播放顺序更新「播客」列表", "ok");
+  return { ok: true };
 }
 
 export { episodePayload, notify };

@@ -12,6 +12,7 @@ import { getData, patch } from "../lib/store.js";
 import { episodeRowHtml, moreMenuHtml, coverHtml } from "../lib/rows.js";
 import { absoluteCoverUrl } from "../lib/format.js";
 import {
+  adoptHostPlaybackOrder,
   castQueueToSpeaker,
   clearQueue,
   notify,
@@ -22,23 +23,17 @@ import {
   removeSongs,
   reorderQueue,
   replaceQueueAndPlay,
-  setQueuePinRunner,
+  setQueueAfterPlayRunner,
   toggleFavorite,
 } from "../lib/actions.js";
 import { closePopovers, togglePopover, uiConfirm } from "../lib/modal.js";
 import { bindRowInteractions } from "./row-events.js";
-import * as Playback from "../lib/playback.js";
 import {
   autoScrollDelta,
   createQueuePointerDrag,
-  FRONT_LOCKED_LABEL,
   FRONT_MOVED_TO_FIRST,
-  createFrontClampHint,
-  planPinSongToFront,
-  planPinToFrontMotion,
+  placeAfterFromClientY,
   planReorderResult,
-  resolvePlayheadLock,
-  rowSlotsFromBoxes,
   settleDurationMs,
   useHtml5RowDrag,
 } from "../lib/queueDrag.js";
@@ -46,59 +41,14 @@ import {
 const selectState = { mode: false, ids: new Set() };
 let dragId = null;
 let pointerDrag = null;
-const frontClampHint = createFrontClampHint();
-let playheadRepairInFlight = false;
-
-function resolveCurrentPlayhead() {
-  const data = getData();
-  const songs = data.queueSongs || [];
-  const meta = data.queueMeta;
-  const snap = Playback.get();
-  return resolvePlayheadLock({
-    songIds: songs.map((s) => s && s.id),
-    currentSongId: Playback.currentSongId(snap),
-    phase: snap && snap.phase,
-    podcastPlaylistId: meta && meta.playlistId,
-    sourcePlaylistId: snap && snap.sourcePlaylistId,
-  });
-}
-
-function currentFrontLock() {
-  return resolveCurrentPlayhead().lockedSongId;
-}
-
-function maybeHintFrontClamp(clamped) {
-  const phase = resolveCurrentPlayhead().phase;
-  const msg = frontClampHint.take(clamped, phase);
-  if (msg) notify(msg, "warn");
-}
 
 function maybeHintMovedToFirst(beforeIds, nextIds, fromId) {
-  if (currentFrontLock()) return;
   const from = Number(fromId);
   const before = (Array.isArray(beforeIds) ? beforeIds : []).map(Number);
   const next = (Array.isArray(nextIds) ? nextIds : []).map(Number);
   if (!Number.isFinite(from) || !next.length) return;
   if (next[0] === from && before[0] !== from) {
     notify(FRONT_MOVED_TO_FIRST, "ok");
-  }
-}
-
-async function maybeRepairPlayheadOrder() {
-  if (playheadRepairInFlight) return;
-  if (pointerDrag && pointerDrag.isActive()) return;
-  const resolved = resolveCurrentPlayhead();
-  if (!resolved.needsRepair || resolved.lockedSongId == null) return;
-  const ids = (getData().queueSongs || []).map((s) => s && s.id);
-  const next = planPinSongToFront(ids, resolved.lockedSongId);
-  if (!next) return;
-  playheadRepairInFlight = true;
-  try {
-    await reorderQueue(next);
-  } catch (_) {
-    /* repair is best-effort */
-  } finally {
-    playheadRepairInFlight = false;
   }
 }
 
@@ -153,9 +103,9 @@ function setSelectMode(on) {
 }
 
 /**
- * Identity + chrome that requires a list patch. Progress and playhead lock
- * update in place via paintRows / syncQueueFrontLock — a periodic sync must
- * not rebuild rows (cover flash) just because playback moved.
+ * Identity + chrome that requires a list patch. Progress and the current row
+ * update in place via paintRows — a periodic sync must not rebuild rows
+ * (cover flash) just because playback moved.
  */
 export function queueListSignature(songs, extras) {
   const select = extras && extras.selectMode ? "1" : "0";
@@ -170,7 +120,7 @@ export function queueListSignature(songs, extras) {
           s && s.pending ? "1" : "0",
           s && s.favorited ? "1" : "0",
           (s && s.title) || "",
-          (s && (s.artist || s.album)) || "",
+          (s && (s.album || s.artist)) || "",
           (s && (s.coverUrl || s.cover_url)) || "",
         ].join("\t")
       )
@@ -206,16 +156,11 @@ function songDomId(s) {
 function leadHtmlFor(s) {
   const pending = !!s.pending;
   const selected = selectState.ids.has(s.id);
-  const lockedId = currentFrontLock();
-  const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
   if (pending) return `<span class="q-pending-lead" aria-hidden="true"></span>`;
   if (selectState.mode) {
     return `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${
       selected ? "checked" : ""
     } aria-label="选择" />`;
-  }
-  if (frontLocked) {
-    return `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>`;
   }
   return `<span class="drag-handle" title="拖拽排序" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
 }
@@ -232,6 +177,7 @@ function moreHtmlFor(s, idx) {
         attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`,
       },
       { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+      { key: "skip", label: "跳过片头片尾", iconName: "clock", attrs: `data-idx="${idx}"` },
       {
         key: "remove",
         label: "移出列表",
@@ -246,22 +192,22 @@ function moreHtmlFor(s, idx) {
 
 function queueSongHtml(s, idx) {
   const pending = !!s.pending;
-  const lockedId = currentFrontLock();
-  const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
   return episodeRowHtml(
     {
       ...s,
       songId: s.id,
       durationSec: s.duration,
-      showTitle: s.artist || s.album || "",
+      // album = channel title; artist = author (host music fields).
+      showTitle: s.album || s.artist || "",
       progress: s.progress || null,
     },
     idx,
     {
       showDate: false,
-      extraClass: frontLocked ? "q-row is-front-locked" : "q-row",
+      extraClass: "q-row",
       pending,
       fromWaitlist: true,
+      channelLink: !!(s && s.subscriptionId),
       leadHtml: leadHtmlFor(s),
       actions: [],
       moreHtml: moreHtmlFor(s, idx),
@@ -435,13 +381,11 @@ function applyQueueDom(box, songs) {
 function finishQueuePaint(box, songs) {
   if (selectState.mode) {
     box.querySelectorAll("[data-row]").forEach((row) => bindSelectRow(row));
-    syncQueueFrontLock();
     syncSelectUi();
     return;
   }
   bindRowInteractions(box, songs, queueRowHandlers());
   wireDragAndDrop(box);
-  syncQueueFrontLock();
   syncSelectUi();
 }
 
@@ -449,13 +393,11 @@ export function renderQueue() {
   if (pointerDrag && pointerDrag.isActive()) return;
   const data = getData();
   const songs = data.queueSongs || [];
-  const meta = data.queueMeta;
 
   const metaEl = $("queueMeta");
   if (metaEl) {
-    metaEl.textContent = meta
-      ? `${meta.playlistName} · ${songs.length} 首`
-      : "固定宿主歌单";
+    // Title already says「播客」列表; don't echo playlistName ("播客") again.
+    metaEl.textContent = `${songs.length} 集`;
   }
 
   const box = $("queueList");
@@ -466,7 +408,6 @@ export function renderQueue() {
 
   const sig = queueListSignature(songs, { selectMode: selectState.mode });
   if (box.dataset.renderSig === sig) {
-    syncQueueFrontLock();
     syncSelectUi();
     return;
   }
@@ -518,19 +459,9 @@ function clearDragMarks(box) {
       "drag-over",
       "is-lifted",
       "is-shifting",
-      "is-settling",
-      "is-drop-after-front"
+      "is-settling"
     );
     row.style.transform = "";
-  });
-}
-
-function markDropAfterFront(box, on) {
-  const songs = getData().queueSongs || [];
-  const second = songs[1];
-  box.querySelectorAll("[data-row]").forEach((row) => {
-    const id = Number(row.getAttribute("data-song-id"));
-    row.classList.toggle("is-drop-after-front", !!(on && second && id === Number(second.id)));
   });
 }
 
@@ -556,7 +487,6 @@ function motionTransform(x, y) {
 function paintPointerMotion(box, fromId, motion, settling) {
   if (!motion) return;
   const shifts = motion.shifts || [];
-  markDropAfterFront(box, !!(motion.clampedToNext || (currentFrontLock() && motion.toIndex === 1)));
   box.querySelectorAll("[data-row]").forEach((row) => {
     const id = Number(row.getAttribute("data-song-id"));
     if (id === fromId) {
@@ -636,9 +566,7 @@ function wirePointerReorder(box) {
       getRows: () => rowBoxes(box),
       getScrollTop: () => box.scrollTop,
       threshold: 8,
-      getLockedSongId: currentFrontLock,
       onDragStart(fromId) {
-        frontClampHint.reset();
         const row = box.querySelector('[data-song-id="' + fromId + '"]');
         if (row) row.classList.add("is-lifted");
         tickAutoScroll();
@@ -658,7 +586,6 @@ function wirePointerReorder(box) {
         if (lifted) lifted.getBoundingClientRect();
         paintPointerMotion(box, motion.fromId, motion, true);
         await waitForRowSettle(lifted, reduced);
-        maybeHintFrontClamp(motion && motion.clampedToNext);
       },
       onDragEnd(info) {
         stopAutoScroll();
@@ -708,13 +635,8 @@ function wireHtml5Reorder(box) {
   box.querySelectorAll("[data-row]").forEach((row) => {
     if (row.dataset.dragBound === "1") return;
     row.dataset.dragBound = "1";
-    const lockedNow = () => {
-      const songId = Number(row.getAttribute("data-song-id"));
-      const lockedId = currentFrontLock();
-      return lockedId != null && songId === Number(lockedId);
-    };
-    row.setAttribute("draggable", lockedNow() ? "false" : "true");
-    row.draggable = !lockedNow();
+    row.setAttribute("draggable", "true");
+    row.draggable = true;
 
     // Buttons inside a draggable row must stay clickable.
     row.querySelectorAll(".actions-row, button, a, input").forEach((el) => {
@@ -722,20 +644,15 @@ function wireHtml5Reorder(box) {
         row.draggable = false;
       });
       el.addEventListener("mouseup", () => {
-        if (!lockedNow()) row.draggable = true;
+        row.draggable = true;
       });
       el.addEventListener("mouseleave", () => {
-        if (!lockedNow()) row.draggable = true;
+        row.draggable = true;
       });
     });
 
     row.addEventListener("dragstart", (ev) => {
       const songId = Number(row.getAttribute("data-song-id"));
-      if (lockedNow()) {
-        ev.preventDefault();
-        return;
-      }
-      frontClampHint.reset();
       dragId = songId;
       row.classList.add("dragging");
       try {
@@ -748,24 +665,16 @@ function wireHtml5Reorder(box) {
 
     row.addEventListener("dragend", () => {
       row.classList.remove("dragging");
-      if (!lockedNow()) row.draggable = true;
+      row.draggable = true;
       box.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
-      markDropAfterFront(box, false);
       dragId = null;
     });
 
     row.addEventListener("dragover", (ev) => {
       ev.preventDefault();
-      const overLocked = lockedNow();
-      if (overLocked) {
-        row.classList.remove("drag-over");
-        markDropAfterFront(box, true);
-      } else {
-        markDropAfterFront(box, false);
-        row.classList.add("drag-over");
-      }
+      row.classList.add("drag-over");
       try {
-        ev.dataTransfer.dropEffect = overLocked ? "none" : "move";
+        ev.dataTransfer.dropEffect = "move";
       } catch (_) {
         /* ignore */
       }
@@ -773,16 +682,16 @@ function wireHtml5Reorder(box) {
 
     row.addEventListener("dragleave", () => {
       row.classList.remove("drag-over");
-      if (lockedNow()) markDropAfterFront(box, false);
     });
 
     row.addEventListener("drop", async (ev) => {
       ev.preventDefault();
       row.classList.remove("drag-over");
-      markDropAfterFront(box, false);
       const toId = Number(row.getAttribute("data-song-id"));
       const fromId = dragId != null ? dragId : Number(ev.dataTransfer.getData("text/plain"));
-      await applyOrder(fromId, toId);
+      const rect = row.getBoundingClientRect();
+      const placeAfter = placeAfterFromClientY(rect.top, rect.bottom, ev.clientY);
+      await applyOrder(fromId, toId, { placeAfter });
     });
   });
 }
@@ -803,11 +712,10 @@ function wireDragAndDrop(box) {
   }
 }
 
-async function applyOrder(fromId, toId) {
+async function applyOrder(fromId, toId, opts = null) {
   const ids = (getData().queueSongs || []).map((s) => s.id);
-  const result = planReorderResult(ids, fromId, toId, currentFrontLock());
+  const result = planReorderResult(ids, fromId, toId, opts);
   if (result.blocked) return;
-  maybeHintFrontClamp(result.clampedToNext);
   if (!result.next) return;
   maybeHintMovedToFirst(ids, result.next, fromId);
   await reorderQueue(result.next);
@@ -815,111 +723,29 @@ async function applyOrder(fromId, toId) {
 
 async function applyOrderIds(nextIds) {
   const before = (getData().queueSongs || []).map((s) => s.id);
-  let next = (Array.isArray(nextIds) ? nextIds : []).map(Number).filter(Number.isFinite);
+  const next = (Array.isArray(nextIds) ? nextIds : []).map(Number).filter(Number.isFinite);
   if (!next.length) return;
-  const locked = currentFrontLock();
-  if (locked && next[0] !== locked) {
-    const seen = new Set();
-    const fixed = [];
-    for (const id of [locked, ...next]) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      fixed.push(id);
-    }
-    next = fixed;
-    maybeHintFrontClamp(true);
-  } else {
-    maybeHintMovedToFirst(before, next, next[0]);
-  }
+  maybeHintMovedToFirst(before, next, next[0]);
   await reorderQueue(next);
 }
 
-function scrollQueueListToTop() {
-  const box = $("queueList");
-  if (box) box.scrollTop = 0;
-}
-
-function flashPinnedRow(songId) {
+/** Brief highlight on the row that just started playing (no reorder involved). */
+function flashPlayingRow(songId) {
   const box = $("queueList");
   if (!box) return;
-  const row =
-    box.querySelector('[data-song-id="' + Number(songId) + '"]') ||
-    box.querySelector("[data-row]");
+  const id = Number(songId);
+  const row = Number.isFinite(id) ? box.querySelector('[data-song-id="' + id + '"]') : null;
   if (!row) return;
   row.classList.remove("is-pin-flash");
   void row.offsetWidth;
   row.classList.add("is-pin-flash");
 }
 
-/**
- * Animate an existing row flying to index 0, using the same settle language
- * as drag-reorder, then the caller re-renders the new order.
- */
-async function animatePinToFront(songId) {
-  const box = $("queueList");
-  if (!box) return;
-  const id = Number(songId);
-  const row = Number.isFinite(id) ? box.querySelector('[data-song-id="' + id + '"]') : null;
-  if (!row) return;
-  const reduced = prefersReducedMotion();
-  const slots = rowSlotsFromBoxes(rowBoxes(box));
-  const motion = planPinToFrontMotion(slots, id);
-  if (motion.kind !== "move") return;
-  row.classList.add("is-lifted");
-  paintPointerMotion(box, id, motion, false);
-  row.getBoundingClientRect();
-  paintPointerMotion(box, id, motion, true);
-  await waitForRowSettle(row, reduced);
-  clearDragMarks(box);
-}
-
-function syncQueueFrontLock() {
-  const box = $("queueList");
-  if (!box || (pointerDrag && pointerDrag.isActive())) return;
-  const lockedId = currentFrontLock();
-  const html5 = useHtml5RowDrag({
-    pointerFine: window.matchMedia("(pointer: fine)").matches,
-    mobile: isMobile(),
-  });
-  box.querySelectorAll("[data-row]").forEach((row) => {
-    const songId = Number(row.getAttribute("data-song-id"));
-    const locked = lockedId != null && songId === Number(lockedId);
-    row.classList.toggle("is-front-locked", locked);
-    if (html5) {
-      row.setAttribute("draggable", locked ? "false" : "true");
-      row.draggable = !locked;
-    }
-    const handle = row.querySelector(".drag-handle");
-    if (!handle) return;
-    handle.classList.toggle("drag-handle--locked", locked);
-    if (locked) {
-      handle.setAttribute("title", FRONT_LOCKED_LABEL);
-      handle.setAttribute("aria-label", FRONT_LOCKED_LABEL);
-      handle.removeAttribute("aria-hidden");
-    } else {
-      handle.setAttribute("title", "拖拽排序");
-      handle.setAttribute("aria-hidden", "true");
-      handle.removeAttribute("aria-label");
-    }
-  });
-}
-
 export function bindQueuePanel() {
   onQueueViewChange(() => renderQueue());
-  Playback.onChange(() => {
-    syncQueueFrontLock();
-    void maybeRepairPlayheadOrder();
-  });
   onEnsureQueueVisible(() => setQueueOpen(true));
-  setQueuePinRunner(async (phase, songId) => {
-    if (phase === "before") {
-      await animatePinToFront(songId);
-      return;
-    }
-    if (phase === "after") {
-      scrollQueueListToTop();
-      flashPinnedRow(songId);
-    }
+  setQueueAfterPlayRunner((songId) => {
+    flashPlayingRow(songId);
   });
   const panel = $("queuePanel");
   const backdrop = $("queueBackdrop");
@@ -952,6 +778,7 @@ export function bindQueuePanel() {
         if (act === "select") setSelectMode(!selectState.mode);
         else if (act === "remove-played") await removePlayed();
         else if (act === "cast-all") await castQueueToSpeaker();
+        else if (act === "adopt-host-order") await adoptHostPlaybackOrder();
         else if (act === "refresh") {
           renderQueue();
           await reloadQueue();

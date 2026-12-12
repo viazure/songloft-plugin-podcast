@@ -41,6 +41,8 @@
     speaker: '<rect width="16" height="20" x="4" y="2" rx="2"></rect><path d="M12 6h.01"></path><circle cx="12" cy="14" r="4"></circle><path d="M12 14h.01"></path>',
     podcast: '<path d="M4.9 19.1a10 10 0 1 1 14.2 0"></path><path d="M7.8 16.2a6 6 0 1 1 8.4 0"></path><circle cx="12" cy="12" r="2"></circle><path d="M12 14v7"></path>',
     chevronDown: '<path d="m6 9 6 6 6-6"></path>',
+    messageSquare: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>',
+    github: '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"></path><path d="M9 18c-4.51 2-5-2-7-2"></path>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" x2="12" y1="3" y2="15"></line>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" x2="12" y1="15" y2="3"></line>',
     panelRight: '<rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path>',
@@ -506,7 +508,75 @@
     if (sourceId != null && sourceId !== "" && Number.isFinite(Number(sourceId))) {
       options.sourcePlaylistId = Number(sourceId);
     }
+    if (opts && opts.play === false) options.play = false;
     return player.setQueue(songIds.map(Number), options);
+  }
+  async function addToHostQueue(songIds) {
+    return requirePlayer().addToQueue(songIds.map(Number));
+  }
+  function hasSilentQueueMutators() {
+    try {
+      const player = requirePlayer();
+      return typeof player.reorderQueue === "function" || typeof player.removeFromQueue === "function" || typeof player.insertToQueue === "function" || typeof player.clearQueue === "function";
+    } catch {
+      return false;
+    }
+  }
+  function canApplyLiveQueuePatches(patches) {
+    const list = Array.isArray(patches) ? patches : [];
+    if (!list.length) return true;
+    let player;
+    try {
+      player = requirePlayer();
+    } catch {
+      return false;
+    }
+    for (const p of list) {
+      if (!p || !p.op) continue;
+      if (p.op === "clear") {
+        if (typeof player.clearQueue !== "function" && typeof player.removeFromQueue !== "function") {
+          return false;
+        }
+      } else if (p.op === "remove") {
+        if (typeof player.removeFromQueue !== "function") return false;
+      } else if (p.op === "reorder") {
+        if (typeof player.reorderQueue !== "function") return false;
+      } else if (p.op === "insert") {
+        if (typeof player.insertToQueue !== "function") return false;
+      }
+    }
+    return true;
+  }
+  async function applyLiveQueuePatches(patches, liveLen = 0) {
+    const list = Array.isArray(patches) ? patches : [];
+    if (!list.length) return true;
+    if (!canApplyLiveQueuePatches(list)) return false;
+    const player = requirePlayer();
+    for (const p of list) {
+      if (!p || !p.op) continue;
+      if (p.op === "clear") {
+        if (typeof player.clearQueue === "function") {
+          await player.clearQueue();
+        } else if (typeof player.removeFromQueue === "function") {
+          for (let i = Number(liveLen) - 1; i >= 0; i -= 1) {
+            await player.removeFromQueue(i);
+          }
+        }
+        continue;
+      }
+      if (p.op === "remove") {
+        await player.removeFromQueue(Number(p.index));
+        continue;
+      }
+      if (p.op === "reorder") {
+        await player.reorderQueue(Number(p.from), Number(p.to));
+        continue;
+      }
+      if (p.op === "insert") {
+        await player.insertToQueue(Number(p.index), Number(p.id));
+      }
+    }
+    return true;
   }
   async function setPlayMode(mode) {
     const player = requirePlayer();
@@ -936,7 +1006,8 @@
     const ids = queueSongIds(queueSongs);
     const tid = Number(songId);
     if (!Number.isFinite(tid) || tid <= 0) return ids;
-    return [tid, ...ids.filter((id) => id !== tid)];
+    if (ids.includes(tid)) return ids;
+    return [...ids, tid];
   }
   function resolveSpeakerCastPlan({ songId, forceSingle, queueSongs } = {}) {
     const id = Number(songId);
@@ -993,6 +1064,8 @@
     settings: () => get2("/api/settings"),
     saveSettings: (body) => post("/api/settings", body),
     listSubscriptions: () => get2("/api/subscriptions"),
+    /** One subscription row (no episodes): cheap enough to use for skip settings. */
+    getSubscription: (id) => get2(`/api/subscriptions/${enc(id)}`),
     addSubscription: (url) => post("/api/subscriptions", { url }),
     getEpisodes: async (id, opts = {}) => {
       const singlePage = !!(opts && opts.limit != null && opts.follow !== true);
@@ -1032,6 +1105,8 @@
     deleteSubscription: (id) => del(`/api/subscriptions/${enc(id)}`),
     batchDeleteSubscriptions: (ids) => post("/api/subscriptions/batch-delete", { ids }),
     updateSubscriptionUrl: (id, url) => put(`/api/subscriptions/${enc(id)}`, { url }),
+    /** Persist skip-intro / skip-outro without refetching the feed. */
+    updateSubscriptionSkip: (id, body) => put(`/api/subscriptions/${enc(id)}`, body),
     prepare: (body) => post("/api/episodes/prepare", body),
     queue: () => get2("/api/queue"),
     queueAdd: (body) => post("/api/queue/add", body),
@@ -1039,8 +1114,6 @@
     queueRemove: (songIds) => post("/api/queue/remove", { songIds }),
     queueRemovePlayed: (body = {}) => post("/api/queue/remove-played", body),
     queueMove: (songId, direction) => post("/api/queue/move", { songId, direction }),
-    /** Move one episode to row 0 of「播客」before a play/cast. */
-    queuePlayFront: (songId) => post("/api/queue/play-front", { songId }),
     queueReorder: (songIds) => post("/api/queue/reorder", { songIds }),
     queueClear: () => post("/api/queue/clear", {}),
     queueAddIds: (songIds) => post("/api/queue/add-ids", { songIds }),
@@ -1195,6 +1268,58 @@
     return healed.positionSec;
   }
 
+  // ui/lib/playbackTrim.js
+  var MAX_SKIP_SEC = 600;
+  var MIN_PLAYABLE_SEC = 30;
+  function trimSecondsFor(value, fallback = 0) {
+    if (value === null || value === void 0) return fallback;
+    if (typeof value === "string" && !String(value).trim()) return fallback;
+    const n = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    const rounded = Math.round(n);
+    if (rounded < 0) return 0;
+    if (rounded > MAX_SKIP_SEC) return MAX_SKIP_SEC;
+    return rounded;
+  }
+  function applyIntroSkip(resumeSec, skipIntroSec, durationSec) {
+    const skip = trimSecondsFor(skipIntroSec, 0);
+    if (!(skip > 0)) {
+      return resumeSec == null || !Number.isFinite(resumeSec) ? null : Math.max(0, Number(resumeSec));
+    }
+    let intro = skip;
+    const dur = typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : null;
+    if (dur != null) {
+      const maxIntro = Math.max(0, Math.floor(dur - MIN_PLAYABLE_SEC));
+      intro = Math.min(intro, maxIntro);
+    }
+    if (!(intro > 0)) {
+      return resumeSec == null || !Number.isFinite(resumeSec) ? null : Math.max(0, Number(resumeSec));
+    }
+    if (resumeSec == null || !Number.isFinite(resumeSec)) return intro;
+    const resume = Math.max(0, Number(resumeSec));
+    return resume;
+  }
+  function shouldSkipOutro(opts = {}) {
+    const skip = trimSecondsFor(opts.skipOutroSec, 0);
+    if (!(skip > 0)) return false;
+    const dur = typeof opts.durationSec === "number" && Number.isFinite(opts.durationSec) && opts.durationSec > 0 ? opts.durationSec : null;
+    if (dur == null) return false;
+    const pos = Number(opts.positionSec);
+    if (!Number.isFinite(pos) || pos < 0) return false;
+    const songId = opts.songId != null && Number.isFinite(Number(opts.songId)) ? Number(opts.songId) : null;
+    const fired = opts.firedSongId != null && Number.isFinite(Number(opts.firedSongId)) ? Number(opts.firedSongId) : null;
+    if (songId != null && fired != null && songId === fired) return false;
+    const maxOutro = Math.max(0, Math.floor(dur - MIN_PLAYABLE_SEC));
+    const effective = Math.min(skip, maxOutro);
+    if (!(effective > 0)) return false;
+    return dur - pos <= effective;
+  }
+  function outroSeekSec(durationSec) {
+    const dur = Number(durationSec);
+    if (!(dur > 0)) return 0;
+    return Math.max(0, dur - 0.4);
+  }
+
   // ui/lib/queueMembership.js
   function normalizeFeedKey(url) {
     return String(url || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -1334,6 +1459,118 @@
     return updated;
   }
 
+  // ui/lib/skipSettings.js
+  var CACHE_TTL_MS = 5 * 60 * 1e3;
+  var byId = /* @__PURE__ */ new Map();
+  var byFeed = /* @__PURE__ */ new Map();
+  function primeSkipCache(subscriptionId, intro, outro, now = Date.now()) {
+    writeCache(
+      { id: subscriptionId, feed: "" },
+      trimSecondsFor(intro, 0),
+      trimSecondsFor(outro, 0),
+      now
+    );
+  }
+  function readEntry(entry, now) {
+    if (!entry) return null;
+    if (now - entry.at > CACHE_TTL_MS) return null;
+    return { intro: entry.intro, outro: entry.outro };
+  }
+  function readCache(subscriptionId, feedKey, now) {
+    const id = String(subscriptionId || "");
+    if (id) {
+      const hit = readEntry(byId.get(id), now);
+      if (hit) return hit;
+    }
+    if (feedKey) {
+      const hit = readEntry(byFeed.get(feedKey), now);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function writeCache({ id, feed }, intro, outro, now) {
+    const key = String(id || "");
+    const entry = { intro, outro, at: now, feed: feed || "" };
+    if (key) byId.set(key, entry);
+    if (feed) byFeed.set(feed, entry);
+  }
+  function findLocalSub(ep, ctx, subs) {
+    const list = Array.isArray(subs) ? subs : [];
+    if (!list.length) return null;
+    const subId = ep && ep.subscriptionId || ctx && ctx.subscriptionId || "";
+    if (subId) {
+      const hit = list.find((s) => s && String(s.id) === String(subId));
+      if (hit) return hit;
+    }
+    const feed = normalizeFeedKey(ctx && ctx.feedUrl || ep && ep.feedUrl || "");
+    if (!feed) return null;
+    return list.find((s) => s && normalizeFeedKey(s.url) === feed) || null;
+  }
+  function pairOf(sub) {
+    return {
+      intro: trimSecondsFor(sub && sub.skipIntroSec, 0),
+      outro: trimSecondsFor(sub && sub.skipOutroSec, 0)
+    };
+  }
+  async function fetchPair(subscriptionId, feedUrl) {
+    const id = String(subscriptionId || "");
+    if (id) {
+      try {
+        const r = await api.getSubscription(id);
+        if (r && r.ok && r.subscription) {
+          return {
+            ...pairOf(r.subscription),
+            id,
+            feed: normalizeFeedKey(r.subscription.url) || normalizeFeedKey(feedUrl)
+          };
+        }
+      } catch (_) {
+      }
+    }
+    if (!id && !feedUrl) return null;
+    try {
+      const r = await api.listSubscriptions();
+      if (!r || !r.ok) return null;
+      const list = r.subscriptions || [];
+      const feed = normalizeFeedKey(feedUrl);
+      const hit = (id ? list.find((s) => s && String(s.id) === id) : null) || (feed ? list.find((s) => s && normalizeFeedKey(s.url) === feed) : null);
+      if (!hit) return null;
+      return {
+        ...pairOf(hit),
+        id: hit.id,
+        feed: normalizeFeedKey(hit.url) || feed
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+  async function resolveSkipSettings(ep, ctx) {
+    const now = Date.now();
+    const local = findLocalSub(ep, ctx, getData().subs || []);
+    if (local) {
+      const pair = pairOf(local);
+      writeCache({ id: local.id, feed: normalizeFeedKey(local.url) }, pair.intro, pair.outro, now);
+      return pair;
+    }
+    const subId = ep && ep.subscriptionId || ctx && ctx.subscriptionId || "";
+    const feedKey = normalizeFeedKey(ctx && ctx.feedUrl || ep && ep.feedUrl || "");
+    const cached = readCache(subId, feedKey, now);
+    if (cached) return cached;
+    const fetched = await fetchPair(subId, feedKey);
+    if (fetched) {
+      writeCache(fetched, fetched.intro, fetched.outro, now);
+      return { intro: fetched.intro, outro: fetched.outro };
+    }
+    return { intro: 0, outro: 0 };
+  }
+  function peekSkipSettings(ep, ctx) {
+    const local = findLocalSub(ep, ctx, getData().subs || []);
+    if (local) return pairOf(local);
+    const subId = ep && ep.subscriptionId || ctx && ctx.subscriptionId || "";
+    const feedKey = normalizeFeedKey(ctx && ctx.feedUrl || ep && ep.feedUrl || "");
+    return readCache(subId, feedKey, Date.now()) || { intro: 0, outro: 0 };
+  }
+
   // ui/lib/queueOptimistic.js
   function createQueueWriteTracker() {
     let gen = 0;
@@ -1393,17 +1630,17 @@
   }
   function reorderSongs(songs, orderedIds) {
     const list = Array.isArray(songs) ? songs : [];
-    const byId = /* @__PURE__ */ new Map();
+    const byId2 = /* @__PURE__ */ new Map();
     for (const song of list) {
       const id = Number(song && song.id);
-      if (Number.isFinite(id) && !byId.has(id)) byId.set(id, song);
+      if (Number.isFinite(id) && !byId2.has(id)) byId2.set(id, song);
     }
     const next = [];
     const seen = /* @__PURE__ */ new Set();
     for (const raw of Array.isArray(orderedIds) ? orderedIds : []) {
       const id = Number(raw);
       if (!Number.isFinite(id) || seen.has(id)) continue;
-      const song = byId.get(id);
+      const song = byId2.get(id);
       if (!song) continue;
       next.push(song);
       seen.add(id);
@@ -1416,34 +1653,6 @@
       }
     }
     return next;
-  }
-  function buildOptimisticPinnedSong(episode, songId) {
-    const id = Number(songId);
-    const cover = episode && (episode.coverUrl || episode.cover_url) || "";
-    return {
-      id,
-      title: episode && episode.title || "",
-      artist: episode && (episode.showTitle || episode.artist) || "",
-      album: episode && (episode.showTitle || episode.album) || "",
-      coverUrl: cover || null,
-      cover_url: cover,
-      feedUrl: episode && episode.feedUrl || null,
-      guid: episode && episode.guid || null,
-      subscriptionId: episode && episode.subscriptionId || null,
-      duration: episode && (episode.durationSec != null ? episode.durationSec : episode.duration),
-      favorited: !!(episode && episode.favorited),
-      progress: episode && episode.progress || null
-    };
-  }
-  function pinQueueSongsLocally(songs, orderedIds, episode) {
-    const list = Array.isArray(songs) ? songs.slice() : [];
-    const ids = (Array.isArray(orderedIds) ? orderedIds : []).map(Number).filter(Number.isFinite);
-    const targetId = ids.length ? ids[0] : NaN;
-    let nextList = list;
-    if (Number.isFinite(targetId) && !list.some((s) => Number(s && s.id) === targetId)) {
-      nextList = [buildOptimisticPinnedSong(episode, targetId), ...list];
-    }
-    return reorderSongs(nextList, ids.length ? ids : nextList.map((s) => s && s.id));
   }
   function episodeIdentity(ep) {
     const feed = String(ep && ep.feedUrl || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -1494,7 +1703,7 @@
   var PLAY_ONE_LABEL = "\u64AD\u653E\u8FD9\u4E00\u96C6";
   var SET_QUEUE_UNAVAILABLE = "\u5BBF\u4E3B\u4E0D\u652F\u6301\u6574\u8868\u64AD\u653E\u3002\u8BF7\u5728 Songloft \u5BA2\u6237\u7AEF\u5185\u6253\u5F00\u672C\u63D2\u4EF6\uFF0C\u6216\u5347\u7EA7\u5BBF\u4E3B\u540E\u518D\u8BD5\u3002";
   var PLAY_FROM_START_TITLE = "\u4ECE\u5217\u8868\u5F00\u5934\u64AD\u653E";
-  var PLAY_FROM_START_MESSAGE = "\u4F1A\u7528\u300C\u64AD\u5BA2\u300D\u5217\u8868\u66FF\u6362\u5F53\u524D\u6B63\u5728\u64AD\u653E\u7684\u5185\u5BB9\uFF0C\u5E76\u4ECE\u7B2C\u4E00\u9996\u5F00\u59CB\u3002\u6309\u987A\u5E8F\u64AD\u5230\u672B\u5C3E\u540E\u505C\u6B62\uFF0C\u4E0D\u5FAA\u73AF\u3002";
+  var PLAY_FROM_START_MESSAGE = "\u4F1A\u7528\u300C\u64AD\u5BA2\u300D\u5217\u8868\u66FF\u6362\u5F53\u524D\u6B63\u5728\u64AD\u653E\u7684\u5185\u5BB9\uFF0C\u5E76\u4ECE\u7B2C\u4E00\u9996\u5F00\u59CB\u3002\u5217\u8868\u987A\u5E8F\u4E0D\u53D8\uFF0C\u6309\u987A\u5E8F\u64AD\u5230\u672B\u5C3E\u540E\u505C\u6B62\uFF0C\u4E0D\u5FAA\u73AF\u3002";
   var PLAY_FROM_START_OK = "\u5F00\u59CB\u64AD\u653E";
   var SINGLE_MODE_TITLE = "\u6539\u4E3A\u987A\u5E8F\u64AD\u653E\uFF1F";
   var SINGLE_MODE_MESSAGE = "\u5F53\u524D\u4E0D\u662F\u987A\u5E8F\u64AD\u653E\u3002\u6539\u4E3A\u987A\u5E8F\u64AD\u653E\u540E\uFF0C\u4F1A\u6309\u300C\u64AD\u5BA2\u300D\u5217\u8868\u64AD\u5230\u672B\u5C3E\u518D\u505C\u6B62\uFF0C\u4E0D\u5FAA\u73AF\u3002";
@@ -1527,8 +1736,9 @@
     if (tid == null || !Number.isFinite(tid)) {
       return { ids, startIndex: 0 };
     }
-    const rest = ids.filter((id) => id !== tid);
-    return { ids: [tid, ...rest], startIndex: 0 };
+    const at = ids.indexOf(tid);
+    if (at >= 0) return { ids, startIndex: at };
+    return { ids: [...ids, tid], startIndex: ids.length };
   }
   function isSinglePlayMode(mode) {
     return mode === "single" || mode === "singlePlay";
@@ -1597,28 +1807,42 @@
       sourcePlaylistId: pickNumber(state3.source_playlist_id, state3.sourcePlaylistId)
     };
   }
-  var REPLACE_PLAYBACK_TITLE = "\u66FF\u6362\u5F53\u524D\u64AD\u653E\uFF1F";
-  var REPLACE_PLAYBACK_MESSAGE = "\u5F53\u524D\u6B63\u5728\u64AD\u653E\u5176\u4ED6\u5185\u5BB9\uFF0C\u6216\u65E0\u6CD5\u786E\u8BA4\u73B0\u5728\u64AD\u7684\u662F\u54EA\u4E00\u96C6\u3002\u786E\u5B9A\u540E\u4F1A\u5148\u628A\u8FD9\u4E00\u96C6\u79FB\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u7B2C\u4E00\u4F4D\uFF0C\u518D\u66FF\u6362\u5F53\u524D\u64AD\u653E\uFF1B\u53D6\u6D88\u5219\u4FDD\u6301\u73B0\u5728\u7684\u64AD\u653E\u548C\u5217\u8868\u987A\u5E8F\u4E0D\u53D8\u3002";
-  var REPLACE_PLAYBACK_OK = "\u8C03\u6574\u5217\u8868\u5E76\u64AD\u653E";
+  var REPLACE_PLAYBACK_TITLE = "\u8981\u5207\u6362\u64AD\u653E\u5417\uFF1F";
+  var REPLACE_PLAYBACK_OK = "\u64AD\u653E\u8FD9\u4E00\u96C6";
+  function replacePlaybackCopy({ targetTitle, currentTitle } = {}) {
+    const target = shorten(targetTitle);
+    const current = shorten(currentTitle);
+    const bits = [];
+    if (current) bits.push(`\u73B0\u5728\u6B63\u5728\u64AD\u653E\u300C${current}\u300D\u3002`);
+    else bits.push("\u73B0\u5728\u64AD\u653E\u7684\u5185\u5BB9\u4E0D\u662F\u8FD9\u4E00\u96C6\u3002");
+    bits.push(
+      target ? `\u786E\u5B9A\u540E\u4F1A\u4ECE\u300C${target}\u300D\u5F00\u59CB\u64AD\u653E\uFF0C\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u4FDD\u6301\u4E0D\u53D8\uFF1B\u53D6\u6D88\u5219\u7EE7\u7EED\u542C\u73B0\u5728\u7684\u3002` : "\u786E\u5B9A\u540E\u4F1A\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\u64AD\u653E\uFF0C\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u4FDD\u6301\u4E0D\u53D8\uFF1B\u53D6\u6D88\u5219\u7EE7\u7EED\u542C\u73B0\u5728\u7684\u3002"
+    );
+    return {
+      title: REPLACE_PLAYBACK_TITLE,
+      message: bits.join(""),
+      okText: REPLACE_PLAYBACK_OK
+    };
+  }
+  function shorten(title, max = 24) {
+    const t = String(title || "").trim();
+    if (!t) return "";
+    return t.length > max ? `${t.slice(0, max)}\u2026` : t;
+  }
   function normalizeIds(ids) {
     return (Array.isArray(ids) ? ids : []).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
   }
-  function frontOrderedIds(intendedIds, targetSongId) {
+  function startPlan(intendedIds, targetSongId) {
+    const ids = normalizeIds(intendedIds);
     const tid = Number(targetSongId);
-    const ids = normalizeIds(intendedIds).filter((id) => id !== tid);
-    if (Number.isFinite(tid) && tid > 0) ids.unshift(tid);
-    return ids;
+    if (!Number.isFinite(tid) || tid <= 0) return { ids, startIndex: 0 };
+    const at = ids.indexOf(tid);
+    if (at >= 0) return { ids, startIndex: at };
+    return { ids: [...ids, tid], startIndex: ids.length };
   }
-  function isFrontEpisode(host, targetSongId) {
+  function isCurrentEpisode(host, targetSongId) {
     if (!host || !host.available || host.currentId == null) return false;
-    if (Number(host.currentId) !== Number(targetSongId)) return false;
-    if (host.currentIndex != null) {
-      if (host.currentIndex !== 0) return false;
-      if (host.queue.length) return Number(host.queue[0]) === Number(targetSongId);
-      return true;
-    }
-    if (host.queue.length) return Number(host.queue[0]) === Number(targetSongId);
-    return true;
+    return Number(host.currentId) === Number(targetSongId);
   }
   function isIdle(host) {
     if (!host || !host.available) return false;
@@ -1630,23 +1854,116 @@
     if (!Number.isFinite(want) || want <= 0) return false;
     return host.sourcePlaylistId != null && Number(host.sourcePlaylistId) === want;
   }
+  function uniqueSongIds(ids) {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of ids || []) {
+      const id = Number(raw);
+      if (!Number.isFinite(id) || id <= 0 || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+  function idsToAppendToLiveQueue({
+    host,
+    podcastPlaylistId,
+    addedSongIds,
+    podcastMemberIds
+  } = {}) {
+    if (!host || !host.available) return [];
+    const added = uniqueSongIds(addedSongIds);
+    if (!added.length) return [];
+    const live = new Set(uniqueSongIds(host.queue));
+    const pending = added.filter((id) => !live.has(id));
+    if (!pending.length) return [];
+    if (!isPodcastSession(host, podcastPlaylistId, podcastMemberIds || [])) return [];
+    if (host.currentId == null && live.size === 0) return [];
+    return pending;
+  }
+  function isPodcastSession(host, podcastPlaylistId, podcastMemberIds) {
+    if (!host || !host.available) return false;
+    if (sameSourcePlaylist(host, podcastPlaylistId)) return true;
+    if (host.sourcePlaylistId != null && Number(host.sourcePlaylistId) > 0) {
+      return false;
+    }
+    const members = new Set(uniqueSongIds(podcastMemberIds));
+    return host.currentId != null && members.has(Number(host.currentId));
+  }
+  function planRebuildLiveQueue({
+    host,
+    podcastPlaylistId,
+    nextIds,
+    podcastMemberIds
+  } = {}) {
+    if (!host || !host.available) return null;
+    if (!isPodcastSession(host, podcastPlaylistId, podcastMemberIds || [])) return null;
+    const ids = uniqueSongIds(nextIds);
+    if (!ids.length) return { ids: [], startIndex: 0, resumeSec: null };
+    const currentId = host.currentId;
+    if (currentId == null) return { ids, startIndex: 0, resumeSec: null };
+    const startIndex = ids.indexOf(Number(currentId));
+    if (startIndex < 0) return null;
+    const resumeSec = host.currentTime != null && Number.isFinite(host.currentTime) && host.currentTime > 2 ? host.currentTime : null;
+    return { ids, startIndex, resumeSec };
+  }
+  function planAdoptHostOrder({ host, podcastPlaylistId, podcastIds } = {}) {
+    if (!host || !host.available) return null;
+    if (!sameSourcePlaylist(host, podcastPlaylistId)) return null;
+    const saved = uniqueSongIds(podcastIds);
+    const live = uniqueSongIds(host.queue);
+    if (!saved.length || !live.length || saved.length !== live.length) return null;
+    const savedSet = new Set(saved);
+    if (live.some((id) => !savedSet.has(id))) return null;
+    if (saved.every((id, i) => id === live[i])) return null;
+    return { nextIds: live };
+  }
+  function planLiveQueuePatches(liveIds, desiredIds) {
+    const live = uniqueSongIds(liveIds);
+    const desired = uniqueSongIds(desiredIds);
+    if (live.length === desired.length && live.every((id, i) => id === desired[i])) {
+      return [];
+    }
+    if (!desired.length) {
+      return live.length ? [{ op: "clear" }] : [];
+    }
+    const working = live.slice();
+    const ops = [];
+    const desiredSet = new Set(desired);
+    for (let i = working.length - 1; i >= 0; i -= 1) {
+      if (!desiredSet.has(working[i])) {
+        ops.push({ op: "remove", index: i });
+        working.splice(i, 1);
+      }
+    }
+    for (let i = 0; i < desired.length; i += 1) {
+      const want = desired[i];
+      if (working[i] === want) continue;
+      const j = working.indexOf(want);
+      if (j < 0) {
+        ops.push({ op: "insert", index: i, id: want });
+        working.splice(i, 0, want);
+      } else if (j !== i) {
+        ops.push({ op: "reorder", from: j, to: i });
+        const item = working.splice(j, 1)[0];
+        working.splice(i, 0, item);
+      }
+    }
+    return ops;
+  }
   function decidePlayAction({ host, targetSongId, intendedIds, podcastPlaylistId } = {}) {
-    const ids = frontOrderedIds(intendedIds, targetSongId);
-    const base = { ids, startIndex: 0, playMode: "order" };
+    const plan = startPlan(intendedIds, targetSongId);
+    const base = { ...plan, playMode: "order" };
     if (!host || !host.available) {
       return { type: "confirm-replace", ...base, reason: "unknown" };
     }
     if (isIdle(host)) {
       return { type: "set-queue", ...base };
     }
-    if (isFrontEpisode(host, targetSongId)) {
+    if (isCurrentEpisode(host, targetSongId)) {
       if (host.isPlaying === true) return { type: "noop-playing", ...base };
       if (host.isPlaying === false) return { type: "resume", ...base };
       return { type: "confirm-replace", ...base, reason: "unknown-playing-state" };
-    }
-    if (host.currentId != null && Number(host.currentId) === Number(targetSongId)) {
-      if (sameSourcePlaylist(host, podcastPlaylistId)) return { type: "set-queue", ...base };
-      return { type: "confirm-replace", ...base, reason: "not-in-front" };
     }
     if (host.currentId != null && sameSourcePlaylist(host, podcastPlaylistId)) {
       return { type: "set-queue", ...base };
@@ -1819,6 +2136,22 @@
       }
     }
   }
+  function shouldAutoRemoveFinished() {
+    const settings = getData().settings;
+    if (!settings) return false;
+    return settings.removeFinishedFromQueue !== false;
+  }
+  async function autoRemoveFinished(songId) {
+    if (!shouldAutoRemoveFinished()) return;
+    const id = Number(songId);
+    if (!Number.isFinite(id) || id <= 0) return;
+    const snap = get();
+    if (snap.phase === "playing" && Number(currentSongId(snap)) === id) return;
+    const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === id);
+    if (!inQueue) return;
+    await removeSongs([id], { quiet: true }).catch(() => {
+    });
+  }
   function markQueueSongCompleted(songId) {
     const id = Number(songId);
     if (!Number.isFinite(id) || id <= 0) return;
@@ -1875,11 +2208,74 @@
       });
     }
     markQueueSongCompleted(prevId);
+    void autoRemoveFinished(prevId);
   }
   var lastAutoResumeSongId = null;
   var autoResumeInFlight = null;
   var AUTO_RESUME_RETRY = 5;
   var AUTO_RESUME_GAP_MS = 400;
+  var skipOutroFiredFor = null;
+  async function seekToExplicitSec(songId, sec, ctx, opts = {}) {
+    const target = Number(sec);
+    if (!Number.isFinite(target) || target < 0) return null;
+    const resumeSec = target;
+    const retries = opts.retries != null ? opts.retries : 1;
+    const gapMs = opts.gapMs != null ? opts.gapMs : 0;
+    let landed = false;
+    for (let i = 0; i < retries; i++) {
+      if (opts.requireCurrent !== false && Number(currentSongId()) !== Number(songId)) {
+        return null;
+      }
+      let seekOk = false;
+      try {
+        await seek(resumeSec);
+        seekOk = true;
+      } catch (_) {
+      }
+      if (!seekOk && retries === 1) break;
+      holdResumeProgress(songId, resumeSec);
+      patchQueueSongProgress(songId, resumeSec, ctx && ctx.durationSec || null);
+      const snap = get();
+      setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+        positionSec: resumeSec
+      });
+      if (retries === 1) {
+        landed = seekOk;
+        break;
+      }
+      if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+      try {
+        const st = await getState();
+        const curId = st && st.current_song && st.current_song.id;
+        if (curId != null && Number(curId) !== Number(songId)) return null;
+        const t = st && typeof st.current_time === "number" ? st.current_time : 0;
+        if (t >= resumeSec - 3) {
+          landed = true;
+          break;
+        }
+      } catch (_) {
+      }
+    }
+    if (!landed) {
+      if (opts.warnOnFail) notify(`\u5DF2\u5F00\u59CB\u64AD\u653E\uFF0C\u4F46\u8DF3\u8F6C\u5230\u8FDB\u5EA6\u5931\u8D25`, "warn");
+      return null;
+    }
+    lastAutoResumeSongId = songId;
+    if (ctx && ctx.feedUrl && ctx.guid) {
+      api.saveProgress({
+        feedUrl: ctx.feedUrl,
+        guid: ctx.guid,
+        positionSec: resumeSec,
+        durationSec: ctx.durationSec || void 0,
+        completed: false,
+        lastSongId: songId,
+        lastPlayedAt: Date.now(),
+        seek: true
+      }).catch(() => {
+      });
+    }
+    return resumeSec;
+  }
   async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
     const resumeSec = await resolveResumeSeekSec(ep, songId, ctx);
     if (resumeSec == null) return null;
@@ -1982,6 +2378,64 @@
       if (Number(autoResumeInFlight) === Number(songId)) autoResumeInFlight = null;
     }
   }
+  function skipOutroProgressBody({ feedUrl, guid, durationSec, songId }) {
+    return {
+      feedUrl,
+      guid,
+      positionSec: durationSec,
+      durationSec,
+      completed: true,
+      lastSongId: songId,
+      lastPlayedAt: Date.now()
+    };
+  }
+  async function maybeFireSkipOutro() {
+    const snap = get();
+    if (snap.phase !== "playing" && snap.phase !== "paused") return;
+    const cur = snap.current;
+    if (!cur || !cur.feedUrl || !cur.guid) return;
+    const songId = currentSongId(snap);
+    if (songId == null) return;
+    if (cur.songId != null && snap.hostSongId != null && Number(cur.songId) !== Number(snap.hostSongId)) {
+      return;
+    }
+    if (skipOutroFiredFor != null && Number(skipOutroFiredFor) !== Number(songId)) {
+      skipOutroFiredFor = null;
+    }
+    const { skipOutroSec } = peekSkipSettingsFor(cur, cur);
+    if (!(skipOutroSec > 0)) return;
+    const durationSec = (typeof cur.durationSec === "number" && cur.durationSec > 0 ? cur.durationSec : null) || (typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null);
+    if (!(durationSec > 0)) return;
+    const pos = snap.phase === "playing" ? livePositionSec(snap) : snap.positionSec;
+    if (skipOutroFiredFor != null && Number(skipOutroFiredFor) === Number(songId) && durationSec - Number(pos) > skipOutroSec) {
+      skipOutroFiredFor = null;
+    }
+    if (!shouldSkipOutro({
+      positionSec: pos,
+      durationSec,
+      skipOutroSec,
+      firedSongId: skipOutroFiredFor,
+      songId
+    })) {
+      return;
+    }
+    skipOutroFiredFor = Number(songId);
+    const target = outroSeekSec(durationSec);
+    try {
+      await seek(target);
+    } catch (_) {
+    }
+    holdResumeProgress(songId, durationSec);
+    setPhase("ended", { positionSec: durationSec, durationSec });
+    markQueueSongCompleted(songId);
+    api.saveProgress(skipOutroProgressBody({
+      feedUrl: cur.feedUrl,
+      guid: cur.guid,
+      durationSec,
+      songId
+    })).catch(() => {
+    });
+  }
   function startProgressTracking() {
     if (!caps.available || !caps.hasPlayer) return () => {
     };
@@ -1998,12 +2452,16 @@
         const snap = get();
         const nextId = currentSongId(snap);
         if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
+          skipOutroFiredFor = null;
           void completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
           void maybeResumeAfterTrackChange(nextId);
         }
         if (snap.phase === "ended") {
-          markQueueSongCompleted(currentSongId(snap));
+          const endedId = currentSongId(snap);
+          markQueueSongCompleted(endedId);
+          void autoRemoveFinished(endedId);
         }
+        void maybeFireSkipOutro();
         const cur = snap.current;
         if (!cur || !cur.feedUrl || !cur.guid) return;
         if (cur.songId != null && snap.hostSongId != null && Number(cur.songId) !== Number(snap.hostSongId)) {
@@ -2049,6 +2507,7 @@
       const snap = get();
       if (snap.phase !== "playing") return;
       void flushProgress();
+      void maybeFireSkipOutro();
     }, FOREGROUND_FLUSH_INTERVAL_MS);
     return () => {
       try {
@@ -2128,54 +2587,108 @@
     queueRevealers.add(fn);
     return () => queueRevealers.delete(fn);
   }
-  var queuePinRunner = null;
-  function setQueuePinRunner(fn) {
-    queuePinRunner = typeof fn === "function" ? fn : null;
+  var queueAfterPlayRunner = null;
+  function setQueueAfterPlayRunner(fn) {
+    queueAfterPlayRunner = typeof fn === "function" ? fn : null;
   }
-  async function runQueuePinPhase(phase, songId) {
-    if (typeof queuePinRunner !== "function") return;
+  async function runQueueAfterPlay(songId) {
+    if (typeof queueAfterPlayRunner !== "function") return;
     try {
-      await queuePinRunner(phase, songId);
+      await queueAfterPlayRunner(songId);
     } catch (_) {
     }
   }
-  function playFrontTargetIsFirst(result, songId) {
-    if (!result || result.ok === false) return false;
-    const ids = Array.isArray(result.songIds) ? result.songIds.map(Number) : [];
-    return ids.length > 0 && ids[0] === Number(songId);
-  }
-  var PLAY_FRONT_FAIL = "\u672A\u80FD\u628A\u8FD9\u4E00\u96C6\u5199\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u7B2C\u4E00\u4F4D\u3002\u5F53\u524D\u64AD\u653E\u987A\u5E8F\u672A\u6539\uFF0C\u7A0D\u540E\u53EF\u5237\u65B0\u5217\u8868\u6838\u5BF9\u3002";
-  async function persistPlayFrontAfterStart({ songId, episode, gen, playlistIdRef }) {
+  async function mirrorPodcastAddsToHostQueue(songIds) {
+    const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter((id) => Number.isFinite(id) && id > 0);
+    if (!ids.length || !caps.available || !caps.hasPlayer) return { mirrored: 0 };
+    let hostState = null;
     try {
-      const moved = await api.queuePlayFront(songId);
-      if (!playFrontTargetIsFirst(moved, songId)) {
-        notify(
-          moved && moved.error ? `${PLAY_FRONT_FAIL}\uFF08${String(moved.error)}\uFF09` : PLAY_FRONT_FAIL,
-          "err"
-        );
-        return;
+      hostState = await getState();
+    } catch (_) {
+      return { mirrored: 0 };
+    }
+    const host = readHostPlayback(hostState);
+    const data2 = getData();
+    const pending = idsToAppendToLiveQueue({
+      host,
+      podcastPlaylistId: data2.queueMeta && data2.queueMeta.playlistId,
+      addedSongIds: ids,
+      podcastMemberIds: (data2.queueSongs || []).map((s) => s && s.id != null ? Number(s.id) : NaN).filter((id) => Number.isFinite(id))
+    });
+    if (!pending.length) return { mirrored: 0 };
+    try {
+      await addToHostQueue(pending);
+      return { mirrored: pending.length };
+    } catch (_) {
+      return { mirrored: 0 };
+    }
+  }
+  async function rebuildHostQueueFromPodcastList() {
+    if (!caps.available || !caps.hasPlayer || !hasSetQueue() && !hasSilentQueueMutators()) {
+      return { rebuilt: false };
+    }
+    const data2 = getData();
+    const playlistId = data2.queueMeta && data2.queueMeta.playlistId;
+    const nextIds = (data2.queueSongs || []).map((s) => s && s.id != null ? Number(s.id) : NaN).filter((id) => Number.isFinite(id) && id > 0);
+    let hostState = null;
+    try {
+      hostState = await getState();
+    } catch (_) {
+      return { rebuilt: false };
+    }
+    const host = readHostPlayback(hostState);
+    const plan = planRebuildLiveQueue({
+      host,
+      podcastPlaylistId: playlistId,
+      nextIds,
+      podcastMemberIds: nextIds
+    });
+    if (!plan) return { rebuilt: false };
+    const patches = planLiveQueuePatches(host.queue, plan.ids);
+    if (!patches.length) return { rebuilt: true };
+    if (canApplyLiveQueuePatches(patches)) {
+      try {
+        const ok = await applyLiveQueuePatches(patches, host.queue.length);
+        if (ok) return { rebuilt: true };
+      } catch (_) {
       }
-      if (Number.isFinite(Number(moved.playlistId))) {
-        const playlistId = Number(moved.playlistId);
-        if (playlistIdRef) playlistIdRef.value = playlistId;
-        if (moved.playlistName) {
-          const data2 = getData();
-          patch({
-            queueMeta: {
-              playlistId,
-              playlistName: moved.playlistName
-            },
-            queueSongs: data2.queueSongs
-          });
+    }
+    const wasPaused = host.isPlaying === false;
+    if (wasPaused || !hasSetQueue()) return { rebuilt: false };
+    try {
+      await replaceQueueAndPlay(plan.ids, plan.startIndex, {
+        sourcePlaylistId: playlistId == null ? void 0 : playlistId
+      });
+      if (plan.resumeSec != null && plan.ids.length) {
+        for (let i = 0; i < 4; i += 1) {
+          await new Promise((r) => setTimeout(r, i === 0 ? 400 : 350));
+          try {
+            await seek(plan.resumeSec);
+            const st = await getState();
+            const t = st && typeof st.current_time === "number" ? st.current_time : st && typeof st.currentTime === "number" ? st.currentTime : 0;
+            if (t >= plan.resumeSec - 3) break;
+          } catch (_) {
+          }
         }
       }
-      applyQueueOrderLocally(
-        moved.songIds.map(Number).filter(Number.isFinite),
-        episode
-      );
+      return { rebuilt: true };
+    } catch (_) {
+      return { rebuilt: false };
+    }
+  }
+  async function ensureQueueMembershipAfterStart(songId) {
+    const gen = beginQueueWrite();
+    try {
+      const r = await api.queueAddIds([Number(songId)]);
+      if (r && r.ok === false) {
+        notify(`\u8FD9\u4E00\u96C6\u672A\u80FD\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\uFF1A${r.error || "\u5BBF\u4E3B\u62D2\u7EDD"}`, "warn");
+        return;
+      }
       await reloadQueueIfCurrent(gen);
+      const mirrorIds = Array.isArray(r && r.songIds) && r.songIds.length ? r.songIds : [Number(songId)];
+      void mirrorPodcastAddsToHostQueue(mirrorIds);
     } catch (e) {
-      notify(`${PLAY_FRONT_FAIL}\uFF08${String(e && e.message || e)}\uFF09`, "err");
+      notify(`\u8FD9\u4E00\u96C6\u672A\u80FD\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\uFF1A${String(e && e.message || e)}`, "warn");
     } finally {
       queueWrites.end();
     }
@@ -2361,6 +2874,14 @@
     }
     return false;
   }
+  async function skipSettingsFor(ep, ctx) {
+    const pair = await resolveSkipSettings(ep, ctx);
+    return { skipIntroSec: pair.intro, skipOutroSec: pair.outro };
+  }
+  function peekSkipSettingsFor(ep, ctx) {
+    const pair = peekSkipSettings(ep, ctx);
+    return { skipIntroSec: pair.intro, skipOutroSec: pair.outro };
+  }
   async function resolveResumeSeekSec(ep, songId, ctx) {
     const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
     const candidates = [];
@@ -2379,7 +2900,8 @@
       const sec = resumeSeekSec(prog, dur || prog && prog.durationSec || null);
       if (sec != null && (best == null || sec > best)) best = sec;
     }
-    return best;
+    const { skipIntroSec } = await skipSettingsFor(ep, ctx);
+    return applyIntroSkip(best, skipIntroSec, dur);
   }
   async function resolveResumePlan(ep, songId, ctx) {
     const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
@@ -2407,7 +2929,12 @@
         finished = true;
       }
     }
-    return { resumeSec: best, finished, known: candidates.length > 0 || serverKnown };
+    const { skipIntroSec } = await skipSettingsFor(ep, ctx);
+    return {
+      resumeSec: applyIntroSkip(best, skipIntroSec, dur),
+      finished,
+      known: candidates.length > 0 || serverKnown
+    };
   }
   function patchQueueSongRelisten(songId) {
     const id = Number(songId);
@@ -2444,11 +2971,12 @@
     patchQueueSongRelisten(songId);
     return true;
   }
-  async function confirmReplacePlayback() {
+  async function confirmReplacePlayback(targetTitle, currentTitle) {
+    const copy = replacePlaybackCopy({ targetTitle, currentTitle });
     return uiConfirm({
-      title: REPLACE_PLAYBACK_TITLE,
-      message: REPLACE_PLAYBACK_MESSAGE,
-      okText: REPLACE_PLAYBACK_OK
+      title: copy.title,
+      message: copy.message,
+      okText: copy.okText
     });
   }
   async function ensureSequentialPlayMode() {
@@ -2481,10 +3009,6 @@
       notify(SET_QUEUE_UNAVAILABLE, "err");
       return;
     }
-    if (typeof api.queuePlayFront !== "function") {
-      notify("\u5F53\u524D\u63D2\u4EF6\u7248\u672C\u65E0\u6CD5\u8C03\u6574\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u540E\u91CD\u8BD5", "err");
-      return;
-    }
     let songId = episodeSongId(ep);
     const ctx = {
       subscriptionId: ep.subscriptionId || "",
@@ -2515,7 +3039,8 @@
       }
       const queueSongs = getData().queueSongs || [];
       const queueMeta = getData().queueMeta || null;
-      const intendedIds = queueIdsForStart(queueSongs, songId).ids;
+      const plan = queueIdsForStart(queueSongs, songId);
+      const intendedIds = plan.ids;
       if (!intendedIds.length) {
         notify("\u6CA1\u6709\u53EF\u64AD\u653E\u7684\u5185\u5BB9", "warn");
         return;
@@ -2533,7 +3058,7 @@
         podcastPlaylistId: queueMeta ? queueMeta.playlistId : null
       });
       if (decision.type === "noop-playing") {
-        notify("\u6B63\u5728\u64AD\u653E\u8FD9\u4E00\u96C6\uFF0C\u4E14\u5DF2\u5728\u300C\u64AD\u5BA2\u300D\u5217\u8868\u7B2C\u4E00\u4F4D\uFF0C\u65E0\u9700\u91CD\u65B0\u5F00\u59CB", "ok");
+        notify("\u6B63\u5728\u64AD\u653E\u8FD9\u4E00\u96C6\uFF0C\u65E0\u9700\u91CD\u65B0\u5F00\u59CB", "ok");
         return;
       }
       if (decision.type === "resume") {
@@ -2542,65 +3067,68 @@
           applyHostState(await getState());
         } catch (_) {
         }
-        const resumed = await seekToResumeBookmark(songId, ep, ctx);
+        const resumed = await seekToResumeBookmark(songId, ep, ctx, {
+          retries: AUTO_RESUME_RETRY,
+          gapMs: AUTO_RESUME_GAP_MS
+        });
         if (resumed == null) notify("\u7EE7\u7EED\u64AD\u653E\u5F53\u524D\u5355\u96C6", "ok");
         return;
       }
       if (decision.type === "confirm-replace") {
-        const ok2 = await confirmReplacePlayback();
+        const playing = get().current || {};
+        const ok2 = await confirmReplacePlayback(ctx.title, playing.title);
         if (!ok2) return;
       }
       const modeOk = await ensureSequentialPlayMode();
       if (modeOk === false) return;
-      let orderIds = decision.ids;
-      let playlistId = queueMeta ? queueMeta.playlistId : null;
-      const persistGen = beginQueueWrite();
-      await runQueuePinPhase("before", songId);
-      applyQueueOrderLocally(orderIds, { ...ctx, songId, title: ctx.title, showTitle: ctx.showTitle });
-      await runQueuePinPhase("after", songId);
+      const orderIds = decision.ids;
+      const startIndex = decision.startIndex;
+      const playlistId = queueMeta ? queueMeta.playlistId : null;
+      const wasMember = queueSongs.some((s) => episodeSongId(s) === Number(songId));
       beginPlayRequest({ ...ctx, songId });
       lastAutoResumeSongId = songId;
       try {
-        await replaceQueueAndPlay(orderIds, 0, {
+        await replaceQueueAndPlay(orderIds, startIndex, {
           sourcePlaylistId: playlistId == null ? void 0 : playlistId
         });
       } catch (e) {
         playFailed(String(e && e.message || e));
-        notify(
-          `\u64AD\u653E\u8BF7\u6C42\u5931\u8D25\uFF1A${String(e && e.message || e)}\u3002\u5217\u8868\u5DF2\u5728\u672C\u9875\u63D0\u524D\u653E\u5230\u7B2C\u4E00\u4F4D\uFF0C\u6B63\u5728\u540C\u6B65\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u3002`,
-          "err"
-        );
-        void persistPlayFrontAfterStart({
-          songId,
-          episode: { ...ctx, songId },
-          gen: persistGen,
-          playlistIdRef: { value: playlistId }
-        });
+        notify(`\u64AD\u653E\u8BF7\u6C42\u5931\u8D25\uFF1A${String(e && e.message || e)}\u3002\u5217\u8868\u987A\u5E8F\u672A\u6539\u3002`, "err");
         return;
       }
       try {
         await setPlayMode("order");
       } catch (_) {
       }
-      notify(`\u6B63\u5728\u6309\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u64AD\u653E\u300C${ctx.title || "\u5F53\u524D\u5355\u96C6"}\u300D`, "ok");
-      void persistPlayFrontAfterStart({
-        songId,
-        episode: { ...ctx, songId },
-        gen: persistGen,
-        playlistIdRef: { value: playlistId }
-      });
+      notify(`\u6B63\u5728\u64AD\u653E\u300C${ctx.title || "\u5F53\u524D\u5355\u96C6"}\u300D\uFF0C\u6309\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u5F80\u4E0B\u64AD`, "ok");
+      void runQueueAfterPlay(songId);
+      if (!wasMember) void ensureQueueMembershipAfterStart(songId);
       const ok = await syncPlayStateAfterRequest(songId);
       if (!ok) {
         playFailed("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\uFF08\u5BBF\u4E3B\u672A\u56DE\u62A5\u8BE5\u66F2\u72B6\u6001\uFF09");
         notify("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\u3002\u8BF7\u786E\u8BA4\u5728 Songloft \u5BA2\u6237\u7AEF\u5185\u6253\u5F00\u3002", "err");
         return;
       }
-      const resumeSec = await seekToResumeBookmark(songId, ep, ctx, { warnOnFail: true });
+      const startAt = opts.startAtSec != null && Number.isFinite(Number(opts.startAtSec)) ? Math.max(0, Number(opts.startAtSec)) : null;
+      let resumeSec = null;
+      if (startAt != null) {
+        resumeSec = await seekToExplicitSec(songId, startAt, ctx, {
+          retries: AUTO_RESUME_RETRY,
+          gapMs: AUTO_RESUME_GAP_MS,
+          warnOnFail: true
+        });
+      } else {
+        resumeSec = await seekToResumeBookmark(songId, ep, ctx, {
+          retries: AUTO_RESUME_RETRY,
+          gapMs: AUTO_RESUME_GAP_MS,
+          warnOnFail: true
+        });
+      }
       if (ctx.feedUrl && ctx.guid) {
         rememberMapping(songId, ctx.feedUrl, ctx.guid);
-        if (resumeSec == null) {
-          const plan = await resolveResumePlan(ep, songId, ctx);
-          const cleared = plan.resumeSec == null && plan.finished ? await clearCompletedForRelisten(songId, ctx.feedUrl, ctx.guid, ctx.durationSec) : false;
+        if (resumeSec == null && startAt == null) {
+          const plan2 = await resolveResumePlan(ep, songId, ctx);
+          const cleared = plan2.resumeSec == null && plan2.finished ? await clearCompletedForRelisten(songId, ctx.feedUrl, ctx.guid, ctx.durationSec) : false;
           if (!cleared) {
             api.saveProgress({
               feedUrl: ctx.feedUrl,
@@ -2683,6 +3211,10 @@
         notify(bits.join(""), r.added > 0 ? "ok" : "warn");
       }
       await reloadQueueIfCurrent(gen);
+      if ((r.added || 0) > 0) {
+        const mirrorIds = Array.isArray(r.songIds) && r.songIds.length ? r.songIds : episodeSongId(ep) ? [episodeSongId(ep)] : [];
+        void mirrorPodcastAddsToHostQueue(mirrorIds);
+      }
       return { ok: true, already: (r.skipped || 0) > 0, added: (r.added || 0) > 0 };
     } catch (e) {
       rollbackQueue(before, gen);
@@ -2917,7 +3449,7 @@
       return;
     }
     try {
-      notify("\u6B63\u5728\u628A\u8FD9\u4E00\u96C6\u79FB\u5230\u300C\u64AD\u5BA2\u300D\u7B2C\u4E00\u4F4D\u5E76\u6295\u653E\u2026", "muted");
+      notify("\u6B63\u5728\u4ECE\u8FD9\u4E00\u96C6\u6295\u653E\u5230\u97F3\u7BB1\u2026", "muted");
       const r = await api.castMiotPlaylist({
         deviceId: opts.deviceId,
         songIds,
@@ -2936,17 +3468,15 @@
         await castUnavailableDialog(r.reason, r.error);
         return;
       }
-      const orderNote = r && r.orderChanged === false ? "\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u672A\u6539\u53D8\u3002" : "\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u4F1A\u5728\u64AD\u653E\u8BF7\u6C42\u4E4B\u524D\u8C03\u6574\uFF0C\u53EF\u80FD\u5DF2\u7ECF\u6539\u6210\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\u3002";
-      notify(`${r && r.error || "\u6295\u653E\u5931\u8D25"} ${orderNote}`.trim(), "err");
-      if (r && r.orderChanged !== false) reloadQueue().catch(() => {
+      const addedNote = r && r.orderChanged === false && r.added ? "\u8FD9\u4E00\u96C6\u5DF2\u8FFD\u52A0\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E\u3002" : "";
+      notify(`${r && r.error || "\u6295\u653E\u5931\u8D25"} \u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u672A\u6539\u53D8\u3002${addedNote}`.trim(), "err");
+      if (r && r.added) reloadQueue().catch(() => {
       });
     } catch (e) {
       notify(
-        `\u6295\u653E\u5931\u8D25\uFF1A${String(e && e.message || e)}\u3002\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u53EF\u80FD\u5728\u8BF7\u6C42\u524D\u5DF2\u8C03\u6574\u3002`,
+        `\u6295\u653E\u5931\u8D25\uFF1A${String(e && e.message || e)}\u3002\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u672A\u6539\u53D8\u3002`,
         "err"
       );
-      reloadQueue().catch(() => {
-      });
     }
   }
   var queueWrites = createQueueWriteTracker();
@@ -2980,15 +3510,6 @@
     } catch (_) {
     }
   }
-  function applyQueueOrderLocally(ids, episode) {
-    const data2 = getData();
-    const songs = data2.queueSongs || [];
-    const next = pinQueueSongsLocally(songs, ids, episode);
-    patch({ queueSongs: next, queueMeta: data2.queueMeta });
-    repaintQueueButtonsNow();
-    notifyQueueViews();
-    return next;
-  }
   function rollbackQueue(before, gen) {
     const plan = rollbackPlan({ before, token: gen, tracker: queueWrites });
     if (!plan.patch) return false;
@@ -3008,7 +3529,7 @@
     repaintQueueButtonsNow();
     notifyQueueViews();
     if (!opts.quiet) {
-      notify(opts.message || `\u5DF2\u4ECE\u64AD\u653E\u5217\u8868\u79FB\u9664 ${removedCount} \u9996`, "ok");
+      notify(opts.message || `\u5DF2\u4ECE\u64AD\u653E\u5217\u8868\u79FB\u9664 ${removedCount} \u96C6`, "ok");
     }
     try {
       const r = await api.queueRemove(ids);
@@ -3018,6 +3539,7 @@
         return r || { ok: false, error: "\u79FB\u9664\u5931\u8D25" };
       }
       await reloadQueueIfCurrent(gen);
+      void rebuildHostQueueFromPodcastList();
       return r;
     } catch (e) {
       rollbackQueue(before, gen);
@@ -3049,10 +3571,11 @@
         return;
       }
       patch({ queueSongs: [], queueMeta: before.queueMeta });
-      notify(`\u5DF2\u6E05\u7A7A ${r.removed} \u9996`, "ok");
+      notify(`\u5DF2\u6E05\u7A7A ${r.removed} \u96C6`, "ok");
       repaintQueueButtonsNow();
       notifyQueueViews();
       await reloadQueueIfCurrent(gen);
+      void rebuildHostQueueFromPodcastList();
     } catch (e) {
       rollbackQueue(before, gen);
       notify(String(e), "err");
@@ -3088,7 +3611,7 @@
     });
     repaintQueueButtonsNow();
     notifyQueueViews();
-    notify(`\u5DF2\u79FB\u9664 ${drop.size} \u9996\u5DF2\u542C\u5B8C\u7684\u8282\u76EE`, "ok");
+    notify(`\u5DF2\u79FB\u9664 ${drop.size} \u96C6\u5DF2\u542C\u5B8C\u7684\u8282\u76EE`, "ok");
     try {
       const r = await api.queueRemovePlayed({ excludeSongIds });
       if (!r || !r.ok) {
@@ -3097,6 +3620,7 @@
         return;
       }
       await reloadQueueIfCurrent(gen);
+      void rebuildHostQueueFromPodcastList();
     } catch (e) {
       rollbackQueue(before, gen);
       notify("\u79FB\u9664\u5DF2\u542C\u5B8C\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
@@ -3123,13 +3647,14 @@
     try {
       const modeOk = await ensureSequentialPlayMode();
       if (modeOk === false) return;
-      const { ids } = queueIdsForStart(getData().queueSongs, null);
+      const plan = queueIdsForStart(getData().queueSongs, null);
+      const ids = plan.ids;
       if (!ids.length) {
         notify("\u300C\u64AD\u5BA2\u300D\u5217\u8868\u91CC\u8FD8\u6CA1\u6709\u53EF\u64AD\u653E\u7684\u5355\u96C6", "warn");
         return;
       }
       const meta = getData().queueMeta;
-      await replaceQueueAndPlay(ids, 0, {
+      await replaceQueueAndPlay(ids, plan.startIndex, {
         sourcePlaylistId: meta ? meta.playlistId : void 0
       });
       try {
@@ -3142,9 +3667,9 @@
       notify(String(e), "err");
     }
   }
-  async function reorderQueue(songIds) {
+  async function reorderQueue(songIds, opts = {}) {
     const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter(Number.isFinite);
-    if (!ids.length) return;
+    if (!ids.length) return { ok: false };
     const gen = beginQueueWrite();
     const before = snapshotQueue(getData());
     patch({
@@ -3156,16 +3681,51 @@
       const r = await api.queueReorder(ids);
       if (!r || !r.ok) {
         rollbackQueue(before, gen);
-        notify(r && r.error || "\u6392\u5E8F\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
-        return;
+        if (!opts.quiet) notify(r && r.error || "\u6392\u5E8F\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
+        return r || { ok: false, error: "\u6392\u5E8F\u5931\u8D25" };
       }
       await reloadQueueIfCurrent(gen);
+      if (!opts.skipLiveRebuild) void rebuildHostQueueFromPodcastList();
+      return r;
     } catch (e) {
       rollbackQueue(before, gen);
-      notify("\u6392\u5E8F\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
+      if (!opts.quiet) notify("\u6392\u5E8F\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u5217\u8868", "err");
+      return { ok: false, error: String(e) };
     } finally {
       queueWrites.end();
     }
+  }
+  async function adoptHostPlaybackOrder() {
+    if (!caps.available || !caps.hasPlayer) {
+      notify("\u5BBF\u4E3B\u64AD\u653E\u5668\u4E0D\u53EF\u7528", "warn");
+      return { ok: false };
+    }
+    let hostState = null;
+    try {
+      hostState = await getState();
+    } catch (e) {
+      notify(String(e), "err");
+      return { ok: false };
+    }
+    const data2 = getData();
+    const playlistId = data2.queueMeta && data2.queueMeta.playlistId;
+    const podcastIds = (data2.queueSongs || []).map((s) => s && s.id != null ? Number(s.id) : NaN).filter((id) => Number.isFinite(id) && id > 0);
+    const plan = planAdoptHostOrder({
+      host: readHostPlayback(hostState),
+      podcastPlaylistId: playlistId,
+      podcastIds
+    });
+    if (!plan) {
+      notify("\u6CA1\u6709\u53EF\u91C7\u7528\u7684\u64AD\u653E\u987A\u5E8F\uFF08\u9700\u6B63\u5728\u64AD\u300C\u64AD\u5BA2\u300D\u4E14\u66F2\u76EE\u96C6\u5408\u4E00\u81F4\uFF09", "muted");
+      return { ok: false };
+    }
+    const r = await reorderQueue(plan.nextIds, { skipLiveRebuild: true, quiet: true });
+    if (!r || r.ok === false) {
+      notify(r && r.error || "\u672A\u80FD\u91C7\u7528\u5F53\u524D\u64AD\u653E\u987A\u5E8F", "err");
+      return r || { ok: false };
+    }
+    notify("\u5DF2\u7528\u5F53\u524D\u64AD\u653E\u987A\u5E8F\u66F4\u65B0\u300C\u64AD\u5BA2\u300D\u5217\u8868", "ok");
+    return { ok: true };
   }
 
   // ui/lib/skeletonGate.js
@@ -3909,10 +4469,21 @@
       }
     });
   }
-  function applyRefreshHint(el2, busy, text) {
+  function applyRefreshHint(el2, busy, text, idleText) {
     if (!el2) return;
-    el2.hidden = !busy;
-    if (busy) el2.textContent = text || lastHint || REFRESH_HINT_TEXT;
+    if (busy) {
+      el2.hidden = false;
+      el2.textContent = text || lastHint || REFRESH_HINT_TEXT;
+      return;
+    }
+    const idle = idleText != null ? String(idleText) : "";
+    if (idle) {
+      el2.hidden = false;
+      el2.textContent = idle;
+      return;
+    }
+    el2.hidden = true;
+    el2.textContent = "";
   }
 
   // ui/lib/episodePages.js
@@ -4002,6 +4573,216 @@
     return { tone: "muted", text: "" };
   }
 
+  // ui/lib/skipEditor.js
+  function notify2(text, kind) {
+    toast(String(text), kind);
+  }
+  function parseClockInput(value) {
+    const raw = String(value == null ? "" : value).trim();
+    if (!raw) return 0;
+    const parts = raw.split(":").map((p) => p.trim());
+    if (parts.length > 3 || parts.some((p) => p !== "" && !/^\d+$/.test(p))) return null;
+    let total = 0;
+    for (const part of parts) {
+      total = total * 60 + (part === "" ? 0 : Number(part));
+    }
+    if (!Number.isFinite(total) || total < 0) return null;
+    return Math.round(total);
+  }
+  function formatClockInput(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (!total) return "";
+    const h = Math.floor(total / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    const s = total % 60;
+    const pad = (v) => String(v).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  }
+  function normalizeSkipPair(introValue, outroValue) {
+    return {
+      intro: trimSecondsFor(parseClockInput(introValue), 0),
+      outro: trimSecondsFor(parseClockInput(outroValue), 0)
+    };
+  }
+  function skipSummary(introSec, outroSec) {
+    const intro = trimSecondsFor(introSec, 0);
+    const outro = trimSecondsFor(outroSec, 0);
+    const bits = [];
+    if (intro > 0) bits.push(`\u7247\u5934 ${formatClockInput(intro)}`);
+    if (outro > 0) bits.push(`\u7247\u5C3E ${formatClockInput(outro)}`);
+    return bits.length ? bits.join(" \xB7 ") : "\u672A\u8BBE\u7F6E";
+  }
+  function currentSub(subscriptionId) {
+    const id = String(subscriptionId || "");
+    if (!id) return null;
+    return (getData().subs || []).find((s) => s && String(s.id) === id) || null;
+  }
+  function normalizeFeed(value) {
+    return String(value || "").trim().replace(/\/+$/, "").toLowerCase();
+  }
+  function resolveSubscriptionIdForEpisode(ep) {
+    if (!ep) return "";
+    if (ep.subscriptionId) return String(ep.subscriptionId);
+    const feed = normalizeFeed(ep.feedUrl);
+    if (!feed) return "";
+    const hit = (getData().subs || []).find((s) => s && normalizeFeed(s.url) === feed);
+    return hit && hit.id ? String(hit.id) : "";
+  }
+  function applyLocalSkip(subscriptionId, intro, outro) {
+    const subs = getData().subs || [];
+    if (!subs.length) return;
+    patch({
+      subs: subs.map(
+        (s) => s && String(s.id) === String(subscriptionId) ? { ...s, skipIntroSec: intro, skipOutroSec: outro } : s
+      )
+    });
+  }
+  async function saveSkipPair(subscriptionId, introValue, outroValue) {
+    const { intro, outro } = normalizeSkipPair(introValue, outroValue);
+    const r = await api.updateSubscriptionSkip(subscriptionId, {
+      skipIntroSec: intro,
+      skipOutroSec: outro
+    });
+    if (!r || r.ok === false) {
+      throw new Error(r && r.error || "\u4FDD\u5B58\u8DF3\u8FC7\u8BBE\u7F6E\u5931\u8D25");
+    }
+    const savedIntro = trimSecondsFor(
+      r.subscription && r.subscription.skipIntroSec != null ? r.subscription.skipIntroSec : intro,
+      0
+    );
+    const savedOutro = trimSecondsFor(
+      r.subscription && r.subscription.skipOutroSec != null ? r.subscription.skipOutroSec : outro,
+      0
+    );
+    applyLocalSkip(subscriptionId, savedIntro, savedOutro);
+    primeSkipCache(subscriptionId, savedIntro, savedOutro);
+    return { intro: savedIntro, outro: savedOutro };
+  }
+  var FIELD_CLASS = "skip-edit__field";
+  var CHIP_CLASS = "chip-btn skip-edit__chip";
+  function renderSkipEditor(opts = {}) {
+    const intro = trimSecondsFor(opts.skipIntroSec, 0);
+    const outro = trimSecondsFor(opts.skipOutroSec, 0);
+    const here = Number(opts.positionSec);
+    const canUseHere = Number.isFinite(here) && here > 0 && here <= MAX_SKIP_SEC;
+    const wrap = document.createElement("div");
+    wrap.className = "skip-edit";
+    wrap.dataset.subId = String(opts.subscriptionId || "");
+    wrap.innerHTML = `<div class="skip-edit__grid"><label class="skip-edit__row"><span>\u7247\u5934</span><input class="${FIELD_CLASS}" data-skip-intro type="text" inputmode="numeric" placeholder="0:00" value="${escapeAttr2(formatClockInput(intro))}" aria-label="\u8DF3\u8FC7\u7247\u5934\u957F\u5EA6" /></label><label class="skip-edit__row"><span>\u7247\u5C3E</span><input class="${FIELD_CLASS}" data-skip-outro type="text" inputmode="numeric" placeholder="0:00" value="${escapeAttr2(formatClockInput(outro))}" aria-label="\u8DF3\u8FC7\u7247\u5C3E\u957F\u5EA6" /></label></div><div class="skip-edit__hints muted">\u53EF\u586B 90 \u6216 1:30\uFF1B\u7559\u7A7A\u8868\u793A\u4E0D\u8DF3\u3002\u6700\u591A ${MAX_SKIP_SEC / 60} \u5206\u949F\u3002</div><div class="skip-edit__actions">` + (canUseHere ? `<button type="button" class="${CHIP_CLASS}" data-skip-here="intro">\u628A\u5F53\u524D\u8FDB\u5EA6\u8BBE\u4E3A\u7247\u5934</button>` : "") + `<button type="button" class="${CHIP_CLASS}" data-skip-clear>\u6E05\u9664</button><button type="button" class="${CHIP_CLASS} chip-btn--primary" data-skip-save>\u4FDD\u5B58</button><span class="skip-edit__status muted" data-skip-status></span></div>`;
+    return wrap;
+  }
+  function escapeAttr2(value) {
+    return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function bindSkipEditor(root, opts = {}) {
+    const introEl = root && root.querySelector ? root.querySelector("[data-skip-intro]") : null;
+    const outroEl = root && root.querySelector ? root.querySelector("[data-skip-outro]") : null;
+    const statusEl = root && root.querySelector ? root.querySelector("[data-skip-status]") : null;
+    const saveBtn = root && root.querySelector ? root.querySelector("[data-skip-save]") : null;
+    const clearBtn = root && root.querySelector ? root.querySelector("[data-skip-clear]") : null;
+    const hereBtn = root && root.querySelector ? root.querySelector("[data-skip-here]") : null;
+    let saving = false;
+    const setStatus = (text) => {
+      if (statusEl) statusEl.textContent = text || "";
+    };
+    const refresh = (values = {}) => {
+      if (!introEl || !outroEl) return;
+      const intro = trimSecondsFor(
+        values.skipIntroSec != null ? values.skipIntroSec : opts.skipIntroSec,
+        0
+      );
+      const outro = trimSecondsFor(
+        values.skipOutroSec != null ? values.skipOutroSec : opts.skipOutroSec,
+        0
+      );
+      if (document.activeElement !== introEl) introEl.value = formatClockInput(intro);
+      if (document.activeElement !== outroEl) outroEl.value = formatClockInput(outro);
+    };
+    const doSave = async () => {
+      if (saving) return;
+      const parsedIntro = parseClockInput(introEl ? introEl.value : "");
+      const parsedOutro = parseClockInput(outroEl ? outroEl.value : "");
+      if (parsedIntro == null || parsedOutro == null) {
+        setStatus("\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u586B 90 \u6216 1:30");
+        notify2("\u8DF3\u8FC7\u5934\u5C3E\u7684\u65F6\u95F4\u683C\u5F0F\u4E0D\u5BF9", "warn");
+        return;
+      }
+      saving = true;
+      if (saveBtn) saveBtn.disabled = true;
+      setStatus("\u4FDD\u5B58\u4E2D\u2026");
+      try {
+        const saved = await saveSkipPair(
+          root && root.dataset && root.dataset.subId || opts.subscriptionId,
+          introEl ? introEl.value : "0",
+          outroEl ? outroEl.value : "0"
+        );
+        refresh({ skipIntroSec: saved.intro, skipOutroSec: saved.outro });
+        setStatus("\u5DF2\u4FDD\u5B58");
+        notify2("\u5DF2\u4FDD\u5B58\u8DF3\u8FC7\u7247\u5934\u7247\u5C3E", "ok");
+        if (typeof opts.onSaved === "function") opts.onSaved(saved);
+      } catch (e) {
+        setStatus("");
+        notify2(String(e && e.message || e || "\u4FDD\u5B58\u5931\u8D25"), "err");
+      } finally {
+        saving = false;
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    };
+    if (saveBtn && saveBtn.dataset.bound !== "1") {
+      saveBtn.dataset.bound = "1";
+      saveBtn.addEventListener("click", () => void doSave());
+    }
+    if (clearBtn && clearBtn.dataset.bound !== "1") {
+      clearBtn.dataset.bound = "1";
+      clearBtn.addEventListener("click", () => {
+        if (introEl) introEl.value = "";
+        if (outroEl) outroEl.value = "";
+        setStatus("");
+      });
+    }
+    if (hereBtn && hereBtn.dataset.bound !== "1") {
+      hereBtn.dataset.bound = "1";
+      hereBtn.addEventListener("click", () => {
+        if (!introEl) return;
+        const sec = Math.min(MAX_SKIP_SEC, Math.max(0, Math.round(Number(opts.positionSec) || 0)));
+        introEl.value = formatClockInput(sec);
+        setStatus("\u5DF2\u586B\u5165\u5F53\u524D\u8FDB\u5EA6");
+      });
+    }
+    return { refresh };
+  }
+  function openSkipEditorModal(opts = {}) {
+    const subId = String(opts.subscriptionId || "");
+    if (!subId) {
+      notify2("\u627E\u4E0D\u5230\u8FD9\u4E2A\u9891\u9053\uFF0C\u65E0\u6CD5\u8BBE\u7F6E\u8DF3\u8FC7\u5934\u5C3E", "warn");
+      return;
+    }
+    const sub = currentSub(subId);
+    const body = renderSkipEditor({
+      subscriptionId: subId,
+      skipIntroSec: opts.skipIntroSec != null ? opts.skipIntroSec : sub && sub.skipIntroSec,
+      skipOutroSec: opts.skipOutroSec != null ? opts.skipOutroSec : sub && sub.skipOutroSec,
+      positionSec: opts.positionSec,
+      onSaved: (v) => {
+        if (typeof opts.onSaved === "function") opts.onSaved(v);
+        closeModal();
+      }
+    });
+    openModal({
+      title: `\u8DF3\u8FC7\u5934\u5C3E${opts.showTitle ? " \xB7 " + opts.showTitle : ""}`,
+      body,
+      size: "sheet",
+      actions: []
+    });
+    bindSkipEditor(body, {
+      subscriptionId: subId,
+      skipIntroSec: opts.skipIntroSec != null ? opts.skipIntroSec : sub && sub.skipIntroSec,
+      skipOutroSec: opts.skipOutroSec != null ? opts.skipOutroSec : sub && sub.skipOutroSec,
+      positionSec: opts.positionSec,
+      onSaved: opts.onSaved
+    });
+  }
+
   // ui/lib/sanitize.js
   var SHOW_NOTE_ALLOWED_TAGS = [
     "p",
@@ -4050,7 +4831,7 @@
   function escapeText(value) {
     return String(value).replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
-  function escapeAttr2(value) {
+  function escapeAttr3(value) {
     return String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
   function readAttr(attrs, name) {
@@ -4104,7 +4885,7 @@
         const src = readAttr(part.attrs, "src");
         if (!isSafeHttpUrl(src)) continue;
         const alt = readAttr(part.attrs, "alt");
-        out.push(`<img src="${escapeAttr2(src.trim())}" alt="${escapeAttr2(alt)}" loading="lazy" />`);
+        out.push(`<img src="${escapeAttr3(src.trim())}" alt="${escapeAttr3(alt)}" loading="lazy" />`);
         continue;
       }
       if (name === "a") {
@@ -4114,7 +4895,7 @@
           continue;
         }
         out.push(
-          `<a href="${escapeAttr2(href.trim())}" target="_blank" rel="noopener noreferrer nofollow">`
+          `<a href="${escapeAttr3(href.trim())}" target="_blank" rel="noopener noreferrer nofollow">`
         );
         continue;
       }
@@ -4242,6 +5023,9 @@
       lastSuccessAt: null,
       lastError: null,
       aboutExpanded: false,
+      skipIntroSec: 0,
+      skipOutroSec: 0,
+      skipEditorRefresh: null,
       episodes: [],
       rendered: 0,
       busy: false,
@@ -4391,6 +5175,53 @@
     if (lastEl) {
       lastEl.textContent = state2.lastSuccessAt ? `\u4E0A\u6B21\u5237\u65B0\u6210\u529F ${fmtTime(state2.lastSuccessAt)}` : "\u8FD8\u6CA1\u6709\u6210\u529F\u5237\u65B0\u8BB0\u5F55";
     }
+    paintSkipEditor(body);
+  }
+  function paintSkipEditor(body) {
+    const box = body.querySelector("#channelSkipPanel");
+    const mount = body.querySelector("#channelSkipMount");
+    const valueEl = body.querySelector("[data-channel-skip-value]");
+    if (!box || !mount) return;
+    const updateSummary = (intro, outro) => {
+      if (valueEl) valueEl.textContent = skipSummary(intro, outro);
+    };
+    updateSummary(state2.skipIntroSec, state2.skipOutroSec);
+    if (box.dataset.boundReady === "1") {
+      if (state2.skipEditorRefresh) {
+        state2.skipEditorRefresh({
+          skipIntroSec: state2.skipIntroSec,
+          skipOutroSec: state2.skipOutroSec
+        });
+      }
+      return;
+    }
+    box.dataset.boundReady = "1";
+    const build = () => {
+      if (state2.skipEditorRefresh || mount.childElementCount) return;
+      const onSaved = (v) => {
+        state2.skipIntroSec = v.intro;
+        state2.skipOutroSec = v.outro;
+        updateSummary(v.intro, v.outro);
+      };
+      const editor = renderSkipEditor({
+        subscriptionId: state2.subId,
+        skipIntroSec: state2.skipIntroSec,
+        skipOutroSec: state2.skipOutroSec,
+        onSaved
+      });
+      mount.appendChild(editor);
+      const handle = bindSkipEditor(editor, {
+        subscriptionId: state2.subId,
+        skipIntroSec: state2.skipIntroSec,
+        skipOutroSec: state2.skipOutroSec,
+        onSaved
+      });
+      state2.skipEditorRefresh = handle.refresh;
+    };
+    box.addEventListener("toggle", () => {
+      if (box.open) build();
+    });
+    if (box.open) build();
   }
   function setModalTitle(text) {
     const titleEl = document.getElementById("appModalTitle");
@@ -4468,6 +5299,14 @@
     state2.coverUrl = data2.coverUrl || null;
     state2.lastSuccessAt = typeof data2.lastSuccessAt === "number" && Number.isFinite(data2.lastSuccessAt) ? data2.lastSuccessAt : null;
     state2.lastError = typeof data2.lastError === "string" && data2.lastError ? data2.lastError : null;
+    state2.skipIntroSec = trimSecondsFor(
+      data2.skipIntroSec != null ? data2.skipIntroSec : (getData().subs || []).find((s) => s && s.id === subId)?.skipIntroSec,
+      0
+    );
+    state2.skipOutroSec = trimSecondsFor(
+      data2.skipOutroSec != null ? data2.skipOutroSec : (getData().subs || []).find((s) => s && s.id === subId)?.skipOutroSec,
+      0
+    );
     state2.episodes = (data2.episodes || []).map((ep) => ({
       ...ep,
       subscriptionId: ep.subscriptionId || subId,
@@ -4553,7 +5392,7 @@
     state2.busy = true;
     const body = document.createElement("div");
     body.className = "channel-dialog";
-    body.innerHTML = `<div class="channel-dialog__head"><div class="channel-dialog__hero"><div class="channel-dialog__cover-wrap" id="channelHeroCover"></div><div class="channel-dialog__hero-text"><div class="channel-dialog__hero-title" id="channelHeroTitle"></div><div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div><div class="channel-dialog__hero-count muted" id="channelHeroCount">\u5171 0 \u96C6</div></div></div><div class="channel-dialog__about"><div class="channel-dialog__desc" id="channelDesc" hidden></div><button type="button" class="channel-dialog__more" id="channelDescMore" aria-expanded="false" hidden>\u66F4\u591A</button><div class="channel-dialog__about-extra" id="channelAboutExtra" hidden><div class="channel-dialog__url-row"><code class="channel-dialog__url" id="channelUrl"></code><button type="button" class="btn btn--ghost btn--sm" id="channelCopyUrl" title="\u590D\u5236\u6E90\u5730\u5740"><span data-icon="copy" data-size="14"></span><span>\u590D\u5236</span></button></div><div class="channel-dialog__last-success muted" id="channelLastSuccess"></div></div></div><div class="channel-dialog__actions"><button type="button" class="chip-btn" id="channelRefresh" title="\u5237\u65B0\u8BE5\u9891\u9053\u6700\u8FD1\u8282\u76EE\u7684\u81EA\u52A8\u7D22\u5F15"><span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>\u5237\u65B0</span></button><button type="button" class="chip-btn" id="channelIndexHistory" title="\u6839\u636E\u8BE5\u9891\u9053\u6E90\u4E2D\u73B0\u6709\u6761\u76EE\u8865\u5EFA\u5386\u53F2\u7D22\u5F15\uFF0C\u4E0D\u4F1A\u627E\u56DE\u6E90\u91CC\u6CA1\u6709\u7684\u8282\u76EE"><span data-icon="history" data-size="14"></span><span data-index-label>\u7D22\u5F15\u5386\u53F2</span></button><button type="button" class="btn btn--tonal btn--sm" id="channelAddAll" title="\u5C06\u5F53\u524D\u5DF2\u7D22\u5F15\u5267\u96C6\u5168\u90E8\u8FFD\u52A0\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E">\u5168\u90E8\u52A0\u5165</button></div></div><div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div><div class="ep-list channel-dialog__list" id="channelEpList"></div><div class="channel-dialog__foot" hidden><div class="ep-batch-status muted" id="epBatchStatus" hidden></div><div class="channel-index-status muted" id="channelIndexStatus" hidden></div><button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>\u52A0\u8F7D\u66F4\u591A</button></div>`;
+    body.innerHTML = `<div class="channel-dialog__head"><div class="channel-dialog__hero"><div class="channel-dialog__cover-wrap" id="channelHeroCover"></div><div class="channel-dialog__hero-text"><div class="channel-dialog__hero-title" id="channelHeroTitle"></div><div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div><div class="channel-dialog__hero-count muted" id="channelHeroCount">\u5171 0 \u96C6</div></div></div><div class="channel-dialog__about"><div class="channel-dialog__desc" id="channelDesc" hidden></div><button type="button" class="channel-dialog__more" id="channelDescMore" aria-expanded="false" hidden>\u66F4\u591A</button><div class="channel-dialog__about-extra" id="channelAboutExtra" hidden><div class="channel-dialog__url-row"><code class="channel-dialog__url" id="channelUrl"></code><button type="button" class="btn btn--ghost btn--sm" id="channelCopyUrl" title="\u590D\u5236\u6E90\u5730\u5740"><span data-icon="copy" data-size="14"></span><span>\u590D\u5236</span></button></div><div class="channel-dialog__last-success muted" id="channelLastSuccess"></div></div></div><details class="channel-dialog__skip" id="channelSkipPanel"><summary class="channel-dialog__skip-summary"><span>\u8DF3\u8FC7\u7247\u5934\u7247\u5C3E</span><span class="muted channel-dialog__skip-value" data-channel-skip-value></span></summary><p class="muted channel-dialog__skip-hint">\u672C\u673A\u751F\u6548\uFF0C\u4E0D\u5F71\u54CD\u6295\u653E\u97F3\u7BB1\u3002\u6709\u4E2D\u9014\u8FDB\u5EA6\u65F6\u4ECD\u4ECE\u8FDB\u5EA6\u7EED\u64AD\u3002</p><div class="channel-dialog__skip-mount" id="channelSkipMount"></div></details><div class="channel-dialog__actions"><button type="button" class="chip-btn" id="channelRefresh" title="\u5237\u65B0\u8BE5\u9891\u9053\u6700\u8FD1\u8282\u76EE\u7684\u81EA\u52A8\u7D22\u5F15"><span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>\u5237\u65B0</span></button><button type="button" class="chip-btn" id="channelIndexHistory" title="\u6839\u636E\u8BE5\u9891\u9053\u6E90\u4E2D\u73B0\u6709\u6761\u76EE\u8865\u5EFA\u5386\u53F2\u7D22\u5F15\uFF0C\u4E0D\u4F1A\u627E\u56DE\u6E90\u91CC\u6CA1\u6709\u7684\u8282\u76EE"><span data-icon="history" data-size="14"></span><span data-index-label>\u7D22\u5F15\u5386\u53F2</span></button><button type="button" class="chip-btn" id="channelAddAll" title="\u5C06\u5F53\u524D\u5DF2\u7D22\u5F15\u5267\u96C6\u5168\u90E8\u8FFD\u52A0\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E"><span data-icon="listPlus" data-size="14"></span><span>\u5168\u90E8\u52A0\u5165</span></button></div></div><div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div><div class="ep-list channel-dialog__list" id="channelEpList"></div><div class="channel-dialog__foot" hidden><div class="ep-batch-status muted" id="epBatchStatus" hidden></div><div class="channel-index-status muted" id="channelIndexStatus" hidden></div><button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>\u52A0\u8F7D\u66F4\u591A</button></div>`;
     const list = body.querySelector("#channelEpList");
     list.innerHTML = '<div class="empty">\u52A0\u8F7D\u4E2D\u2026</div>';
     hydrateIconSlots(body);
@@ -4610,15 +5449,37 @@
           return;
         }
       }
-      const prev = btn.textContent;
+      const prevHtml = btn.innerHTML;
+      if (btn.dataset.busy === "1") return;
+      btn.dataset.busy = "1";
       btn.disabled = true;
       btn.textContent = "\u6B63\u5728\u52A0\u5165\u2026";
       try {
         const r = await api.queueAddShow(subId);
-        notify(r.ok ? `\u5DF2\u8FFD\u52A0 ${r.added} \u9996\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E` : r.error || "\u52A0\u5165\u5931\u8D25", r.ok ? "ok" : "err");
+        if (!r || r.ok === false) {
+          notify(r && r.error || "\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\u5931\u8D25", "err");
+          return;
+        }
+        const added = Number(r.added) || 0;
+        const skipped = Number(r.skipped) || 0;
+        if (added > 0) {
+          notify(`\u5DF2\u8FFD\u52A0 ${added} \u96C6\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E`, "ok");
+          await reloadQueue().catch(() => {
+          });
+          if (Array.isArray(r.songIds) && r.songIds.length) {
+            void mirrorPodcastAddsToHostQueue(r.songIds);
+          }
+        } else if (skipped > 0) {
+          notify(`\u8FD9 ${skipped} \u96C6\u5DF2\u7ECF\u5728\u300C\u64AD\u5BA2\u300D\u5217\u8868\u91CC`, "muted");
+        } else {
+          notify("\u6CA1\u6709\u53EF\u52A0\u5165\u7684\u5267\u96C6", "warn");
+        }
+      } catch (e) {
+        notify(`\u52A0\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868\u5931\u8D25\uFF1A${String(e && e.message || e)}`, "err");
       } finally {
+        btn.dataset.busy = "";
         btn.disabled = false;
-        btn.textContent = prev;
+        btn.innerHTML = prevHtml;
       }
     });
     channelRefreshBtn.addEventListener("click", async () => {
@@ -4769,6 +5630,9 @@
           ep.hasShowNote = true;
         }
         if (ep.durationSec == null && item.durationSec != null) ep.durationSec = item.durationSec;
+        if ((!Array.isArray(ep.chapters) || ep.chapters.length < 2) && Array.isArray(item.chapters) && item.chapters.length >= 2) {
+          ep.chapters = item.chapters;
+        }
         if (!ep.subscriptionId && item.subscriptionId) ep.subscriptionId = item.subscriptionId;
         if (!ep.showTitle && (item.showTitle || item.album || item.artist)) {
           ep.showTitle = item.showTitle || item.album || item.artist;
@@ -4787,6 +5651,58 @@
       return `<p class="muted">\u6B63\u5728\u52A0\u8F7D ShowNote\u2026</p>`;
     }
     return `<p class="muted">\u6682\u65E0 ShowNote\u3002\u53EF\u5728\u300C\u8BA2\u9605\u300D\u4E2D\u5237\u65B0\u8BE5\u8282\u76EE\u540E\u518D\u8BD5\u3002</p>`;
+  }
+  function chaptersForShowNote(ep) {
+    const list = ep && Array.isArray(ep.chapters) ? ep.chapters : [];
+    const out = [];
+    for (const ch of list) {
+      if (!ch || typeof ch !== "object") continue;
+      const start = Number(ch.startSec);
+      if (!Number.isFinite(start) || start < 0) continue;
+      const title = typeof ch.title === "string" ? ch.title.trim() : "";
+      out.push({ startSec: Math.round(start), title: title || `\u7AE0\u8282 ${Math.round(start)}s` });
+    }
+    return out.length >= 2 ? out : [];
+  }
+  function renderChaptersHtml(ep) {
+    const chapters = chaptersForShowNote(ep);
+    if (!chapters.length) return "";
+    const items = chapters.map(
+      (ch) => `<button type="button" class="sn-chapters__item" data-sn-chapter="${ch.startSec}"><span class="sn-chapters__time">${escapeHtml(fmtSec(ch.startSec))}</span><span class="sn-chapters__title">${escapeHtml(ch.title)}</span></button>`
+    ).join("");
+    return `<details class="sn-chapters"><summary class="sn-chapters__summary">\u7AE0\u8282\uFF08${chapters.length}\uFF09</summary><div class="sn-chapters__list">${items}</div></details>`;
+  }
+  function isPlayingThisEpisode(ep) {
+    if (!ep) return false;
+    const playingId = currentSongId();
+    if (playingId == null) return false;
+    const sid = ep.songId != null && ep.songId !== "" ? Number(ep.songId) : null;
+    if (sid != null && Number.isFinite(sid) && Number(playingId) === sid) return true;
+    const snap = get();
+    const cur = snap && snap.current;
+    if (!cur) return false;
+    return !!(cur.feedUrl && cur.guid && episodeKey(cur.feedUrl, cur.guid) === episodeKey(ep.feedUrl, ep.guid));
+  }
+  function bindShownoteChapters(root, ep) {
+    if (!root || !ep) return;
+    root.querySelectorAll("[data-sn-chapter]").forEach((btn) => {
+      if (btn.dataset.bound === "1") return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const startSec = Number(btn.getAttribute("data-sn-chapter"));
+        if (!Number.isFinite(startSec) || startSec < 0) return;
+        if (isPlayingThisEpisode(ep)) {
+          seek(startSec).catch(() => {
+          });
+          closeShowNote();
+          return;
+        }
+        closeShowNote();
+        void playEpisode(episodePayload(ep), { startAtSec: startSec });
+      });
+    });
   }
   function paintShownoteBody(root, ep) {
     const snBody = root && root.querySelector ? root.querySelector("#snBody") : null;
@@ -4955,9 +5871,10 @@
     }
     const body = document.createElement("div");
     body.className = "sn-frame";
-    const html = `<div class="sn-head"><div class="sn-meta">${metaLineHtml(ep)}</div><div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div></div><div class="sn-body" id="snBody">` + renderShowNoteHtml(ep) + `</div>`;
+    const html = `<div class="sn-head"><div class="sn-meta">${metaLineHtml(ep)}</div><div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div></div>` + renderChaptersHtml(ep) + `<div class="sn-body" id="snBody">` + renderShowNoteHtml(ep) + `</div>`;
     body.innerHTML = html;
     bindShownoteChannel(body);
+    bindShownoteChapters(body, ep);
     const membership = queueOpts();
     const [playAct, queueAct, castAct, favAct] = shownoteFootActions(ep, {
       fromWaitlist,
@@ -5160,6 +6077,21 @@
         if (act === "queue") await toggleQueueMembership(ep, btn);
         else if (act === "cast") await castToSpeaker(ep.songId, { prepareIfMissing: ep });
         else if (act === "fav") await toggleFavorite(ep, null);
+        else if (act === "skip") {
+          const subId = resolveSubscriptionIdForEpisode(ep);
+          if (!subId) {
+            notify("\u8FD9\u4E00\u96C6\u627E\u4E0D\u5230\u6240\u5C5E\u9891\u9053\uFF0C\u65E0\u6CD5\u8BBE\u7F6E\u8DF3\u8FC7\u5934\u5C3E", "warn");
+            return;
+          }
+          const sub = (getData().subs || []).find((s) => s && String(s.id) === subId) || null;
+          openSkipEditorModal({
+            subscriptionId: subId,
+            showTitle: sub && sub.title || ep.showTitle || "",
+            skipIntroSec: sub && sub.skipIntroSec,
+            skipOutroSec: sub && sub.skipOutroSec,
+            positionSec: ep.positionSec != null ? ep.positionSec : null
+          });
+        }
       });
     });
   }
@@ -5168,6 +6100,20 @@
   var recentShown = 0;
   var recentError = null;
   var lastRecentPainted = [];
+  var recentLastSuccessAt = 0;
+  function setRecentLastSuccessAt(ms) {
+    const n = Number(ms);
+    recentLastSuccessAt = Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  function formatRecentIdleHint(ms = recentLastSuccessAt) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "\u8FD8\u6CA1\u6709\u6210\u529F\u5237\u65B0\u8BB0\u5F55";
+    return `\u4E0A\u6B21\u5237\u65B0 ${fmtTime(n)}`;
+  }
+  function paintRecentRefreshHint(busy) {
+    const hint = $("recentRefreshHint");
+    applyRefreshHint(hint, !!busy, null, formatRecentIdleHint());
+  }
   function recentListSignature(items) {
     if (!Array.isArray(items) || !items.length) return "empty";
     return items.map((ep) => {
@@ -5213,7 +6159,10 @@
   }
   function actionsFor(ep, idx) {
     return moreMenuHtml(
-      [{ key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` }],
+      [
+        { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
+        { key: "skip", label: "\u8DF3\u8FC7\u7247\u5934\u7247\u5C3E", iconName: "clock", attrs: `data-idx="${idx}"` }
+      ],
       "recent-" + idx
     );
   }
@@ -5494,6 +6443,8 @@
           await reloadRecent();
           await reloadSubs();
           markFeedSynced();
+          setRecentLastSuccessAt(Date.now());
+          paintRecentRefreshHint(false);
           setRecentListError(null);
           renderRecent();
         } catch (e) {
@@ -5513,18 +6464,33 @@
   }
   function bindRecentToolbar() {
     const btn = $("btnRecentRefresh");
-    const hint = $("recentRefreshHint");
     if (!btn) return;
+    const cached = loadUiCache();
+    if (cached && cached.feedSyncedAt) setRecentLastSuccessAt(cached.feedSyncedAt);
+    paintRecentRefreshHint(isFullRefreshBusy());
     onFeedRefreshState(() => {
       const busy = isFullRefreshBusy();
       applyRefreshButtonBusy(btn, busy);
-      applyRefreshHint(hint, busy);
+      paintRecentRefreshHint(busy);
     });
+    void (async () => {
+      try {
+        const status = await api.status();
+        const last = status && status.schedule && typeof status.schedule.lastSuccessAt === "number" ? status.schedule.lastSuccessAt : null;
+        if (last) {
+          setRecentLastSuccessAt(last);
+          if (!isFullRefreshBusy()) paintRecentRefreshHint(false);
+        }
+      } catch (_) {
+      }
+    })();
     btn.addEventListener("click", async () => {
       if (isFullRefreshBusy()) return;
       try {
         const r = await requestFeedRefresh({ quietBusy: false });
         if (r && r.noop) return;
+        setRecentLastSuccessAt(Date.now());
+        paintRecentRefreshHint(false);
         renderRecent();
       } catch (e) {
         if (isSkippedBusy(e)) {
@@ -6174,112 +7140,37 @@
   }
 
   // ui/lib/queueDrag.js
-  var FRONT_LOCKED_LABEL = "\u6B63\u5728\u64AD\u653E\uFF0C\u4E0D\u80FD\u62D6\u52A8\u6392\u5E8F";
-  var FRONT_CLAMPED_PLAYING = "\u6B63\u5728\u64AD\u653E\uFF0C\u5DF2\u6392\u5230\u4E0B\u4E00\u9996\u3002";
-  var FRONT_CLAMPED_PAUSED = "\u5F53\u524D\u4E00\u96C6\u4ECD\u5728\u7B2C\u4E00\u4F4D\uFF0C\u5DF2\u6392\u5230\u4E0B\u4E00\u9996\u3002";
   var FRONT_MOVED_TO_FIRST = "\u5DF2\u6392\u5230\u7B2C\u4E00\u4F4D";
-  function createFrontClampHint() {
-    let hinted = false;
-    return {
-      /** @returns {string|null} */
-      take(clamped, phase) {
-        if (!clamped || hinted) return null;
-        hinted = true;
-        return phase === "paused" ? FRONT_CLAMPED_PAUSED : FRONT_CLAMPED_PLAYING;
-      },
-      wasShown() {
-        return hinted;
-      },
-      reset() {
-        hinted = false;
-      }
-    };
-  }
-  function resolvePlayheadLock({
-    songIds,
-    currentSongId: currentSongId2,
-    phase,
-    podcastPlaylistId,
-    sourcePlaylistId
-  } = {}) {
-    const ids = (Array.isArray(songIds) ? songIds : []).map(Number).filter(Number.isFinite);
-    const cur = Number(currentSongId2);
-    const ph = phase || null;
-    if (ph !== "playing" && ph !== "paused") {
-      return { lockedSongId: null, needsRepair: false, phase: ph };
-    }
-    if (!Number.isFinite(cur) || cur <= 0) {
-      return { lockedSongId: null, needsRepair: false, phase: ph };
-    }
-    const want = Number(podcastPlaylistId);
-    const have = Number(sourcePlaylistId);
-    if (!Number.isFinite(want) || want <= 0) {
-      return { lockedSongId: null, needsRepair: false, phase: ph };
-    }
-    if (!Number.isFinite(have) || have !== want) {
-      return { lockedSongId: null, needsRepair: false, phase: ph };
-    }
-    const idx = ids.indexOf(cur);
-    if (idx < 0) {
-      return { lockedSongId: null, needsRepair: false, phase: ph };
-    }
-    return { lockedSongId: cur, needsRepair: idx !== 0, phase: ph };
-  }
-  function planPinSongToFront(ids, songId) {
-    const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Number.isFinite);
-    const id = Number(songId);
-    const from = list.indexOf(id);
-    if (from < 0 || from === 0) return null;
-    const next = list.slice();
-    next.splice(from, 1);
-    next.unshift(id);
-    return next;
-  }
-  function normalizeLockedId(lockedSongId) {
-    const locked = Number(lockedSongId);
-    return Number.isFinite(locked) && locked > 0 ? locked : null;
-  }
-  function canDragQueueRow(fromId, lockedSongId) {
-    const from = Number(fromId);
-    if (!Number.isFinite(from)) return false;
-    const locked = normalizeLockedId(lockedSongId);
-    return !(locked && from === locked);
-  }
-  function planReorderResult(ids, fromId, toId, lockedSongId) {
+  function planReorderResult(ids, fromId, toId, opts = null) {
     const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Number.isFinite);
     const from = Number(fromId);
     const to = Number(toId);
-    const locked = normalizeLockedId(lockedSongId);
     if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) {
-      return { next: null, clampedToNext: false, blocked: false };
-    }
-    if (locked && from === locked) {
-      return { next: null, clampedToNext: false, blocked: true };
+      return { next: null, blocked: false };
     }
     const fromIndex = list.indexOf(from);
     if (fromIndex < 0 || list.indexOf(to) < 0) {
-      return { next: null, clampedToNext: false, blocked: false };
+      return { next: null, blocked: false };
     }
+    const placeAfter = !!(opts && opts.placeAfter);
     const next = list.slice();
     const [moved] = next.splice(fromIndex, 1);
     let insertAt = next.indexOf(to);
-    if (insertAt < 0) return { next: null, clampedToNext: false, blocked: false };
-    let clampedToNext = false;
-    if (locked) {
-      if (to === locked) {
-        insertAt = Math.min(Math.max(1, next.indexOf(locked) + 1), next.length);
-        clampedToNext = true;
-      }
-      if (insertAt < 1) {
-        insertAt = Math.min(1, next.length);
-        clampedToNext = true;
-      }
-    }
+    if (insertAt < 0) return { next: null, blocked: false };
+    if (placeAfter) insertAt += 1;
     next.splice(insertAt, 0, moved);
     if (next.length === list.length && next.every((id, i) => id === list[i])) {
-      return { next: null, clampedToNext, blocked: false };
+      return { next: null, blocked: false };
     }
-    return { next, clampedToNext, blocked: false };
+    return { next, blocked: false };
+  }
+  function placeAfterFromClientY(rowTop, rowBottom, clientY) {
+    const top = Number(rowTop);
+    const bottom = Number(rowBottom);
+    const y = Number(clientY);
+    if (!Number.isFinite(top) || !Number.isFinite(bottom) || !Number.isFinite(y)) return false;
+    if (!(bottom > top)) return false;
+    return y > top + (bottom - top) / 2;
   }
   function useHtml5RowDrag({ pointerFine = false, mobile = false } = {}) {
     return !!pointerFine && !mobile;
@@ -6313,7 +7204,7 @@
       y: (Number(y) || 0) - (Number(startY) || 0) + (Number(scrollDelta) || 0)
     };
   }
-  function targetIndexForCenter(slots, fromId, centerY, lockedSongId) {
+  function targetIndexForCenter(slots, fromId, centerY) {
     const list = Array.isArray(slots) ? slots : [];
     const fromIndex = list.findIndex((s) => s.id === Number(fromId));
     if (fromIndex < 0 || !Number.isFinite(centerY)) return Math.max(0, fromIndex);
@@ -6322,18 +7213,14 @@
       if (s.id === Number(fromId)) continue;
       if (centerY > s.top + s.height / 2) insert += 1;
     }
-    if (normalizeLockedId(lockedSongId) && insert < 1) insert = 1;
     return insert;
   }
-  function planReorderToIndex(ids, fromId, toIndex, lockedSongId) {
+  function planReorderToIndex(ids, fromId, toIndex) {
     const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Number.isFinite);
     const from = Number(fromId);
     const fromIndex = list.indexOf(from);
     if (fromIndex < 0) return null;
-    const locked = normalizeLockedId(lockedSongId);
-    if (locked && from === locked) return null;
-    let dest = clamp(Math.round(Number(toIndex)), 0, Math.max(0, list.length - 1));
-    if (locked && dest < 1) dest = Math.min(1, Math.max(0, list.length - 1));
+    const dest = clamp(Math.round(Number(toIndex)), 0, Math.max(0, list.length - 1));
     if (dest === fromIndex) return null;
     const next = list.slice();
     const [moved] = next.splice(fromIndex, 1);
@@ -6379,24 +7266,20 @@
     x,
     y,
     maxX = 56,
-    scrollDelta = 0,
-    lockedSongId
+    scrollDelta = 0
   } = {}) {
     const follow = followTranslate(startX, startY, x, y, { maxX, scrollDelta });
     const from = (Array.isArray(slots) ? slots : []).find((s) => s.id === Number(fromId));
     const centerY = from ? from.top + from.height / 2 + follow.y : Number(y) || 0;
-    const rawIndex = targetIndexForCenter(slots, fromId, centerY);
-    const toIndex = targetIndexForCenter(slots, fromId, centerY, lockedSongId);
-    const clampedToNext = !!(normalizeLockedId(lockedSongId) && rawIndex < 1 && toIndex >= 1);
+    const toIndex = targetIndexForCenter(slots, fromId, centerY);
     const shifts = shiftMapForMove(slots, fromId, toIndex);
     const settle = settleTranslate(slots, fromId, toIndex);
     const nextIds = planReorderToIndex(
       (Array.isArray(slots) ? slots : []).map((s) => s.id),
       fromId,
-      toIndex,
-      lockedSongId
+      toIndex
     );
-    return { fromId: Number(fromId), follow, toIndex, shifts, settle, nextIds, clampedToNext };
+    return { fromId: Number(fromId), follow, toIndex, shifts, settle, nextIds };
   }
   function autoScrollDelta({
     pointerY,
@@ -6428,32 +7311,6 @@
   function settleDurationMs(reducedMotion) {
     return reducedMotion ? 0 : 180;
   }
-  function planPinToFrontMotion(slots, songId) {
-    const list = Array.isArray(slots) ? slots : [];
-    const fromId = Number(songId);
-    const fromIndex = list.findIndex((s) => s.id === fromId);
-    if (fromIndex < 0) return { kind: "insert", fromId, fromIndex: -1, toIndex: 0 };
-    if (fromIndex === 0) {
-      return {
-        kind: "already-first",
-        fromId,
-        fromIndex: 0,
-        toIndex: 0,
-        follow: { x: 0, y: 0 },
-        shifts: [],
-        settle: { x: 0, y: 0 }
-      };
-    }
-    return {
-      kind: "move",
-      fromId,
-      fromIndex,
-      toIndex: 0,
-      follow: { x: 0, y: 0 },
-      shifts: shiftMapForMove(list, fromId, 0),
-      settle: settleTranslate(list, fromId, 0)
-    };
-  }
   function createQueuePointerDrag(opts = {}) {
     const threshold = Number.isFinite(Number(opts.threshold)) ? Number(opts.threshold) : 8;
     let session = null;
@@ -6468,7 +7325,6 @@
     }
     function motionAt(x, y) {
       if (!session) return null;
-      const locked = typeof opts.getLockedSongId === "function" ? opts.getLockedSongId() : opts.lockedSongId;
       return planPointerMotion({
         slots: currentSlots(),
         fromId: session.fromId,
@@ -6477,8 +7333,7 @@
         x,
         y,
         maxX: opts.maxX,
-        scrollDelta: scrollTopNow() - restScrollTop,
-        lockedSongId: locked
+        scrollDelta: scrollTopNow() - restScrollTop
       });
     }
     function clear(info) {
@@ -6495,8 +7350,6 @@
       onPointerDown(ev, fromId) {
         const id = Number(fromId);
         if (!Number.isFinite(id) || !ev) return;
-        const locked = typeof opts.getLockedSongId === "function" ? opts.getLockedSongId() : opts.lockedSongId;
-        if (!canDragQueueRow(id, locked)) return;
         session = {
           fromId: id,
           pointerId: ev.pointerId,
@@ -6552,53 +7405,13 @@
   var selectState2 = { mode: false, ids: /* @__PURE__ */ new Set() };
   var dragId = null;
   var pointerDrag = null;
-  var frontClampHint = createFrontClampHint();
-  var playheadRepairInFlight = false;
-  function resolveCurrentPlayhead() {
-    const data2 = getData();
-    const songs = data2.queueSongs || [];
-    const meta = data2.queueMeta;
-    const snap = get();
-    return resolvePlayheadLock({
-      songIds: songs.map((s) => s && s.id),
-      currentSongId: currentSongId(snap),
-      phase: snap && snap.phase,
-      podcastPlaylistId: meta && meta.playlistId,
-      sourcePlaylistId: snap && snap.sourcePlaylistId
-    });
-  }
-  function currentFrontLock() {
-    return resolveCurrentPlayhead().lockedSongId;
-  }
-  function maybeHintFrontClamp(clamped) {
-    const phase = resolveCurrentPlayhead().phase;
-    const msg = frontClampHint.take(clamped, phase);
-    if (msg) notify(msg, "warn");
-  }
   function maybeHintMovedToFirst(beforeIds, nextIds, fromId) {
-    if (currentFrontLock()) return;
     const from = Number(fromId);
     const before = (Array.isArray(beforeIds) ? beforeIds : []).map(Number);
     const next = (Array.isArray(nextIds) ? nextIds : []).map(Number);
     if (!Number.isFinite(from) || !next.length) return;
     if (next[0] === from && before[0] !== from) {
       notify(FRONT_MOVED_TO_FIRST, "ok");
-    }
-  }
-  async function maybeRepairPlayheadOrder() {
-    if (playheadRepairInFlight) return;
-    if (pointerDrag && pointerDrag.isActive()) return;
-    const resolved = resolveCurrentPlayhead();
-    if (!resolved.needsRepair || resolved.lockedSongId == null) return;
-    const ids = (getData().queueSongs || []).map((s) => s && s.id);
-    const next = planPinSongToFront(ids, resolved.lockedSongId);
-    if (!next) return;
-    playheadRepairInFlight = true;
-    try {
-      await reorderQueue(next);
-    } catch (_) {
-    } finally {
-      playheadRepairInFlight = false;
     }
   }
   function isMobile() {
@@ -6652,7 +7465,7 @@
         s && s.pending ? "1" : "0",
         s && s.favorited ? "1" : "0",
         s && s.title || "",
-        s && (s.artist || s.album) || "",
+        s && (s.album || s.artist) || "",
         s && (s.coverUrl || s.cover_url) || ""
       ].join("	")
     ).join("\n");
@@ -6679,14 +7492,9 @@
   function leadHtmlFor(s) {
     const pending = !!s.pending;
     const selected = selectState2.ids.has(s.id);
-    const lockedId = currentFrontLock();
-    const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
     if (pending) return `<span class="q-pending-lead" aria-hidden="true"></span>`;
     if (selectState2.mode) {
       return `<input type="checkbox" class="sel-box" data-sel="${s.id}" ${selected ? "checked" : ""} aria-label="\u9009\u62E9" />`;
-    }
-    if (frontLocked) {
-      return `<span class="drag-handle drag-handle--locked" title="${FRONT_LOCKED_LABEL}" aria-label="${FRONT_LOCKED_LABEL}">${icon("gripVertical", 16)}</span>`;
     }
     return `<span class="drag-handle" title="\u62D6\u62FD\u6392\u5E8F" aria-hidden="true">${icon("gripVertical", 16)}</span>`;
   }
@@ -6702,6 +7510,7 @@
           attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`
         },
         { key: "cast", label: "\u6295\u653E\u5230\u97F3\u7BB1", iconName: "speaker", attrs: `data-idx="${idx}"` },
+        { key: "skip", label: "\u8DF3\u8FC7\u7247\u5934\u7247\u5C3E", iconName: "clock", attrs: `data-idx="${idx}"` },
         {
           key: "remove",
           label: "\u79FB\u51FA\u5217\u8868",
@@ -6715,22 +7524,22 @@
   }
   function queueSongHtml(s, idx) {
     const pending = !!s.pending;
-    const lockedId = currentFrontLock();
-    const frontLocked = !pending && lockedId != null && Number(s.id) === Number(lockedId);
     return episodeRowHtml(
       {
         ...s,
         songId: s.id,
         durationSec: s.duration,
-        showTitle: s.artist || s.album || "",
+        // album = channel title; artist = author (host music fields).
+        showTitle: s.album || s.artist || "",
         progress: s.progress || null
       },
       idx,
       {
         showDate: false,
-        extraClass: frontLocked ? "q-row is-front-locked" : "q-row",
+        extraClass: "q-row",
         pending,
         fromWaitlist: true,
+        channelLink: !!(s && s.subscriptionId),
         leadHtml: leadHtmlFor(s),
         actions: [],
         moreHtml: moreHtmlFor(s, idx)
@@ -6853,18 +7662,18 @@
     return "ok";
   }
   function applyQueueDom(box, songs) {
-    const byId = /* @__PURE__ */ new Map();
+    const byId2 = /* @__PURE__ */ new Map();
     box.querySelectorAll("[data-row]").forEach((row) => {
       const id = row.getAttribute("data-song-id");
-      if (id) byId.set(id, row);
+      if (id) byId2.set(id, row);
     });
     box.querySelectorAll(":scope > .empty").forEach((el2) => el2.remove());
     const nextRows = [];
     songs.forEach((s, idx) => {
       const id = songDomId(s);
-      let row = id ? byId.get(id) : null;
+      let row = id ? byId2.get(id) : null;
       if (row) {
-        byId.delete(id);
+        byId2.delete(id);
         if (patchQueueRowChrome(row, s, idx) === "replace") {
           const next = htmlToRow(queueSongHtml(s, idx));
           row.replaceWith(next);
@@ -6875,7 +7684,7 @@
         nextRows.push(htmlToRow(queueSongHtml(s, idx)));
       }
     });
-    byId.forEach((row) => row.remove());
+    byId2.forEach((row) => row.remove());
     const scrollTop = box.scrollTop;
     const frag = document.createDocumentFragment();
     nextRows.forEach((row) => {
@@ -6887,23 +7696,20 @@
   function finishQueuePaint(box, songs) {
     if (selectState2.mode) {
       box.querySelectorAll("[data-row]").forEach((row) => bindSelectRow(row));
-      syncQueueFrontLock();
       syncSelectUi();
       return;
     }
     bindRowInteractions(box, songs, queueRowHandlers());
     wireDragAndDrop(box);
-    syncQueueFrontLock();
     syncSelectUi();
   }
   function renderQueue() {
     if (pointerDrag && pointerDrag.isActive()) return;
     const data2 = getData();
     const songs = data2.queueSongs || [];
-    const meta = data2.queueMeta;
     const metaEl = $("queueMeta");
     if (metaEl) {
-      metaEl.textContent = meta ? `${meta.playlistName} \xB7 ${songs.length} \u9996` : "\u56FA\u5B9A\u5BBF\u4E3B\u6B4C\u5355";
+      metaEl.textContent = `${songs.length} \u96C6`;
     }
     const box = $("queueList");
     if (!box) return;
@@ -6911,7 +7717,6 @@
     if (replaceBtn) replaceBtn.disabled = !songs.length;
     const sig = queueListSignature(songs, { selectMode: selectState2.mode });
     if (box.dataset.renderSig === sig) {
-      syncQueueFrontLock();
       syncSelectUi();
       return;
     }
@@ -6957,18 +7762,9 @@
         "drag-over",
         "is-lifted",
         "is-shifting",
-        "is-settling",
-        "is-drop-after-front"
+        "is-settling"
       );
       row.style.transform = "";
-    });
-  }
-  function markDropAfterFront(box, on) {
-    const songs = getData().queueSongs || [];
-    const second = songs[1];
-    box.querySelectorAll("[data-row]").forEach((row) => {
-      const id = Number(row.getAttribute("data-song-id"));
-      row.classList.toggle("is-drop-after-front", !!(on && second && id === Number(second.id)));
     });
   }
   function rowBoxes(box) {
@@ -6990,7 +7786,6 @@
   function paintPointerMotion(box, fromId, motion, settling) {
     if (!motion) return;
     const shifts = motion.shifts || [];
-    markDropAfterFront(box, !!(motion.clampedToNext || currentFrontLock() && motion.toIndex === 1));
     box.querySelectorAll("[data-row]").forEach((row) => {
       const id = Number(row.getAttribute("data-song-id"));
       if (id === fromId) {
@@ -7064,9 +7859,7 @@
         getRows: () => rowBoxes(box),
         getScrollTop: () => box.scrollTop,
         threshold: 8,
-        getLockedSongId: currentFrontLock,
         onDragStart(fromId) {
-          frontClampHint.reset();
           const row = box.querySelector('[data-song-id="' + fromId + '"]');
           if (row) row.classList.add("is-lifted");
           tickAutoScroll2();
@@ -7084,7 +7877,6 @@
           if (lifted) lifted.getBoundingClientRect();
           paintPointerMotion(box, motion.fromId, motion, true);
           await waitForRowSettle(lifted, reduced);
-          maybeHintFrontClamp(motion && motion.clampedToNext);
         },
         onDragEnd(info) {
           stopAutoScroll2();
@@ -7128,31 +7920,21 @@
     box.querySelectorAll("[data-row]").forEach((row) => {
       if (row.dataset.dragBound === "1") return;
       row.dataset.dragBound = "1";
-      const lockedNow = () => {
-        const songId = Number(row.getAttribute("data-song-id"));
-        const lockedId = currentFrontLock();
-        return lockedId != null && songId === Number(lockedId);
-      };
-      row.setAttribute("draggable", lockedNow() ? "false" : "true");
-      row.draggable = !lockedNow();
+      row.setAttribute("draggable", "true");
+      row.draggable = true;
       row.querySelectorAll(".actions-row, button, a, input").forEach((el2) => {
         el2.addEventListener("mousedown", () => {
           row.draggable = false;
         });
         el2.addEventListener("mouseup", () => {
-          if (!lockedNow()) row.draggable = true;
+          row.draggable = true;
         });
         el2.addEventListener("mouseleave", () => {
-          if (!lockedNow()) row.draggable = true;
+          row.draggable = true;
         });
       });
       row.addEventListener("dragstart", (ev) => {
         const songId = Number(row.getAttribute("data-song-id"));
-        if (lockedNow()) {
-          ev.preventDefault();
-          return;
-        }
-        frontClampHint.reset();
         dragId = songId;
         row.classList.add("dragging");
         try {
@@ -7163,37 +7945,29 @@
       });
       row.addEventListener("dragend", () => {
         row.classList.remove("dragging");
-        if (!lockedNow()) row.draggable = true;
+        row.draggable = true;
         box.querySelectorAll(".drag-over").forEach((el2) => el2.classList.remove("drag-over"));
-        markDropAfterFront(box, false);
         dragId = null;
       });
       row.addEventListener("dragover", (ev) => {
         ev.preventDefault();
-        const overLocked = lockedNow();
-        if (overLocked) {
-          row.classList.remove("drag-over");
-          markDropAfterFront(box, true);
-        } else {
-          markDropAfterFront(box, false);
-          row.classList.add("drag-over");
-        }
+        row.classList.add("drag-over");
         try {
-          ev.dataTransfer.dropEffect = overLocked ? "none" : "move";
+          ev.dataTransfer.dropEffect = "move";
         } catch (_) {
         }
       });
       row.addEventListener("dragleave", () => {
         row.classList.remove("drag-over");
-        if (lockedNow()) markDropAfterFront(box, false);
       });
       row.addEventListener("drop", async (ev) => {
         ev.preventDefault();
         row.classList.remove("drag-over");
-        markDropAfterFront(box, false);
         const toId = Number(row.getAttribute("data-song-id"));
         const fromId = dragId != null ? dragId : Number(ev.dataTransfer.getData("text/plain"));
-        await applyOrder(fromId, toId);
+        const rect = row.getBoundingClientRect();
+        const placeAfter = placeAfterFromClientY(rect.top, rect.bottom, ev.clientY);
+        await applyOrder(fromId, toId, { placeAfter });
       });
     });
   }
@@ -7212,111 +7986,36 @@
       wirePointerReorder(box);
     }
   }
-  async function applyOrder(fromId, toId) {
+  async function applyOrder(fromId, toId, opts = null) {
     const ids = (getData().queueSongs || []).map((s) => s.id);
-    const result = planReorderResult(ids, fromId, toId, currentFrontLock());
+    const result = planReorderResult(ids, fromId, toId, opts);
     if (result.blocked) return;
-    maybeHintFrontClamp(result.clampedToNext);
     if (!result.next) return;
     maybeHintMovedToFirst(ids, result.next, fromId);
     await reorderQueue(result.next);
   }
   async function applyOrderIds(nextIds) {
     const before = (getData().queueSongs || []).map((s) => s.id);
-    let next = (Array.isArray(nextIds) ? nextIds : []).map(Number).filter(Number.isFinite);
+    const next = (Array.isArray(nextIds) ? nextIds : []).map(Number).filter(Number.isFinite);
     if (!next.length) return;
-    const locked = currentFrontLock();
-    if (locked && next[0] !== locked) {
-      const seen = /* @__PURE__ */ new Set();
-      const fixed = [];
-      for (const id of [locked, ...next]) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        fixed.push(id);
-      }
-      next = fixed;
-      maybeHintFrontClamp(true);
-    } else {
-      maybeHintMovedToFirst(before, next, next[0]);
-    }
+    maybeHintMovedToFirst(before, next, next[0]);
     await reorderQueue(next);
   }
-  function scrollQueueListToTop() {
-    const box = $("queueList");
-    if (box) box.scrollTop = 0;
-  }
-  function flashPinnedRow(songId) {
-    const box = $("queueList");
-    if (!box) return;
-    const row = box.querySelector('[data-song-id="' + Number(songId) + '"]') || box.querySelector("[data-row]");
-    if (!row) return;
-    row.classList.remove("is-pin-flash");
-    void row.offsetWidth;
-    row.classList.add("is-pin-flash");
-  }
-  async function animatePinToFront(songId) {
+  function flashPlayingRow(songId) {
     const box = $("queueList");
     if (!box) return;
     const id = Number(songId);
     const row = Number.isFinite(id) ? box.querySelector('[data-song-id="' + id + '"]') : null;
     if (!row) return;
-    const reduced = prefersReducedMotion();
-    const slots = rowSlotsFromBoxes(rowBoxes(box));
-    const motion = planPinToFrontMotion(slots, id);
-    if (motion.kind !== "move") return;
-    row.classList.add("is-lifted");
-    paintPointerMotion(box, id, motion, false);
-    row.getBoundingClientRect();
-    paintPointerMotion(box, id, motion, true);
-    await waitForRowSettle(row, reduced);
-    clearDragMarks(box);
-  }
-  function syncQueueFrontLock() {
-    const box = $("queueList");
-    if (!box || pointerDrag && pointerDrag.isActive()) return;
-    const lockedId = currentFrontLock();
-    const html5 = useHtml5RowDrag({
-      pointerFine: window.matchMedia("(pointer: fine)").matches,
-      mobile: isMobile()
-    });
-    box.querySelectorAll("[data-row]").forEach((row) => {
-      const songId = Number(row.getAttribute("data-song-id"));
-      const locked = lockedId != null && songId === Number(lockedId);
-      row.classList.toggle("is-front-locked", locked);
-      if (html5) {
-        row.setAttribute("draggable", locked ? "false" : "true");
-        row.draggable = !locked;
-      }
-      const handle = row.querySelector(".drag-handle");
-      if (!handle) return;
-      handle.classList.toggle("drag-handle--locked", locked);
-      if (locked) {
-        handle.setAttribute("title", FRONT_LOCKED_LABEL);
-        handle.setAttribute("aria-label", FRONT_LOCKED_LABEL);
-        handle.removeAttribute("aria-hidden");
-      } else {
-        handle.setAttribute("title", "\u62D6\u62FD\u6392\u5E8F");
-        handle.setAttribute("aria-hidden", "true");
-        handle.removeAttribute("aria-label");
-      }
-    });
+    row.classList.remove("is-pin-flash");
+    void row.offsetWidth;
+    row.classList.add("is-pin-flash");
   }
   function bindQueuePanel() {
     onQueueViewChange(() => renderQueue());
-    onChange(() => {
-      syncQueueFrontLock();
-      void maybeRepairPlayheadOrder();
-    });
     onEnsureQueueVisible(() => setQueueOpen(true));
-    setQueuePinRunner(async (phase, songId) => {
-      if (phase === "before") {
-        await animatePinToFront(songId);
-        return;
-      }
-      if (phase === "after") {
-        scrollQueueListToTop();
-        flashPinnedRow(songId);
-      }
+    setQueueAfterPlayRunner((songId) => {
+      flashPlayingRow(songId);
     });
     const panel = $("queuePanel");
     const backdrop = $("queueBackdrop");
@@ -7345,6 +8044,7 @@
           if (act === "select") setSelectMode(!selectState2.mode);
           else if (act === "remove-played") await removePlayed();
           else if (act === "cast-all") await castQueueToSpeaker();
+          else if (act === "adopt-host-order") await adoptHostPlaybackOrder();
           else if (act === "refresh") {
             renderQueue();
             await reloadQueue();
@@ -7390,8 +8090,64 @@
     );
   }
 
+  // ui/lib/about.js
+  var INJECTED_VERSION = true ? String("0.7.0") : "";
+  var INJECTED_HOMEPAGE = true ? String("https://github.com/viazure/songloft-plugin-podcast") : "";
+  var PLUGIN_VERSION = INJECTED_VERSION || "dev";
+  var PLUGIN_HOMEPAGE = INJECTED_HOMEPAGE || "https://github.com/viazure/songloft-plugin-podcast";
+  var REPO_URL = PLUGIN_HOMEPAGE;
+  var FEEDBACK_URL = `${REPO_URL}/issues`;
+  function versionLabel(version = PLUGIN_VERSION) {
+    const v = String(version || "").trim();
+    if (!v) return "v?";
+    return v.startsWith("v") ? v : `v${v}`;
+  }
+
   // ui/views/settings.js
   var selectedDeviceId = "";
+  async function openExternal(url) {
+    try {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (win) return "window";
+    } catch (_) {
+    }
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      const copied2 = await copyText(url);
+      return copied2 ? "maybe" : "failed";
+    } catch (_) {
+    }
+    const copied = await copyText(url);
+    return copied ? "copied" : "failed";
+  }
+  function paintAbout() {
+    const versionEl = $("pluginVersion");
+    if (versionEl) versionEl.textContent = versionLabel();
+    const bindOpen = (el2, url, label) => {
+      if (!el2 || el2.dataset.bound === "1") return;
+      el2.dataset.bound = "1";
+      el2.addEventListener("click", async () => {
+        const how = await openExternal(url);
+        if (how === "maybe") {
+          notify(`\u5DF2\u5C1D\u8BD5\u6253\u5F00${label}\uFF1B\u5982\u679C\u6CA1\u5F39\u51FA\uFF0C\u94FE\u63A5\u5DF2\u590D\u5236\uFF0C\u53EF\u7C98\u8D34\u5230\u6D4F\u89C8\u5668`, "muted");
+        } else if (how === "copied") {
+          notify(`\u6CA1\u80FD\u81EA\u52A8\u6253\u5F00\uFF0C${label}\u94FE\u63A5\u5DF2\u590D\u5236\uFF0C\u7C98\u8D34\u5230\u6D4F\u89C8\u5668\u5373\u53EF`, "warn");
+        } else if (how === "failed") {
+          notify(`\u6CA1\u80FD\u6253\u5F00\uFF0C\u8BF7\u624B\u52A8\u8BBF\u95EE\uFF1A${url}`, "err");
+        }
+      });
+    };
+    bindOpen($("btnFeedback"), FEEDBACK_URL, "\u53CD\u9988");
+    bindOpen($("btnRepo"), REPO_URL, "\u4ED3\u5E93");
+    bindOpen($("pluginVersion"), REPO_URL, "\u4ED3\u5E93");
+  }
   async function loadSettings() {
     try {
       const r = await api.settings();
@@ -7413,7 +8169,15 @@
       }
       const meta = $("scheduleMeta");
       if (meta) {
-        meta.textContent = "\u4E0B\u6B21\uFF1A" + (r.scheduleNextDueAt ? fmtTime(r.scheduleNextDueAt) : "\u2014");
+        const last = r.scheduleLastSuccessAt ? fmtTime(r.scheduleLastSuccessAt) : "\u2014";
+        const next = r.scheduleNextDueAt ? fmtTime(r.scheduleNextDueAt) : "\u2014";
+        meta.textContent = `\u4E0A\u6B21\uFF1A${last} \xB7 \u4E0B\u6B21\uFF1A${next}`;
+      }
+      const removeFinished = $("removeFinishedFromQueue");
+      if (removeFinished) {
+        const on = r.removeFinishedFromQueue !== false;
+        removeFinished.checked = on;
+        removeFinished.setAttribute("aria-checked", on ? "true" : "false");
       }
     } catch (_) {
     }
@@ -7487,6 +8251,26 @@
         }
       });
     }
+    const removeFinished = $("removeFinishedFromQueue");
+    if (removeFinished && removeFinished.dataset.bound !== "1") {
+      removeFinished.dataset.bound = "1";
+      removeFinished.addEventListener("change", async () => {
+        const next = !!removeFinished.checked;
+        removeFinished.setAttribute("aria-checked", next ? "true" : "false");
+        try {
+          const r = await api.saveSettings({ removeFinishedFromQueue: next });
+          const saved = r && r.removeFinishedFromQueue !== void 0 ? r.removeFinishedFromQueue !== false : next;
+          removeFinished.checked = saved;
+          removeFinished.setAttribute("aria-checked", saved ? "true" : "false");
+          patch({ settings: { ...getData().settings || {}, removeFinishedFromQueue: saved } });
+          notify(saved ? "\u542C\u5B8C\u4E00\u96C6\u4F1A\u4ECE\u300C\u64AD\u5BA2\u300D\u5217\u8868\u79FB\u9664" : "\u542C\u5B8C\u4E0D\u518D\u81EA\u52A8\u79FB\u9664\uFF0C\u9700\u624B\u52A8\u6E05\u7406", "ok");
+        } catch (e) {
+          removeFinished.checked = !next;
+          removeFinished.setAttribute("aria-checked", !next ? "true" : "false");
+          notify(`\u4FDD\u5B58\u5931\u8D25\uFF1A${String(e && e.message || e)}`, "err");
+        }
+      });
+    }
     const saveIndex = $("btnSaveIndex");
     if (saveIndex) {
       saveIndex.addEventListener("click", async () => {
@@ -7552,6 +8336,7 @@
     }
     const reloadLog = $("btnReloadLog");
     if (reloadLog) reloadLog.addEventListener("click", () => loadLog());
+    paintAbout();
   }
 
   // ui/lib/episodeMeta.js
@@ -8378,6 +9163,7 @@
     });
     const caps2 = await getCapabilities();
     setCapabilities(caps2);
+    await loadSettings();
     if (caps2.available && caps2.hasPlayer) {
       startProgressTracking();
       try {

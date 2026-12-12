@@ -69,6 +69,10 @@ export type MergeEpisodeIndexResult = {
 
 function preferEpisode<T extends EpisodeSummary>(incoming: T, existing: T | undefined): T {
   if (!existing) return incoming;
+  const incomingChapters =
+    Array.isArray(incoming.chapters) && incoming.chapters.length ? incoming.chapters : null;
+  const existingChapters =
+    Array.isArray(existing.chapters) && existing.chapters.length ? existing.chapters : null;
   return {
     ...incoming,
     songId: typeof incoming.songId === "number" ? incoming.songId : existing.songId,
@@ -78,6 +82,8 @@ function preferEpisode<T extends EpisodeSummary>(incoming: T, existing: T | unde
         ? incoming.durationSec
         : existing.durationSec,
     description: incoming.description || existing.description,
+    // Keep previously parsed chapters when this refresh has none.
+    chapters: incomingChapters || existingChapters || undefined,
   };
 }
 

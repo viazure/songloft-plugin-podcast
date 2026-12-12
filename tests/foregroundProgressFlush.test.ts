@@ -104,6 +104,7 @@ describe("foreground progress flush (visibility + timer)", () => {
         },
       ],
       queueMeta: { playlistId: 8, playlistName: "播客" },
+      settings: {},
     });
     Playback.setPhase("idle", {
       current: null,
@@ -304,7 +305,7 @@ describe("foreground progress flush (visibility + timer)", () => {
     expect(completed.length).toBeGreaterThan(0);
   });
 
-  it("ended marks completed and keeps the playlist row", async () => {
+  it("ended marks completed and, by default, removes the row from「播客」", async () => {
     let listener: ((st: Record<string, unknown>) => void) | null = null;
     host.onStateChange.mockImplementation((fn: (st: Record<string, unknown>) => void) => {
       listener = fn;
@@ -332,14 +333,46 @@ describe("foreground progress flush (visibility + timer)", () => {
       queue: [11, 12],
     });
     await Promise.resolve();
-    expect(api.queueRemove).not.toHaveBeenCalled();
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12]);
-    expect(getData().queueSongs[0].progress?.completed).toBe(true);
+    await vi.waitFor(() => expect(api.queueRemove).toHaveBeenCalledWith([11]));
+    // The finished row leaves the list; the next episode stays put.
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).not.toContain(11);
     const completed = api.saveProgress.mock.calls.filter((c) => c[0]?.completed === true);
     expect(completed.length).toBeGreaterThan(0);
   });
 
-  it("near-end track change marks completed without dropping the previous row", async () => {
+  it("keeps the row when「播完后从列表移除」is turned off", async () => {
+    patch({ settings: { removeFinishedFromQueue: false } });
+    let listener: ((st: Record<string, unknown>) => void) | null = null;
+    host.onStateChange.mockImplementation((fn: (st: Record<string, unknown>) => void) => {
+      listener = fn;
+      return () => {};
+    });
+    Playback.setPhase("playing", {
+      current: {
+        songId: 11,
+        feedUrl: "https://ex/a",
+        guid: "agili",
+        title: "Agili",
+        durationSec: 994,
+      },
+      hostSongId: 11,
+      positionSec: 992,
+      durationSec: 994,
+    });
+    stopTracking = startProgressTracking();
+    listener!({
+      is_playing: false,
+      current_song: { id: 11, title: "Agili" },
+      current_time: 994,
+      duration: 994,
+      queue: [11, 12],
+    });
+    await Promise.resolve();
+    expect(api.queueRemove).not.toHaveBeenCalled();
+    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12]);
+  });
+
+  it("near-end track change marks completed and removes the finished row", async () => {
     Playback.setPhase("playing", {
       current: {
         songId: 11,
@@ -362,8 +395,7 @@ describe("foreground progress flush (visibility + timer)", () => {
 
     await resyncProgressFromHost();
 
-    expect(api.queueRemove).not.toHaveBeenCalled();
-    expect(getData().queueSongs.map((s: { id: number }) => s.id)).toEqual([11, 12]);
+    await vi.waitFor(() => expect(api.queueRemove).toHaveBeenCalledWith([11]));
     const completedPrev = api.saveProgress.mock.calls.filter(
       (c) => c[0]?.guid === "agili" && c[0]?.completed === true
     );

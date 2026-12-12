@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   appendPendingSong,
-  pinQueueSongsLocally,
   createQueueWriteTracker,
   hasPendingSong,
   isPendingQueueSong,
@@ -174,20 +173,10 @@ describe("pending add placeholder", () => {
   });
 });
 
-describe("pinQueueSongsLocally", () => {
-  it("moves an existing row to the front and keeps the rest", () => {
-    expect(pinQueueSongsLocally(SONGS, [2, 1, 3], null).map((s) => s.id)).toEqual([2, 1, 3]);
-  });
-
-  it("inserts a missing target at the front using episode metadata", () => {
-    const next = pinQueueSongsLocally(SONGS, [9, 1, 2, 3], { title: "new", showTitle: "Show" });
-    expect(next.map((s) => s.id)).toEqual([9, 1, 2, 3]);
-    expect(next[0].title).toBe("new");
-    expect(next[0].artist).toBe("Show");
-  });
-
-  it("does not drop local rows that the server id list omitted", () => {
-    const next = pinQueueSongsLocally(SONGS, [3, 1], null);
-    expect(next.map((s) => s.id)).toEqual([3, 1, 2]);
+describe("reorderSongs keeps unrelated rows", () => {
+  it("applies a saved-order list and keeps rows the list did not mention", () => {
+    expect(reorderSongs(SONGS, [2, 1, 3]).map((s) => s.id)).toEqual([2, 1, 3]);
+    expect(reorderSongs(SONGS, [3, 1]).map((s) => s.id)).toEqual([3, 1, 2]);
+    expect(reorderSongs(SONGS, []).map((s) => s.id)).toEqual([1, 2, 3]);
   });
 });

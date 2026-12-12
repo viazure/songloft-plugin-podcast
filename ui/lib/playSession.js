@@ -1,11 +1,18 @@
 /**
  * Decide how to start client playback from the host's authoritative getState.
  *
- * The「播客」playlist is the playback queue, so a play always targets row 0 of
- * that order. Session identity comes only from current_song.id, current_time,
- * is_playing, queue, current_index, and source_playlist_id (snake_case, with
- * camelCase fallbacks). Matching intended ids, a local songId, or a generation
- * is not enough to treat the host session as ours.
+ * Authority: persisted「播客」order is the source of truth. The host live queue
+ * is a playback projection we mirror outbound (add / silent reshape). Host
+ * reorder stays session-local unless the user explicitly adopts it
+ * (`planAdoptHostOrder`). Automatic host→podcast write-back is rejected:
+ * the host queue is shared, and reorder has no dedicated event.
+ *
+ * 「播客」keeps its saved order: a play starts from the target's own row
+ * (startIndex), never by rewriting the list. Session identity comes only from
+ * current_song.id, current_time, is_playing, queue, current_index, and
+ * source_playlist_id (snake_case, with camelCase fallbacks). Matching intended
+ * ids, a local songId, or a generation is not enough to treat the host session
+ * as ours.
  */
 
 function pickNumber(...values) {
@@ -86,10 +93,45 @@ export function readHostPlayback(state) {
   };
 }
 
-export const REPLACE_PLAYBACK_TITLE = "替换当前播放？";
+export const REPLACE_PLAYBACK_TITLE = "要切换播放吗？";
 export const REPLACE_PLAYBACK_MESSAGE =
-  "当前正在播放其他内容，或无法确认现在播的是哪一集。确定后会先把这一集移到「播客」列表第一位，再替换当前播放；取消则保持现在的播放和列表顺序不变。";
-export const REPLACE_PLAYBACK_OK = "调整列表并播放";
+  "现在播放的内容不是这一集。确定后会从这一集开始播放，「播客」列表顺序保持不变；取消则继续听现在的。";
+export const REPLACE_PLAYBACK_OK = "播放这一集";
+
+/**
+ * Confirm copy for a play that replaces what is currently playing.
+ *
+ * Naming both episodes removes the old vague「正在播放其他内容，或无法确认」
+ * wording: the user already knows what they tapped, so the only useful new
+ * information is what they are about to interrupt and whether the saved order
+ * changes (it never does).
+ *
+ * @param {{ targetTitle?: string, currentTitle?: string, reason?: string }} input
+ * @returns {{ title: string, message: string, okText: string }}
+ */
+export function replacePlaybackCopy({ targetTitle, currentTitle } = {}) {
+  const target = shorten(targetTitle);
+  const current = shorten(currentTitle);
+  const bits = [];
+  if (current) bits.push(`现在正在播放「${current}」。`);
+  else bits.push("现在播放的内容不是这一集。");
+  bits.push(
+    target
+      ? `确定后会从「${target}」开始播放，「播客」列表顺序保持不变；取消则继续听现在的。`
+      : "确定后会从这一集开始播放，「播客」列表顺序保持不变；取消则继续听现在的。"
+  );
+  return {
+    title: REPLACE_PLAYBACK_TITLE,
+    message: bits.join(""),
+    okText: REPLACE_PLAYBACK_OK,
+  };
+}
+
+function shorten(title, max = 24) {
+  const t = String(title || "").trim();
+  if (!t) return "";
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
 
 function normalizeIds(ids) {
   return (Array.isArray(ids) ? ids : [])
@@ -97,25 +139,20 @@ function normalizeIds(ids) {
     .filter((id) => Number.isFinite(id) && id > 0);
 }
 
-/** Target first, then the remaining rows in list order; start index is always 0. */
-function frontOrderedIds(intendedIds, targetSongId) {
+/** Start from the target's own row in the saved order; append only if absent. */
+function startPlan(intendedIds, targetSongId) {
+  const ids = normalizeIds(intendedIds);
   const tid = Number(targetSongId);
-  const ids = normalizeIds(intendedIds).filter((id) => id !== tid);
-  if (Number.isFinite(tid) && tid > 0) ids.unshift(tid);
-  return ids;
+  if (!Number.isFinite(tid) || tid <= 0) return { ids, startIndex: 0 };
+  const at = ids.indexOf(tid);
+  if (at >= 0) return { ids, startIndex: at };
+  return { ids: [...ids, tid], startIndex: ids.length };
 }
 
-/** The host is current on `targetSongId` and it is the first queue row. */
-function isFrontEpisode(host, targetSongId) {
+/** The host is already current on `targetSongId` (any row). */
+function isCurrentEpisode(host, targetSongId) {
   if (!host || !host.available || host.currentId == null) return false;
-  if (Number(host.currentId) !== Number(targetSongId)) return false;
-  if (host.currentIndex != null) {
-    if (host.currentIndex !== 0) return false;
-    if (host.queue.length) return Number(host.queue[0]) === Number(targetSongId);
-    return true;
-  }
-  if (host.queue.length) return Number(host.queue[0]) === Number(targetSongId);
-  return true;
+  return Number(host.currentId) === Number(targetSongId);
 }
 
 function isIdle(host) {
@@ -135,6 +172,167 @@ function sameSourcePlaylist(host, podcastPlaylistId) {
   return host.sourcePlaylistId != null && Number(host.sourcePlaylistId) === want;
 }
 
+function uniqueSongIds(ids) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of ids || []) {
+    const id = Number(raw);
+    if (!Number.isFinite(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Which newly-saved「播客」members should also be appended onto the host's
+ * *live* play queue.
+ *
+ * `playlists.addSongs` only updates the persisted playlist. The host player
+ * keeps its own in-memory queue from the last `setQueue`, so appending while
+ * a podcast session is already running must also call `player.addToQueue`,
+ * otherwise playback stops at the old end even though the saved list grew.
+ *
+ * @param {{
+ *   host: ReturnType<typeof readHostPlayback>|null,
+ *   podcastPlaylistId?: number|null,
+ *   addedSongIds?: number[],
+ *   podcastMemberIds?: number[],
+ * }} input
+ * @returns {number[]}
+ */
+export function idsToAppendToLiveQueue({
+  host,
+  podcastPlaylistId,
+  addedSongIds,
+  podcastMemberIds,
+} = {}) {
+  if (!host || !host.available) return [];
+  const added = uniqueSongIds(addedSongIds);
+  if (!added.length) return [];
+  const live = new Set(uniqueSongIds(host.queue));
+  const pending = added.filter((id) => !live.has(id));
+  if (!pending.length) return [];
+
+  if (!isPodcastSession(host, podcastPlaylistId, podcastMemberIds || [])) return [];
+  // Idle host: next playEpisode will setQueue the full list; nothing to mirror.
+  if (host.currentId == null && live.size === 0) return [];
+  return pending;
+}
+
+function isPodcastSession(host, podcastPlaylistId, podcastMemberIds) {
+  if (!host || !host.available) return false;
+  if (sameSourcePlaylist(host, podcastPlaylistId)) return true;
+  // Known foreign source: do not hijack just because currentId is a member.
+  if (host.sourcePlaylistId != null && Number(host.sourcePlaylistId) > 0) {
+    return false;
+  }
+  const members = new Set(uniqueSongIds(podcastMemberIds));
+  return host.currentId != null && members.has(Number(host.currentId));
+}
+
+/**
+ * Rebuild plan after remove / reorder / clear. Keeps the current track when it
+ * still belongs to `nextIds`; returns null when we must not touch live queue.
+ *
+ * @param {{
+ *   host: ReturnType<typeof readHostPlayback>|null,
+ *   podcastPlaylistId?: number|null,
+ *   nextIds?: number[],
+ *   podcastMemberIds?: number[],
+ * }} input
+ * @returns {{ ids: number[], startIndex: number, resumeSec: number|null } | null}
+ */
+export function planRebuildLiveQueue({
+  host,
+  podcastPlaylistId,
+  nextIds,
+  podcastMemberIds,
+} = {}) {
+  if (!host || !host.available) return null;
+  if (!isPodcastSession(host, podcastPlaylistId, podcastMemberIds || [])) return null;
+  const ids = uniqueSongIds(nextIds);
+  if (!ids.length) return { ids: [], startIndex: 0, resumeSec: null };
+  const currentId = host.currentId;
+  if (currentId == null) return { ids, startIndex: 0, resumeSec: null };
+  const startIndex = ids.indexOf(Number(currentId));
+  if (startIndex < 0) return null;
+  const resumeSec =
+    host.currentTime != null && Number.isFinite(host.currentTime) && host.currentTime > 2
+      ? host.currentTime
+      : null;
+  return { ids, startIndex, resumeSec };
+}
+
+/**
+ * Silent live-queue mutations (no setQueue / no autoplay).
+ * @typedef {{ op: "clear" } | { op: "remove", index: number } | { op: "reorder", from: number, to: number } | { op: "insert", index: number, id: number }} LiveQueuePatch
+ */
+
+/**
+ * When the host live queue is a pure reorder of the saved「播客」members
+ * (same set, different order) under our source playlist, return that order so
+ * the UI can adopt it. Otherwise null — membership changes are not inferred.
+ *
+ * @param {{
+ *   host: ReturnType<typeof readHostPlayback>|null,
+ *   podcastPlaylistId?: number|null,
+ *   podcastIds?: number[],
+ * }} input
+ * @returns {{ nextIds: number[] } | null}
+ */
+export function planAdoptHostOrder({ host, podcastPlaylistId, podcastIds } = {}) {
+  if (!host || !host.available) return null;
+  if (!sameSourcePlaylist(host, podcastPlaylistId)) return null;
+  const saved = uniqueSongIds(podcastIds);
+  const live = uniqueSongIds(host.queue);
+  if (!saved.length || !live.length || saved.length !== live.length) return null;
+  const savedSet = new Set(saved);
+  if (live.some((id) => !savedSet.has(id))) return null;
+  if (saved.every((id, i) => id === live[i])) return null;
+  return { nextIds: live };
+}
+
+/**
+ * Diff host live ids → desired podcast ids without restarting playback.
+ * @param {number[]} liveIds
+ * @param {number[]} desiredIds
+ * @returns {LiveQueuePatch[]}
+ */
+export function planLiveQueuePatches(liveIds, desiredIds) {
+  const live = uniqueSongIds(liveIds);
+  const desired = uniqueSongIds(desiredIds);
+  if (live.length === desired.length && live.every((id, i) => id === desired[i])) {
+    return [];
+  }
+  if (!desired.length) {
+    return live.length ? [{ op: "clear" }] : [];
+  }
+  const working = live.slice();
+  const ops = [];
+  const desiredSet = new Set(desired);
+  for (let i = working.length - 1; i >= 0; i -= 1) {
+    if (!desiredSet.has(working[i])) {
+      ops.push({ op: "remove", index: i });
+      working.splice(i, 1);
+    }
+  }
+  for (let i = 0; i < desired.length; i += 1) {
+    const want = desired[i];
+    if (working[i] === want) continue;
+    const j = working.indexOf(want);
+    if (j < 0) {
+      ops.push({ op: "insert", index: i, id: want });
+      working.splice(i, 0, want);
+    } else if (j !== i) {
+      ops.push({ op: "reorder", from: j, to: i });
+      const item = working.splice(j, 1)[0];
+      working.splice(i, 0, item);
+    }
+  }
+  return ops;
+}
+
 /**
  * @param {{
  *   host: ReturnType<typeof readHostPlayback>|null,
@@ -145,14 +343,14 @@ function sameSourcePlaylist(host, podcastPlaylistId) {
  * @returns {{
  *   type: "noop-playing"|"resume"|"set-queue"|"confirm-replace",
  *   ids: number[],
- *   startIndex: 0,
+ *   startIndex: number,
  *   playMode: "order",
  *   reason?: string,
  * }}
  */
 export function decidePlayAction({ host, targetSongId, intendedIds, podcastPlaylistId } = {}) {
-  const ids = frontOrderedIds(intendedIds, targetSongId);
-  const base = { ids, startIndex: 0, playMode: "order" };
+  const plan = startPlan(intendedIds, targetSongId);
+  const base = { ...plan, playMode: "order" };
 
   if (!host || !host.available) {
     return { type: "confirm-replace", ...base, reason: "unknown" };
@@ -160,18 +358,13 @@ export function decidePlayAction({ host, targetSongId, intendedIds, podcastPlayl
   if (isIdle(host)) {
     return { type: "set-queue", ...base };
   }
-  if (isFrontEpisode(host, targetSongId)) {
+  if (isCurrentEpisode(host, targetSongId)) {
     if (host.isPlaying === true) return { type: "noop-playing", ...base };
     if (host.isPlaying === false) return { type: "resume", ...base };
     return { type: "confirm-replace", ...base, reason: "unknown-playing-state" };
   }
-  // Already this episode, but not the first row: re-anchor it at the front.
-  if (host.currentId != null && Number(host.currentId) === Number(targetSongId)) {
-    if (sameSourcePlaylist(host, podcastPlaylistId)) return { type: "set-queue", ...base };
-    return { type: "confirm-replace", ...base, reason: "not-in-front" };
-  }
   // A different episode, but the host says it is playing our own「播客」queue:
-  // re-anchoring that same playlist needs no extra confirmation.
+  // rebuilding that same queue needs no extra confirmation.
   if (host.currentId != null && sameSourcePlaylist(host, podcastPlaylistId)) {
     return { type: "set-queue", ...base };
   }

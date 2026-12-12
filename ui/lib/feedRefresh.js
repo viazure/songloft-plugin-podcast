@@ -463,10 +463,25 @@ export function applyRefreshMenuBusy(root, busyOrIds) {
   });
 }
 
-export function applyRefreshHint(el, busy, text) {
+/**
+ * Dual-state refresh hint: busy progress, or idle "上次刷新 …".
+ * Hidden only when both the busy and idle texts are empty.
+ */
+export function applyRefreshHint(el, busy, text, idleText) {
   if (!el) return;
-  el.hidden = !busy;
-  if (busy) el.textContent = text || lastHint || REFRESH_HINT_TEXT;
+  if (busy) {
+    el.hidden = false;
+    el.textContent = text || lastHint || REFRESH_HINT_TEXT;
+    return;
+  }
+  const idle = idleText != null ? String(idleText) : "";
+  if (idle) {
+    el.hidden = false;
+    el.textContent = idle;
+    return;
+  }
+  el.hidden = true;
+  el.textContent = "";
 }
 
 /** Test-only. */
