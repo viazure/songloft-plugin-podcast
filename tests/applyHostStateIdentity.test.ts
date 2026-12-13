@@ -71,4 +71,37 @@ describe("applyHostState identity", () => {
     expect(snap.durationSec).toBe(7200);
     expect(snap.hostSongId).toBe(2);
   });
+
+  it("play_request ignores a stale previous host track until setQueue lands", () => {
+    Playback.beginPlayRequest({
+      songId: 2,
+      feedUrl: "https://b.example/feed.xml",
+      guid: "ep-b",
+      title: "B",
+      durationSec: 7200,
+    });
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 900,
+      duration: 3600,
+      current_song: { id: 1, title: "A", artist: "Show" },
+    });
+    const waiting = Playback.get();
+    expect(waiting.phase).toBe("play_request");
+    expect(waiting.current?.songId).toBe(2);
+    expect(waiting.current?.guid).toBe("ep-b");
+    expect(waiting.hostSongId).toBe(1);
+
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 0,
+      duration: 7200,
+      current_song: { id: 2, title: "B", artist: "Show" },
+    });
+    const landed = Playback.get();
+    expect(landed.phase).toBe("playing");
+    expect(landed.current?.songId).toBe(2);
+    expect(landed.current?.guid).toBe("ep-b");
+    expect(landed.hostSongId).toBe(2);
+  });
 });

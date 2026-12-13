@@ -186,6 +186,36 @@ describe("decidePlayAction", () => {
     expect(action).toMatchObject({ type: "set-queue", ids: [1, 2, 3], startIndex: 2 });
   });
 
+  it("skips confirm when sourcePlaylistId is missing but current is already in「播客」order", () => {
+    const action = decidePlayAction({
+      host: readHostPlayback({
+        current_song: { id: 1 },
+        is_playing: true,
+        queue: [1, 2, 3],
+        current_index: 0,
+      }),
+      targetSongId: 3,
+      intendedIds: [1, 2, 3],
+      podcastPlaylistId: 100,
+    });
+    expect(action).toMatchObject({ type: "set-queue", ids: [1, 2, 3], startIndex: 2 });
+  });
+
+  it("still confirms when switching from an explicitly foreign playlist", () => {
+    const action = decidePlayAction({
+      host: readHostPlayback({
+        current_song: { id: 1 },
+        is_playing: true,
+        queue: [1, 2, 3],
+        source_playlist_id: 55,
+      }),
+      targetSongId: 3,
+      intendedIds: [1, 2, 3],
+      podcastPlaylistId: 100,
+    });
+    expect(action).toMatchObject({ type: "confirm-replace", reason: "different-source" });
+  });
+
   it("paused but not current is not treated as a resume", () => {
     const action = decidePlayAction({
       host: readHostPlayback({
@@ -234,6 +264,24 @@ describe("idsToAppendToLiveQueue / planRebuildLiveQueue", () => {
         podcastMemberIds: [2, 3],
       })
     ).toEqual({ ids: [3, 2], startIndex: 1, resumeSec: 44 });
+  });
+
+  it("dropCurrentIfMissing reshapes after auto-removing a finished current", () => {
+    expect(
+      planRebuildLiveQueue({
+        host: readHostPlayback({
+          current_song: { id: 2 },
+          current_time: 1800,
+          is_playing: false,
+          queue: [1, 2, 3],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        nextIds: [1, 3],
+        podcastMemberIds: [1, 2, 3],
+        dropCurrentIfMissing: true,
+      })
+    ).toEqual({ ids: [1, 3], startIndex: 1, resumeSec: null });
   });
 });
 

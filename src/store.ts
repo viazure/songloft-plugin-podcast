@@ -3,6 +3,7 @@ import { DEFAULT_REFRESH_SCHEDULE, normalizeIntervalHours } from "./schedule";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
 import { usableCoverUrl } from "./coverUrl";
 import { applyHistorySafetyCap, episodeKey } from "./historyCap";
+import { dedupeSubscriptionList } from "./subscriptionDedupe";
 
 /**
  * Automatic refresh window: settings only adjust this, never the history cap.
@@ -952,6 +953,15 @@ export async function loadSubscriptions(): Promise<Subscription[]> {
   } catch {
     return [];
   }
+}
+
+/** Load and persist-collapse duplicate feeds (www / mirror paths / same title). */
+export async function loadSubscriptionsDeduped(): Promise<Subscription[]> {
+  const list = await loadSubscriptions();
+  const { list: kept, removedIds } = dedupeSubscriptionList(list);
+  if (!removedIds.length) return kept;
+  await saveSubscriptions(kept);
+  return kept;
 }
 
 export async function saveSubscriptions(list: Subscription[]): Promise<Subscription[]> {

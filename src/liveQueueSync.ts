@@ -167,16 +167,38 @@ export function idsToAppendToLiveQueue(input: {
   return pending;
 }
 
+function startIndexAfterDroppingCurrent(
+  liveIds: unknown,
+  nextIds: number[],
+  currentId: number
+): number {
+  const ids = uniqueSongIds(nextIds);
+  if (!ids.length) return 0;
+  const live = uniqueSongIds(liveIds);
+  const at = live.indexOf(Number(currentId));
+  if (at >= 0) {
+    for (let i = at + 1; i < live.length; i++) {
+      const j = ids.indexOf(live[i]);
+      if (j >= 0) return j;
+    }
+  }
+  return 0;
+}
+
 /**
  * Rebuild plan for remove / reorder / clear while keeping the current track
  * when it still belongs to the next list. Returns null when we must not touch
  * the live queue (different source, or current song would disappear).
+ *
+ * `dropCurrentIfMissing`: reshape anyway when the finished current was removed
+ * from the saved list (auto-remove-after-finish), pinning to the next survivor.
  */
 export function planRebuildLiveQueue(input: {
   host?: HostPlaybackSnapshot | null;
   podcastPlaylistId?: number | null;
   nextIds?: number[];
   podcastMemberIds?: number[];
+  dropCurrentIfMissing?: boolean;
 } = {}): { ids: number[]; startIndex: number; resumeSec: number | null } | null {
   const host = input.host;
   if (!host || !host.available) return null;
@@ -195,8 +217,16 @@ export function planRebuildLiveQueue(input: {
   }
   const startIndex = ids.indexOf(Number(currentId));
   if (startIndex < 0) {
-    // Current track was removed from the saved list — do not yank playback.
-    return null;
+    if (!input.dropCurrentIfMissing) {
+      // Current track was removed — do not yank mid-track playback by default.
+      return null;
+    }
+    if (host.isPlaying === true) return null;
+    return {
+      ids,
+      startIndex: startIndexAfterDroppingCurrent(host.queue, ids, currentId),
+      resumeSec: null,
+    };
   }
   const resumeSec =
     host.currentTime != null && Number.isFinite(host.currentTime) && host.currentTime > 2

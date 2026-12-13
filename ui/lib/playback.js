@@ -234,10 +234,27 @@ export function applyHostState(hostState) {
   }
 
   if (state.phase === "play_request" || state.phase === "preparing") {
+    const wantId =
+      state.current && state.current.songId != null ? Number(state.current.songId) : null;
+    // setQueue is in flight: host often still reports the *previous* track for
+    // a beat. Adopting that song as current would fight the request (resume the
+    // old row / fail sync / look like「跳到上一条」). Wait until host matches.
+    if (
+      wantId != null &&
+      Number.isFinite(wantId) &&
+      hostSongId != null &&
+      Number(hostSongId) !== wantId
+    ) {
+      set({
+        hostSongId,
+        hostHint: playing ? "正在切换到所选单集…" : state.hostHint,
+      });
+      return;
+    }
     if (playing) {
       set({
         phase: "playing",
-        current: nextCurrent,
+        current: matched ? state.current : nextCurrent,
         hostSongId,
         positionSec: t,
         durationSec: d,
@@ -249,7 +266,7 @@ export function applyHostState(hostState) {
     if (matched || hostSongId === (state.current && state.current.songId)) {
       set({
         phase: playing ? "playing" : "paused",
-        current: nextCurrent,
+        current: matched ? state.current : nextCurrent,
         hostSongId,
         positionSec: t,
         durationSec: d,

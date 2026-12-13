@@ -9,6 +9,7 @@ export function usableCoverUrl(url: unknown): string | null {
   if (typeof url !== "string") return null;
   const u = url.trim();
   if (!u) return null;
+  if (u.startsWith("//")) return `https:${u}`;
   if (/^https?:\/\//i.test(u) || u.startsWith("data:")) return u;
   return null;
 }

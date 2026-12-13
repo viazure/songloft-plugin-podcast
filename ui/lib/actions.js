@@ -345,10 +345,13 @@ async function autoRemoveFinished(songId) {
   const id = Number(songId);
   if (!Number.isFinite(id) || id <= 0) return;
   const snap = Playback.get();
+  // Still actively playing this id — wait for ended / track-change cleanup.
   if (snap.phase === "playing" && Number(Playback.currentSongId(snap)) === id) return;
   const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === id);
   if (!inQueue) return;
-  await removeSongs([id], { quiet: true }).catch(() => {});
+  // dropCurrentIfMissing: finished row is often still host current_song; without
+  // this flag live-queue rebuild refuses to touch it and the bar keeps the row.
+  await removeSongs([id], { quiet: true, dropCurrentIfMissing: true }).catch(() => {});
 }
 
 /** Mark a「播客」row completed in local state. */
@@ -500,6 +503,9 @@ function hostPrevPromoteActive(now = Date.now()) {
  */
 async function maybePromoteHostPrevRestart(songId, prevPos, nextPos, st) {
   if (songId == null) return false;
+  // Deliberate playEpisode / bookmark seek owns the playhead — a mid-seek
+  // report of ~0 must not be treated as host「上一曲」restart.
+  if (playEpisodeResumeGuard != null) return false;
   if (!(Number(prevPos) >= HOST_PREV_RESTART_FROM_SEC)) return false;
   if (!(Number(nextPos) < HOST_PREV_RESTART_TO_SEC)) return false;
   const now = Date.now();
@@ -636,7 +642,8 @@ async function seekToExplicitSec(songId, sec, ctx, opts = {}) {
  * @returns {Promise<number|null>} landed resume seconds, or null
  */
 async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
-  const resumeSec = await resolveResumeSeekSec(ep, songId, ctx);
+  const plan = await resolveResumeSeekDetail(ep, songId, ctx);
+  const resumeSec = plan.sec;
   if (resumeSec == null) return null;
   const retries = opts.retries != null ? opts.retries : 1;
   const gapMs = opts.gapMs != null ? opts.gapMs : 0;
@@ -707,7 +714,13 @@ async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
     return null;
   }
   lastAutoResumeSongId = songId;
-  notify(`已从 ${fmtSec(resumeSec)} 继续`, "ok");
+  // Skip-intro is not a resume — don't say「继续」.
+  notify(
+    plan.kind === "intro"
+      ? `已跳过片头，从 ${fmtSec(resumeSec)} 开始`
+      : `已从 ${fmtSec(resumeSec)} 继续`,
+    "ok"
+  );
   if (ctx && ctx.feedUrl && ctx.guid) {
     api
       .saveProgress({
@@ -729,8 +742,10 @@ async function maybeResumeAfterTrackChange(songId) {
   if (songId == null) return;
   const snap0 = Playback.get();
   // playEpisode owns seek while a deliberate play request is in flight.
+  // Guard is set for the *requested* id — also block resumes of the leftover
+  // previous track that host still reports before setQueue settles.
   if (snap0.phase === "play_request" || snap0.phase === "preparing") return;
-  if (Number(playEpisodeResumeGuard) === Number(songId)) return;
+  if (playEpisodeResumeGuard != null) return;
   if (Number(lastAutoResumeSongId) === Number(songId)) return;
   if (Number(autoResumeInFlight) === Number(songId)) return;
   // Host is still finishing a mid-track prev restart of this song — do not
@@ -1166,9 +1181,10 @@ export async function mirrorPodcastAddsToHostQueue(songIds) {
  * After remove / reorder / clear, rebuild the live host queue from the saved
  * 「播客」list when a podcast session is active. Restores mid-track position.
  *
+ * @param {{ dropCurrentIfMissing?: boolean }} [opts]
  * @returns {Promise<{ rebuilt: boolean }>}
  */
-export async function rebuildHostQueueFromPodcastList() {
+export async function rebuildHostQueueFromPodcastList(opts = {}) {
   if (
     !caps.available ||
     !caps.hasPlayer ||
@@ -1189,11 +1205,16 @@ export async function rebuildHostQueueFromPodcastList() {
     return { rebuilt: false };
   }
   const host = readHostPlayback(hostState);
+  // Keep the (possibly just-removed) current id in the session membership check
+  // so dropping a finished current does not look like a foreign playlist.
+  const memberIds =
+    host.currentId != null ? [...nextIds, Number(host.currentId)] : nextIds;
   const plan = planRebuildLiveQueue({
     host,
     podcastPlaylistId: playlistId,
     nextIds,
-    podcastMemberIds: nextIds,
+    podcastMemberIds: memberIds,
+    dropCurrentIfMissing: opts.dropCurrentIfMissing === true,
   });
   if (!plan) return { rebuilt: false };
 
@@ -1210,9 +1231,16 @@ export async function rebuildHostQueueFromPodcastList() {
   }
 
   const wasPaused = host.isPlaying === false;
-  // Never setQueue while paused — that is the audible flash. Skip and keep
-  // the persisted「播客」order; next explicit play path will setQueue.
-  if (wasPaused || !Host.hasSetQueue()) return { rebuilt: false };
+  // Prefer not to setQueue while paused (audible flash). Exception: we just
+  // dropped a finished current from the saved list — silent mutators were
+  // unavailable, so setQueue is the only way to clear the stale host row.
+  const mustDropFinishedCurrent =
+    opts.dropCurrentIfMissing === true &&
+    host.currentId != null &&
+    !plan.ids.includes(Number(host.currentId));
+  if ((wasPaused && !mustDropFinishedCurrent) || !Host.hasSetQueue()) {
+    return { rebuilt: false };
+  }
 
   try {
     await Host.replaceQueueAndPlay(plan.ids, plan.startIndex, {
@@ -1514,10 +1542,12 @@ function peekSkipSettingsFor(ep, ctx) {
 
 /**
  * Resolve a resume seek target from row progress, queue row, or server progress.
- * Returns null to start from 0 (no/tiny progress, or already finished).
+ * `sec` null = start from 0 (no/tiny progress, or already finished).
+ * `kind`: bookmark mid-progress, intro skip, or none.
  * Applies per-subscription skip-intro when there is no mid-track bookmark.
+ * @returns {Promise<{ sec: number|null, kind: "bookmark"|"intro"|null }>}
  */
-async function resolveResumeSeekSec(ep, songId, ctx) {
+async function resolveResumeSeekDetail(ep, songId, ctx) {
   const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
   /** @type {Array<object>} */
   const candidates = [];
@@ -1542,7 +1572,16 @@ async function resolveResumeSeekSec(ep, songId, ctx) {
     if (sec != null && (best == null || sec > best)) best = sec;
   }
   const { skipIntroSec } = await skipSettingsFor(ep, ctx);
-  return applyIntroSkip(best, skipIntroSec, dur);
+  const sec = applyIntroSkip(best, skipIntroSec, dur);
+  if (sec == null) return { sec: null, kind: null };
+  if (best != null) return { sec, kind: "bookmark" };
+  return { sec, kind: "intro" };
+}
+
+/** @returns {Promise<number|null>} */
+async function resolveResumeSeekSec(ep, songId, ctx) {
+  const detail = await resolveResumeSeekDetail(ep, songId, ctx);
+  return detail.sec;
 }
 
 /**
@@ -2427,7 +2466,7 @@ function rollbackQueue(before, gen) {
  * then call the API, and restore the exact previous array if the call fails.
  *
  * @param {number[]} songIds
- * @param {{ quiet?: boolean, message?: string }} [opts]
+ * @param {{ quiet?: boolean, message?: string, dropCurrentIfMissing?: boolean }} [opts]
  * @returns {Promise<{ ok: boolean, error?: string, removed?: number }>}
  */
 export async function removeSongs(songIds, opts = {}) {
@@ -2453,7 +2492,9 @@ export async function removeSongs(songIds, opts = {}) {
       return r || { ok: false, error: "移除失败" };
     }
     await reloadQueueIfCurrent(gen);
-    void rebuildHostQueueFromPodcastList();
+    void rebuildHostQueueFromPodcastList({
+      dropCurrentIfMissing: opts.dropCurrentIfMissing === true,
+    });
     return r;
   } catch (e) {
     rollbackQueue(before, gen);

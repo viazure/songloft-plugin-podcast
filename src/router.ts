@@ -24,6 +24,7 @@ import {
   loadLog,
   loadSettings,
   loadSubscriptions,
+  loadSubscriptionsDeduped,
   MAX_AUTO_WINDOW,
   MAX_HISTORY_INDEX,
   publicEpisode,
@@ -428,7 +429,7 @@ router.post("/api/settings", async (req) => {
 });
 
 router.get("/api/subscriptions", async () => {
-  const list = await loadSubscriptions();
+  const list = await loadSubscriptionsDeduped();
   return jsonResponse({
     ok: true,
     subscriptions: list.map(publicSubscription),
@@ -915,6 +916,10 @@ async function buildQueueListing() {
         { mode: "seek" }
       ).catch(() => {});
     }
+    const chapters =
+      matchedEp && Array.isArray(matchedEp.chapters) && matchedEp.chapters.length
+        ? matchedEp.chapters
+        : undefined;
     songs.push({
       id: s.id,
       title: s.title,
@@ -931,6 +936,7 @@ async function buildQueueListing() {
         showNote &&
         (showNote.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || /<img\b/i.test(showNote))
       ),
+      ...(chapters ? { chapters } : {}),
       favorited: feedUrl && guid ? favKeys.has(favoriteKey(feedUrl, guid)) : false,
       progress: healed
         ? {
@@ -1123,6 +1129,8 @@ router.get("/api/favorites", async () => {
         const id = episodeIdentityKey(sub.url, e.guid, e.enclosureUrl);
         return id.guid === f.guid || e.guid === f.guid;
       }) || null;
+    const chapters =
+      ep && Array.isArray(ep.chapters) && ep.chapters.length ? ep.chapters : undefined;
     return {
       ...f,
       favorited: true,
@@ -1130,6 +1138,7 @@ router.get("/api/favorites", async () => {
       hasShowNote: !!(ep?.description && ep.description.trim()),
       songId: ep?.songId ?? null,
       guidSource: ep?.guidSource || "rss",
+      ...(chapters ? { chapters } : {}),
       progress: prog
         ? {
             positionSec: prog.positionSec,

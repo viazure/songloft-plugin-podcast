@@ -4,11 +4,15 @@
  * PlayEvent carries only play | finish | skip + song id — no continuous
  * position stream. Mid-track progress still prefers the plugin page when open
  * (Host.onStateChange → /api/progress). onPlayEvent (host ≥ 2.8.2) still
- * records history / marks completed / applies skip-intro + skip-outro when the
- * user plays from the host queue or bottom bar without the plugin UI open.
- * No `events` permission is required (plugin-toolchain#10).
+ * records history / marks completed when the user plays from the host queue or
+ * bottom bar without the plugin UI open. No `events` permission is required
+ * (plugin-toolchain#10).
  *
- * Skip-outro uses a light getState poll because events have no position ticks.
+ * Skip-intro / skip-outro seek needs `songloft.player`. The host does not expose
+ * that API to the plugin backend today, so background keep-alive only keeps the
+ * ledger; actual seeks run in the plugin UI (`SongloftPlugin.player.seek`).
+ * When a player is present (tests / future hosts), outro uses a light getState
+ * poll because events have no position ticks.
  */
 
 import type { PlayEvent } from "@songloft/plugin-sdk";
@@ -221,6 +225,10 @@ let subscribed = false;
 
 let outroTimer: ReturnType<typeof setInterval> | null = null;
 let outroWatchSongId: number | null = null;
+/** Cached skip-outro seconds for the watched song — avoid reloading subs every poll. */
+let outroWatchSkipSec = 0;
+/** Bumped on each arm so an in-flight resolve cannot overwrite a newer watch. */
+let outroArmGen = 0;
 let outroFiredSongId: number | null = null;
 
 /** Recent play-event decisions for /api/status (host vs plugin diagnosis). */
@@ -428,12 +436,31 @@ export function isTrustedFinishSource(source: unknown): boolean {
  * host playlist, so it stays behind a switch — turning it off leaves removal to
  * 「移除已听完」. Failures are logged, never surfaced: bookkeeping must not
  * interrupt playback.
+ *
+ * Never removes the track the host is still pointing at (mirrors the UI path) —
+ * that would yank the row out from under an active playhead (e.g. skip-outro
+ * before finish). Finish later re-attempts removal once the host has moved on.
  */
 async function autoRemoveFinishedFromQueue(songId: number): Promise<void> {
   if (!Number.isFinite(songId) || songId <= 0) return;
   try {
     const settings = await loadSettings();
     if (settings.removeFinishedFromQueue === false) return;
+    const player = hostPlayer();
+    if (player && typeof player.getState === "function") {
+      try {
+        const st = await player.getState();
+        const live = readStatePosition(st);
+        if (live.songId != null && Number(live.songId) === Number(songId)) {
+          songloft.log.info(
+            `[podcast] auto-remove skipped songId=${songId} (still current)`
+          );
+          return;
+        }
+      } catch {
+        /* if state is unavailable, fall through and try remove */
+      }
+    }
     await removeFromPodcastQueue(songloft.playlists, [songId]);
     songloft.log.info(`[podcast] auto-removed finished songId=${songId} from「播客」`);
   } catch (e) {
@@ -474,19 +501,52 @@ function stopOutroWatch(): void {
     outroTimer = null;
   }
   outroWatchSongId = null;
+  outroWatchSkipSec = 0;
 }
 
-function startOutroWatch(songId: number): void {
+/**
+ * Arm skip-outro polling only when the host exposes player getState+seek and
+ * this subscription actually has an outro trim. Resolves skip settings once
+ * up front so the 2s tick does not reload every subscription.
+ */
+async function startOutroWatch(songId: number): Promise<void> {
   stopOutroWatch();
-  outroWatchSongId = songId;
   if (outroFiredSongId != null && Number(outroFiredSongId) !== Number(songId)) {
     outroFiredSongId = null;
   }
-  outroTimer = setInterval(() => {
-    void pollOutroWatch().catch((e) => {
-      songloft.log.warn(`[podcast] outro poll: ${String(e ?? "")}`);
-    });
-  }, OUTRO_POLL_MS);
+  const player = hostPlayer();
+  if (
+    !player ||
+    typeof player.getState !== "function" ||
+    typeof player.seek !== "function"
+  ) {
+    // No backend player → no seek; keep-alive ledger only (see file header).
+    return;
+  }
+  const gen = ++outroArmGen;
+  try {
+    const id = await resolveEpisodeIdentity(songId, { remember: true });
+    if (!id || gen !== outroArmGen) return;
+    const skip = await resolveSkipPairForFeed(id.feedUrl, id.subscriptionId);
+    if (!(skip.outro > 0) || gen !== outroArmGen) return;
+    const still = hostPlayer();
+    if (
+      !still ||
+      typeof still.getState !== "function" ||
+      typeof still.seek !== "function"
+    ) {
+      return;
+    }
+    outroWatchSongId = songId;
+    outroWatchSkipSec = skip.outro;
+    outroTimer = setInterval(() => {
+      void pollOutroWatch().catch((e) => {
+        songloft.log.warn(`[podcast] outro poll: ${String(e ?? "")}`);
+      });
+    }, OUTRO_POLL_MS);
+  } catch (e) {
+    songloft.log.warn(`[podcast] startOutroWatch: ${String(e ?? "")}`);
+  }
 }
 
 function readStatePosition(st: HostPlayerState | null | undefined): {
@@ -525,9 +585,14 @@ function readStatePosition(st: HostPlayerState | null | undefined): {
 /** One outro-poll tick. Exported for tests. */
 export async function pollOutroWatch(): Promise<boolean> {
   const songId = outroWatchSongId;
-  if (songId == null) return false;
+  const skipOutroSec = outroWatchSkipSec;
+  if (songId == null || !(skipOutroSec > 0)) return false;
   const player = hostPlayer();
   if (!player || typeof player.getState !== "function") return false;
+  if (typeof player.seek !== "function") {
+    stopOutroWatch();
+    return false;
+  }
 
   let st: HostPlayerState | null = null;
   try {
@@ -543,9 +608,8 @@ export async function pollOutroWatch(): Promise<boolean> {
 
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) return false;
-  const skip = await resolveSkipPairForFeed(id.feedUrl, id.subscriptionId);
-  if (!(skip.outro > 0)) return false;
 
+  // Progress only after we know this feed has an outro trim (cached at arm time).
   const prog = await getProgress(id.feedUrl, id.guid);
   const durationSec = resolveDurationSec(
     live.durationSec ?? prog?.durationSec,
@@ -558,7 +622,7 @@ export async function pollOutroWatch(): Promise<boolean> {
     !shouldSkipOutro({
       positionSec,
       durationSec,
-      skipOutroSec: skip.outro,
+      skipOutroSec,
       firedSongId: outroFiredSongId,
       songId,
     })
@@ -570,7 +634,7 @@ export async function pollOutroWatch(): Promise<boolean> {
       durationSec != null &&
       durationSec > 0 &&
       positionSec != null &&
-      durationSec - positionSec > skip.outro
+      durationSec - positionSec > skipOutroSec
     ) {
       outroFiredSongId = null;
     }
@@ -580,7 +644,7 @@ export async function pollOutroWatch(): Promise<boolean> {
   outroFiredSongId = Number(songId);
   const target = outroSeekSec(durationSec as number);
   try {
-    if (typeof player.seek === "function") await player.seek(target);
+    await player.seek(target);
   } catch (e) {
     songloft.log.warn(`[podcast] outro seek songId=${songId}: ${String(e ?? "")}`);
   }
@@ -605,7 +669,7 @@ export async function pollOutroWatch(): Promise<boolean> {
     `[podcast] skip-outro songId=${songId} @ ${Math.round(Number(positionSec) || 0)}s → ${Math.round(target)}s`
   );
 
-  // Host should emit finish soon; still auto-remove if configured.
+  // Still current after seek-to-tail — leave on the list; finish will remove.
   await autoRemoveFinishedFromQueue(songId);
   stopOutroWatch();
   return true;
@@ -663,7 +727,7 @@ async function applyPlay(songId: number, at: number): Promise<void> {
     }
     // Already first / no player: stay at 0, do not pull back to skip-intro.
     pushDiag("play", songId, "restart_left_at_zero");
-    startOutroWatch(songId);
+    await startOutroWatch(songId);
     return;
   }
 
@@ -673,9 +737,9 @@ async function applyPlay(songId: number, at: number): Promise<void> {
     void resumePlaybackPosition(songId).catch((e) => {
       songloft.log.warn(`[podcast] resumePlaybackPosition: ${String(e ?? "")}`);
     });
-    startOutroWatch(songId);
+    await startOutroWatch(songId);
   } else if (outroWatchSongId !== songId) {
-    startOutroWatch(songId);
+    await startOutroWatch(songId);
   }
 }
 
@@ -846,6 +910,7 @@ export function __resetPlayEventStateForTests(): void {
   subscribed = false;
   finishLedgerWriteOverride = null;
   stopOutroWatch();
+  outroArmGen++;
   outroFiredSongId = null;
   playEventDiag.length = 0;
 }

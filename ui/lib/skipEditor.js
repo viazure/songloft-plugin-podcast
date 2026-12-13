@@ -298,7 +298,7 @@ export function openSkipEditorModal(opts = {}) {
   openModal({
     title: `跳过头尾${opts.showTitle ? " · " + opts.showTitle : ""}`,
     body,
-    size: "sheet",
+    size: "compact",
     actions: [],
   });
   bindSkipEditor(body, {

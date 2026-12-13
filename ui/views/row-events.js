@@ -27,6 +27,7 @@ import { episodeSongId } from "../lib/playThrough.js";
 import * as Host from "../lib/host.js";
 import { openShowNote } from "./show-note.js";
 import { openChannelDialog } from "./channel-dialog.js";
+import { bindCoverFallbacks } from "../lib/rows.js";
 
 async function defaultPlayToggle(ep, row, items, opts = {}) {
   const snap = Playback.get();
@@ -99,6 +100,7 @@ export function bindRowInteractions(box, items, handlers = {}) {
   if (!box) return;
   const playOpts = handlers.playOpts || {};
   const list = Array.isArray(items) ? items : [];
+  bindCoverFallbacks(box);
 
   box.querySelectorAll("[data-title-tap]").forEach((btn) => {
     if (!markBound(btn)) return;
@@ -179,12 +181,15 @@ export function bindRowInteractions(box, items, handlers = {}) {
           return;
         }
         const sub = (getData().subs || []).find((s) => s && String(s.id) === subId) || null;
+        const progressPos =
+          ep.progress && ep.progress.positionSec != null ? ep.progress.positionSec : null;
         openSkipEditorModal({
           subscriptionId: subId,
           showTitle: (sub && sub.title) || ep.showTitle || "",
           skipIntroSec: sub && sub.skipIntroSec,
           skipOutroSec: sub && sub.skipOutroSec,
-          positionSec: ep.positionSec != null ? ep.positionSec : null,
+          // Queue/recent rows keep progress under ep.progress; history keeps it top-level.
+          positionSec: progressPos != null ? progressPos : ep.positionSec != null ? ep.positionSec : null,
         });
       }
     });

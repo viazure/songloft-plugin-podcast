@@ -666,6 +666,34 @@ async function addSubscriptionUnlocked(
   const validated = await validateFeedUrl(url, deps.fetchImpl || fetch);
   if (!validated.ok) return { ok: false, reason: validated.reason };
 
+  // Same show under a different feed path (common in OPML mirrors).
+  const titleNorm = String(validated.channel.title || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  const authorNorm = String(validated.channel.author || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  if (titleNorm) {
+    const twin = list.find((s) => {
+      const t = String(s.title || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, " ");
+      if (t !== titleNorm) return false;
+      const a = String(s.author || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, " ");
+      return !authorNorm || !a || a === authorNorm;
+    });
+    if (twin) {
+      const r = await refreshSubscription(twin.id, deps);
+      return { ...r, already: true };
+    }
+  }
+
   const now = (deps.now || Date.now)();
   const id = feedIdFromUrl(url);
   const stub: Subscription = {

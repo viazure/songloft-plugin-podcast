@@ -73,6 +73,8 @@ describe("playEpisode starts from the tapped row without reordering「播客」"
       doc.document = { querySelector: () => null };
     }
     vi.clearAllMocks();
+    // Reset once-queue left by prior cases (mockResolvedValue alone keeps Once entries).
+    uiConfirm.mockReset();
     uiConfirm.mockResolvedValue(true);
     host.hasSetQueue.mockReturnValue(true);
     host.getState.mockResolvedValue(idleState({ play_mode: "order" }));
@@ -235,12 +237,15 @@ describe("playEpisode starts from the tapped row without reordering「播客」"
   });
 
   it("does not play when the replacement confirm is cancelled", async () => {
-    // First confirm (replace) declines → nothing may change.
+    // Explicit foreign playlist → confirm-replace; decline must touch nothing.
     uiConfirm.mockResolvedValueOnce(false);
-    host.getState.mockResolvedValue(playingState(11, { queue: [11], current_index: 0 }));
+    host.getState.mockResolvedValue(
+      playingState(11, { queue: [11], current_index: 0, source_playlist_id: 55 })
+    );
 
     await playEpisode({ songId: 12, title: "two" });
 
+    expect(uiConfirm).toHaveBeenCalled();
     expect(queuePlayFront).not.toHaveBeenCalled();
     expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
     expect(host.play).not.toHaveBeenCalled();

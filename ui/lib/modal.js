@@ -47,7 +47,7 @@ export function closeModal(result) {
   setToastMount(null);
   if (typeof dialog.close === "function" && dialog.open) dialog.close();
   else dialog.removeAttribute("open");
-  dialog.classList.remove("modal--wide", "modal--sheet");
+  dialog.classList.remove("modal--wide", "modal--sheet", "modal--compact");
   const foot = dialog.querySelector("#appModalFoot");
   if (foot) {
     foot.className = "modal__foot";
@@ -70,7 +70,7 @@ export function closeModal(result) {
  * @param {string} [opts.title]
  * @param {string|Node} [opts.body]   HTML string or DOM node
  * @param {Array<{label:string, shortLabel?:string, ariaLabel?:string, title?:string, ariaPressed?:boolean, kind?:string, iconName?:string, value?:any, onClick?:Function, close?:boolean}>} [opts.actions]
- * @param {"default"|"wide"|"sheet"} [opts.size]
+ * @param {"default"|"wide"|"sheet"|"compact"} [opts.size]
  * @param {boolean} [opts.dismissible]
  * @param {string} [opts.footClass]  extra class on #appModalFoot (e.g. episode actions)
  * @param {string} [opts.closeIcon]  icon name for the head dismiss control (default "x")
@@ -90,6 +90,7 @@ export function openModal(opts = {}) {
 
   dialog.classList.toggle("modal--wide", opts.size === "wide");
   dialog.classList.toggle("modal--sheet", opts.size === "sheet");
+  dialog.classList.toggle("modal--compact", opts.size === "compact");
 
   modalOnClose = typeof opts.onClose === "function" ? opts.onClose : null;
 

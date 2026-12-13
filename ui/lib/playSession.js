@@ -232,14 +232,40 @@ function isPodcastSession(host, podcastPlaylistId, podcastMemberIds) {
 }
 
 /**
+ * After the current live id was dropped from `nextIds`, pick a start index in
+ * the remaining list: prefer the next survivor in the prior live order, else 0.
+ * @param {number[]} liveIds
+ * @param {number[]} nextIds
+ * @param {number} currentId
+ */
+function startIndexAfterDroppingCurrent(liveIds, nextIds, currentId) {
+  const ids = uniqueSongIds(nextIds);
+  if (!ids.length) return 0;
+  const live = uniqueSongIds(liveIds);
+  const at = live.indexOf(Number(currentId));
+  if (at >= 0) {
+    for (let i = at + 1; i < live.length; i += 1) {
+      const j = ids.indexOf(live[i]);
+      if (j >= 0) return j;
+    }
+  }
+  return 0;
+}
+
+/**
  * Rebuild plan after remove / reorder / clear. Keeps the current track when it
  * still belongs to `nextIds`; returns null when we must not touch live queue.
+ *
+ * `dropCurrentIfMissing`: when the host current id was removed from the saved
+ * list (e.g. auto-remove after finish), still reshape the live queue and pin
+ * playback to the next survivor instead of leaving a stale finished row.
  *
  * @param {{
  *   host: ReturnType<typeof readHostPlayback>|null,
  *   podcastPlaylistId?: number|null,
  *   nextIds?: number[],
  *   podcastMemberIds?: number[],
+ *   dropCurrentIfMissing?: boolean,
  * }} input
  * @returns {{ ids: number[], startIndex: number, resumeSec: number|null } | null}
  */
@@ -248,15 +274,28 @@ export function planRebuildLiveQueue({
   podcastPlaylistId,
   nextIds,
   podcastMemberIds,
+  dropCurrentIfMissing = false,
 } = {}) {
   if (!host || !host.available) return null;
+  // Session check may run after the finished current was already dropped from
+  // nextIds — still treat as our session when source matches, or when the
+  // (possibly removed) current id is offered in podcastMemberIds.
   if (!isPodcastSession(host, podcastPlaylistId, podcastMemberIds || [])) return null;
   const ids = uniqueSongIds(nextIds);
   if (!ids.length) return { ids: [], startIndex: 0, resumeSec: null };
   const currentId = host.currentId;
   if (currentId == null) return { ids, startIndex: 0, resumeSec: null };
   const startIndex = ids.indexOf(Number(currentId));
-  if (startIndex < 0) return null;
+  if (startIndex < 0) {
+    if (!dropCurrentIfMissing) return null;
+    // Do not yank a mid-track play the user is still listening to.
+    if (host.isPlaying === true) return null;
+    return {
+      ids,
+      startIndex: startIndexAfterDroppingCurrent(host.queue, ids, currentId),
+      resumeSec: null,
+    };
+  }
   const resumeSec =
     host.currentTime != null && Number.isFinite(host.currentTime) && host.currentTime > 2
       ? host.currentTime
@@ -363,9 +402,10 @@ export function decidePlayAction({ host, targetSongId, intendedIds, podcastPlayl
     if (host.isPlaying === false) return { type: "resume", ...base };
     return { type: "confirm-replace", ...base, reason: "unknown-playing-state" };
   }
-  // A different episode, but the host says it is playing our own「播客」queue:
-  // rebuilding that same queue needs no extra confirmation.
-  if (host.currentId != null && sameSourcePlaylist(host, podcastPlaylistId)) {
+  // Already in a「播客」session: jump to another episode without asking.
+  // Prefer sourcePlaylistId; hosts often omit it, so fall back to "current
+  // track is already a member of the saved「播客」order".
+  if (host.currentId != null && isPodcastPlaySession(host, podcastPlaylistId, intendedIds)) {
     return { type: "set-queue", ...base };
   }
   return {
@@ -373,4 +413,19 @@ export function decidePlayAction({ host, targetSongId, intendedIds, podcastPlayl
     ...base,
     reason: host.currentId != null ? "different-source" : "unknown",
   };
+}
+
+/**
+ * True when the host is already playing from our「播客」list (tagged source, or
+ * untagged but current song sits in the intended podcast order).
+ */
+function isPodcastPlaySession(host, podcastPlaylistId, intendedIds) {
+  if (!host || !host.available || host.currentId == null) return false;
+  if (sameSourcePlaylist(host, podcastPlaylistId)) return true;
+  // Explicit foreign playlist → not our session.
+  if (host.sourcePlaylistId != null && Number(host.sourcePlaylistId) > 0) {
+    return false;
+  }
+  const members = uniqueSongIds(intendedIds);
+  return members.includes(Number(host.currentId));
 }

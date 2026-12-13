@@ -168,6 +168,44 @@ describe("planRebuildLiveQueue", () => {
     ).toBeNull();
   });
 
+  it("dropCurrentIfMissing advances to the next survivor when finished current was removed", () => {
+    expect(
+      planRebuildLiveQueue({
+        host: {
+          available: true,
+          currentId: 2,
+          currentTime: 3600,
+          isPlaying: false,
+          queue: [1, 2, 3],
+          sourcePlaylistId: 8,
+        },
+        podcastPlaylistId: 8,
+        nextIds: [1, 3],
+        podcastMemberIds: [1, 2, 3],
+        dropCurrentIfMissing: true,
+      })
+    ).toEqual({ ids: [1, 3], startIndex: 1, resumeSec: null });
+  });
+
+  it("dropCurrentIfMissing still refuses to yank an actively playing current", () => {
+    expect(
+      planRebuildLiveQueue({
+        host: {
+          available: true,
+          currentId: 2,
+          currentTime: 50,
+          isPlaying: true,
+          queue: [1, 2, 3],
+          sourcePlaylistId: 8,
+        },
+        podcastPlaylistId: 8,
+        nextIds: [1, 3],
+        podcastMemberIds: [1, 2, 3],
+        dropCurrentIfMissing: true,
+      })
+    ).toBeNull();
+  });
+
   it("allows rebuilding to an empty list for a podcast session", () => {
     expect(
       planRebuildLiveQueue({

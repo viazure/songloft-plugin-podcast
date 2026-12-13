@@ -170,7 +170,7 @@
     setToastMount(null);
     if (typeof dialog.close === "function" && dialog.open) dialog.close();
     else dialog.removeAttribute("open");
-    dialog.classList.remove("modal--wide", "modal--sheet");
+    dialog.classList.remove("modal--wide", "modal--sheet", "modal--compact");
     const foot = dialog.querySelector("#appModalFoot");
     if (foot) {
       foot.className = "modal__foot";
@@ -194,6 +194,7 @@
     const footEl = dialog.querySelector("#appModalFoot");
     dialog.classList.toggle("modal--wide", opts.size === "wide");
     dialog.classList.toggle("modal--sheet", opts.size === "sheet");
+    dialog.classList.toggle("modal--compact", opts.size === "compact");
     modalOnClose = typeof opts.onClose === "function" ? opts.onClose : null;
     const closeLabel = opts.closeLabel || "\u5173\u95ED";
     const closeIcon = opts.closeIcon || "x";
@@ -614,6 +615,7 @@
   function absoluteCoverUrl(url) {
     const u = typeof url === "string" ? url.trim() : "";
     if (!u) return "";
+    if (u.startsWith("//")) return `https:${u}`;
     if (/^https?:\/\//i.test(u) || u.startsWith("data:")) return u;
     return "";
   }
@@ -833,10 +835,18 @@
       }
     }
     if (state.phase === "play_request" || state.phase === "preparing") {
+      const wantId = state.current && state.current.songId != null ? Number(state.current.songId) : null;
+      if (wantId != null && Number.isFinite(wantId) && hostSongId != null && Number(hostSongId) !== wantId) {
+        set({
+          hostSongId,
+          hostHint: playing ? "\u6B63\u5728\u5207\u6362\u5230\u6240\u9009\u5355\u96C6\u2026" : state.hostHint
+        });
+        return;
+      }
       if (playing) {
         set({
           phase: "playing",
-          current: nextCurrent,
+          current: matched ? state.current : nextCurrent,
           hostSongId,
           positionSec: t,
           durationSec: d,
@@ -848,7 +858,7 @@
       if (matched || hostSongId === (state.current && state.current.songId)) {
         set({
           phase: playing ? "playing" : "paused",
-          current: nextCurrent,
+          current: matched ? state.current : nextCurrent,
           hostSongId,
           positionSec: t,
           durationSec: d,
@@ -1889,11 +1899,25 @@
     const members = new Set(uniqueSongIds(podcastMemberIds));
     return host.currentId != null && members.has(Number(host.currentId));
   }
+  function startIndexAfterDroppingCurrent(liveIds, nextIds, currentId) {
+    const ids = uniqueSongIds(nextIds);
+    if (!ids.length) return 0;
+    const live = uniqueSongIds(liveIds);
+    const at = live.indexOf(Number(currentId));
+    if (at >= 0) {
+      for (let i = at + 1; i < live.length; i += 1) {
+        const j = ids.indexOf(live[i]);
+        if (j >= 0) return j;
+      }
+    }
+    return 0;
+  }
   function planRebuildLiveQueue({
     host,
     podcastPlaylistId,
     nextIds,
-    podcastMemberIds
+    podcastMemberIds,
+    dropCurrentIfMissing = false
   } = {}) {
     if (!host || !host.available) return null;
     if (!isPodcastSession(host, podcastPlaylistId, podcastMemberIds || [])) return null;
@@ -1902,7 +1926,15 @@
     const currentId = host.currentId;
     if (currentId == null) return { ids, startIndex: 0, resumeSec: null };
     const startIndex = ids.indexOf(Number(currentId));
-    if (startIndex < 0) return null;
+    if (startIndex < 0) {
+      if (!dropCurrentIfMissing) return null;
+      if (host.isPlaying === true) return null;
+      return {
+        ids,
+        startIndex: startIndexAfterDroppingCurrent(host.queue, ids, currentId),
+        resumeSec: null
+      };
+    }
     const resumeSec = host.currentTime != null && Number.isFinite(host.currentTime) && host.currentTime > 2 ? host.currentTime : null;
     return { ids, startIndex, resumeSec };
   }
@@ -1964,7 +1996,7 @@
       if (host.isPlaying === false) return { type: "resume", ...base };
       return { type: "confirm-replace", ...base, reason: "unknown-playing-state" };
     }
-    if (host.currentId != null && sameSourcePlaylist(host, podcastPlaylistId)) {
+    if (host.currentId != null && isPodcastPlaySession(host, podcastPlaylistId, intendedIds)) {
       return { type: "set-queue", ...base };
     }
     return {
@@ -1972,6 +2004,15 @@
       ...base,
       reason: host.currentId != null ? "different-source" : "unknown"
     };
+  }
+  function isPodcastPlaySession(host, podcastPlaylistId, intendedIds) {
+    if (!host || !host.available || host.currentId == null) return false;
+    if (sameSourcePlaylist(host, podcastPlaylistId)) return true;
+    if (host.sourcePlaylistId != null && Number(host.sourcePlaylistId) > 0) {
+      return false;
+    }
+    const members = uniqueSongIds(intendedIds);
+    return members.includes(Number(host.currentId));
   }
 
   // ui/lib/actions.js
@@ -2148,7 +2189,7 @@
     if (snap.phase === "playing" && Number(currentSongId(snap)) === id) return;
     const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === id);
     if (!inQueue) return;
-    await removeSongs([id], { quiet: true }).catch(() => {
+    await removeSongs([id], { quiet: true, dropCurrentIfMissing: true }).catch(() => {
     });
   }
   function markQueueSongCompleted(songId) {
@@ -2255,6 +2296,7 @@
   }
   async function maybePromoteHostPrevRestart(songId, prevPos, nextPos, st) {
     if (songId == null) return false;
+    if (playEpisodeResumeGuard != null) return false;
     if (!(Number(prevPos) >= HOST_PREV_RESTART_FROM_SEC)) return false;
     if (!(Number(nextPos) < HOST_PREV_RESTART_TO_SEC)) return false;
     const now = Date.now();
@@ -2366,7 +2408,8 @@
     return resumeSec;
   }
   async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
-    const resumeSec = await resolveResumeSeekSec(ep, songId, ctx);
+    const plan = await resolveResumeSeekDetail(ep, songId, ctx);
+    const resumeSec = plan.sec;
     if (resumeSec == null) return null;
     const retries = opts.retries != null ? opts.retries : 1;
     const gapMs = opts.gapMs != null ? opts.gapMs : 0;
@@ -2430,7 +2473,10 @@
       return null;
     }
     lastAutoResumeSongId = songId;
-    notify(`\u5DF2\u4ECE ${fmtSec(resumeSec)} \u7EE7\u7EED`, "ok");
+    notify(
+      plan.kind === "intro" ? `\u5DF2\u8DF3\u8FC7\u7247\u5934\uFF0C\u4ECE ${fmtSec(resumeSec)} \u5F00\u59CB` : `\u5DF2\u4ECE ${fmtSec(resumeSec)} \u7EE7\u7EED`,
+      "ok"
+    );
     if (ctx && ctx.feedUrl && ctx.guid) {
       api.saveProgress({
         feedUrl: ctx.feedUrl,
@@ -2450,7 +2496,7 @@
     if (songId == null) return;
     const snap0 = get();
     if (snap0.phase === "play_request" || snap0.phase === "preparing") return;
-    if (Number(playEpisodeResumeGuard) === Number(songId)) return;
+    if (playEpisodeResumeGuard != null) return;
     if (Number(lastAutoResumeSongId) === Number(songId)) return;
     if (Number(autoResumeInFlight) === Number(songId)) return;
     if (hostPrevPromoteActive() && Number(hostPrevPromoteFromId) === Number(songId)) return;
@@ -2737,7 +2783,7 @@
       return { mirrored: 0 };
     }
   }
-  async function rebuildHostQueueFromPodcastList() {
+  async function rebuildHostQueueFromPodcastList(opts = {}) {
     if (!caps.available || !caps.hasPlayer || !hasSetQueue() && !hasSilentQueueMutators()) {
       return { rebuilt: false };
     }
@@ -2751,11 +2797,13 @@
       return { rebuilt: false };
     }
     const host = readHostPlayback(hostState);
+    const memberIds = host.currentId != null ? [...nextIds, Number(host.currentId)] : nextIds;
     const plan = planRebuildLiveQueue({
       host,
       podcastPlaylistId: playlistId,
       nextIds,
-      podcastMemberIds: nextIds
+      podcastMemberIds: memberIds,
+      dropCurrentIfMissing: opts.dropCurrentIfMissing === true
     });
     if (!plan) return { rebuilt: false };
     const patches = planLiveQueuePatches(host.queue, plan.ids);
@@ -2768,7 +2816,10 @@
       }
     }
     const wasPaused = host.isPlaying === false;
-    if (wasPaused || !hasSetQueue()) return { rebuilt: false };
+    const mustDropFinishedCurrent = opts.dropCurrentIfMissing === true && host.currentId != null && !plan.ids.includes(Number(host.currentId));
+    if (wasPaused && !mustDropFinishedCurrent || !hasSetQueue()) {
+      return { rebuilt: false };
+    }
     try {
       await replaceQueueAndPlay(plan.ids, plan.startIndex, {
         sourcePlaylistId: playlistId == null ? void 0 : playlistId
@@ -3000,7 +3051,7 @@
     const pair = peekSkipSettings(ep, ctx);
     return { skipIntroSec: pair.intro, skipOutroSec: pair.outro };
   }
-  async function resolveResumeSeekSec(ep, songId, ctx) {
+  async function resolveResumeSeekDetail(ep, songId, ctx) {
     const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
     const candidates = [];
     if (ep && ep.progress) candidates.push(ep.progress);
@@ -3015,11 +3066,14 @@
     const dur = ctx && ctx.durationSec || ep && ep.durationSec || queueSong && (queueSong.durationSec != null ? queueSong.durationSec : queueSong.duration) || null;
     let best = null;
     for (const prog of candidates) {
-      const sec = resumeSeekSec(prog, dur || prog && prog.durationSec || null);
-      if (sec != null && (best == null || sec > best)) best = sec;
+      const sec2 = resumeSeekSec(prog, dur || prog && prog.durationSec || null);
+      if (sec2 != null && (best == null || sec2 > best)) best = sec2;
     }
     const { skipIntroSec } = await skipSettingsFor(ep, ctx);
-    return applyIntroSkip(best, skipIntroSec, dur);
+    const sec = applyIntroSkip(best, skipIntroSec, dur);
+    if (sec == null) return { sec: null, kind: null };
+    if (best != null) return { sec, kind: "bookmark" };
+    return { sec, kind: "intro" };
   }
   async function resolveResumePlan(ep, songId, ctx) {
     const queueSong = (getData().queueSongs || []).find((s) => Number(s && s.id) === Number(songId));
@@ -3666,7 +3720,9 @@
         return r || { ok: false, error: "\u79FB\u9664\u5931\u8D25" };
       }
       await reloadQueueIfCurrent(gen);
-      void rebuildHostQueueFromPodcastList();
+      void rebuildHostQueueFromPodcastList({
+        dropCurrentIfMissing: opts.dropCurrentIfMissing === true
+      });
       return r;
     } catch (e) {
       rollbackQueue(before, gen);
@@ -4101,7 +4157,8 @@
   }
 
   // ui/lib/rows.js
-  function progressBadgeHtml(prog, durationSec) {
+  function progressBadgeHtml(prog, durationSec, opts = {}) {
+    const showPosition = opts.showPosition === true;
     const healed = effectiveProgress(prog, durationSec);
     const dur = healed ? healed.durationSec : resolveDurationSec(null, durationSec);
     const durText = dur ? fmtSec(dur) : "";
@@ -4112,19 +4169,50 @@
     const ratio = progressRatio(prog, durationSec);
     if (ratio > 0 && durText) {
       const pct = Math.max(2, Math.round(ratio * 100));
-      const timeLabel = `${fmtSec(pos)} / ${durText}`;
+      const timeLabel = showPosition ? `${fmtSec(pos)} / ${durText}` : durText;
       return `<span class="prog-badge" title="\u8FDB\u5EA6 ${pct}%"><span class="t">${escapeHtml(timeLabel)}</span><span class="bar" style="--p:${pct}"><i></i></span></span>`;
     }
     return durText ? `<span class="prog-badge"><span class="t">${escapeHtml(durText)}</span></span>` : "";
   }
+  function progressBadgeOptsForRow(row) {
+    if (!row) return {};
+    if (row.classList && row.classList.contains("q-row")) return { showPosition: true };
+    if (row.hasAttribute && row.hasAttribute("data-from-waitlist")) return { showPosition: true };
+    return {};
+  }
   function coverHtml(url, title, cls) {
     const klass = cls || "ep-cover";
     const abs = absoluteCoverUrl(url);
+    const letterSrc = String(title || "?").trim();
+    const letter = letterSrc.charAt(0).toUpperCase() || "?";
+    const color = colorFromString(letterSrc === "?" ? "" : letterSrc);
     if (abs) {
-      return `<img class="${klass}" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />`;
+      return `<img class="${klass}" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover data-cover-letter="${escapeHtml(letter)}" data-cover-color="${escapeHtml(color)}" />`;
     }
-    const letter = String(title || "?").trim().charAt(0).toUpperCase() || "?";
-    return `<div class="cover-ph ${klass === "ep-cover" ? "" : klass}" style="background:${colorFromString(title || "")}">${escapeHtml(letter)}</div>`;
+    return `<div class="cover-ph ${klass === "ep-cover" ? "" : klass}" style="background:${color}">${escapeHtml(letter)}</div>`;
+  }
+  function bindCoverFallbacks(root) {
+    if (!root || typeof root.querySelectorAll !== "function") return;
+    root.querySelectorAll("img[data-cover]").forEach((img) => {
+      if (img.dataset.coverBound === "1") return;
+      img.dataset.coverBound = "1";
+      const fail = () => {
+        if (!img || !img.parentNode) return;
+        const letter = img.getAttribute("data-cover-letter") || "?";
+        const color = img.getAttribute("data-cover-color") || colorFromString("");
+        const ph = (img.ownerDocument || document).createElement("div");
+        ph.className = "cover-ph";
+        if (img.classList.contains("sub-card__cover")) ph.classList.add("sub-card__cover");
+        else if (img.classList.contains("ep-cover")) {
+        }
+        ph.setAttribute("aria-hidden", "true");
+        ph.style.background = color;
+        ph.textContent = letter;
+        img.replaceWith(ph);
+      };
+      img.addEventListener("error", fail);
+      if (img.complete && !(Number(img.naturalWidth) > 0) && img.currentSrc) fail();
+    });
   }
   function rowDataset(ep) {
     const attrs = [];
@@ -4161,6 +4249,7 @@
     const lead = opts.leadHtml || "";
     const pending = !!opts.pending;
     const fromWaitlist = !!opts.fromWaitlist;
+    const showPosition = opts.showPosition === true || fromWaitlist || /\bq-row\b/.test(String(opts.extraClass || ""));
     const headGrid = lead ? "ep-head q-head" : "ep-head";
     const channelAttr = opts.channelLink ? `data-channel-tap data-idx="${idx}"` : "";
     const titleAttr = `data-title-tap data-idx="${idx}"`;
@@ -4170,7 +4259,7 @@
     const actions = (opts.actions || []).map(
       (a) => `<button type="button" class="icon-btn ${a.cls || ""}" data-act="${a.act}" data-idx="${idx}" title="${escapeHtml(a.title)}" ${a.attrs || ""}>${icon(a.iconName, 17)}</button>`
     ).join("");
-    return `<div class="ep-row${isCurrent ? " is-current" : ""}${pending ? " is-pending" : ""}${opts.extraClass ? " " + opts.extraClass : ""}" data-row data-idx="${idx}" ${pending ? 'aria-busy="true" ' : ""}${fromWaitlist ? 'data-from-waitlist="1" ' : ""}${rowDataset(ep)}><div class="${headGrid}">` + lead + cover + `<div><button type="button" class="ep-title--tap" data-title-tap data-idx="${idx}" title="\u67E5\u770B\u8BE6\u60C5">${escapeHtml(ep.title || "\u672A\u547D\u540D")}</button><div class="meta-line">` + showName + (pending ? `<span class="q-pending">\u6B63\u5728\u52A0\u5165\u2026</span>` : `<span data-now-badge ${isCurrent && label ? "" : "hidden"}>${escapeHtml(isCurrent ? label : "")}</span><span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec)}</span>` + (showDate ? `<span class="hide-sm">${escapeHtml(fmtTime(dateMs))}</span>` : "")) + `</div></div></div><div class="actions-row"><button type="button" class="icon-btn icon-btn--play" data-play-btn data-idx="${idx}" title="${playButtonLabel({ isCurrent, phase: snap.phase, pending, fromWaitlist })}" aria-label="${playButtonLabel({ isCurrent, phase: snap.phase, pending, fromWaitlist })}"${pending ? " disabled" : ""}>${pending ? '<span class="q-spinner" aria-hidden="true"></span>' : icon(playIcon, 17)}</button>` + actions + (opts.moreHtml || "") + `</div></div>`;
+    return `<div class="ep-row${isCurrent ? " is-current" : ""}${pending ? " is-pending" : ""}${opts.extraClass ? " " + opts.extraClass : ""}" data-row data-idx="${idx}" ${pending ? 'aria-busy="true" ' : ""}${fromWaitlist ? 'data-from-waitlist="1" ' : ""}${rowDataset(ep)}><div class="${headGrid}">` + lead + cover + `<div><button type="button" class="ep-title--tap" data-title-tap data-idx="${idx}" title="\u67E5\u770B\u8BE6\u60C5">${escapeHtml(ep.title || "\u672A\u547D\u540D")}</button><div class="meta-line">` + showName + (pending ? `<span class="q-pending">\u6B63\u5728\u52A0\u5165\u2026</span>` : `<span data-now-badge ${isCurrent && label ? "" : "hidden"}>${escapeHtml(isCurrent ? label : "")}</span><span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec, { showPosition })}</span>` + (showDate ? `<span class="hide-sm">${escapeHtml(fmtTime(dateMs))}</span>` : "")) + `</div></div></div><div class="actions-row"><button type="button" class="icon-btn icon-btn--play" data-play-btn data-idx="${idx}" title="${playButtonLabel({ isCurrent, phase: snap.phase, pending, fromWaitlist })}" aria-label="${playButtonLabel({ isCurrent, phase: snap.phase, pending, fromWaitlist })}"${pending ? " disabled" : ""}>${pending ? '<span class="q-spinner" aria-hidden="true"></span>' : icon(playIcon, 17)}</button>` + actions + (opts.moreHtml || "") + `</div></div>`;
   }
   function moreMenuHtml(items, wrapKey) {
     const body = items.map((it) => {
@@ -4194,7 +4283,7 @@
       const dur = Number(row.getAttribute("data-duration")) || null;
       const base = readRowProgress(row);
       const prog = liveProgressFor({ id: songId, progress: base, duration: dur }, current);
-      if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
+      if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur, progressBadgeOptsForRow(row));
     });
   }
   var rowProgressTick = null;
@@ -4254,7 +4343,7 @@
       const dur = Number(row.getAttribute("data-duration")) || null;
       const base = readRowProgress(row);
       const prog = idMatch ? liveProgressFor({ id: songId, progress: base, duration: dur }, current) : base;
-      if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
+      if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur, progressBadgeOptsForRow(row));
     });
     ensureRowProgressTick(current.phase);
   }
@@ -4915,7 +5004,7 @@
     openModal({
       title: `\u8DF3\u8FC7\u5934\u5C3E${opts.showTitle ? " \xB7 " + opts.showTitle : ""}`,
       body,
-      size: "sheet",
+      size: "compact",
       actions: []
     });
     bindSkipEditor(body, {
@@ -6186,6 +6275,7 @@
     if (!box) return;
     const playOpts = handlers.playOpts || {};
     const list = Array.isArray(items) ? items : [];
+    bindCoverFallbacks(box);
     box.querySelectorAll("[data-title-tap]").forEach((btn) => {
       if (!markBound(btn)) return;
       btn.addEventListener("click", () => {
@@ -6259,12 +6349,14 @@
             return;
           }
           const sub = (getData().subs || []).find((s) => s && String(s.id) === subId) || null;
+          const progressPos = ep.progress && ep.progress.positionSec != null ? ep.progress.positionSec : null;
           openSkipEditorModal({
             subscriptionId: subId,
             showTitle: sub && sub.title || ep.showTitle || "",
             skipIntroSec: sub && sub.skipIntroSec,
             skipOutroSec: sub && sub.skipOutroSec,
-            positionSec: ep.positionSec != null ? ep.positionSec : null
+            // Queue/recent rows keep progress under ep.progress; history keeps it top-level.
+            positionSec: progressPos != null ? progressPos : ep.positionSec != null ? ep.positionSec : null
           });
         }
       });
@@ -6827,11 +6919,13 @@
   }
   function subCoverHtml(sub) {
     const abs = absoluteCoverUrl(sub.coverUrl);
+    const letterSrc = String(sub.title || "?").trim();
+    const letter = letterSrc.charAt(0).toUpperCase() || "?";
+    const color = colorFromString(letterSrc === "?" ? "" : letterSrc);
     if (abs) {
-      return `<img class="sub-card__cover" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`;
+      return `<img class="sub-card__cover" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover data-cover-letter="${escapeHtml(letter)}" data-cover-color="${escapeHtml(color)}" />`;
     }
-    const letter = String(sub.title || "?").trim().charAt(0).toUpperCase() || "?";
-    return `<div class="sub-card__cover cover-ph" style="background:${colorFromString(sub.title || "")}">${escapeHtml(letter)}</div>`;
+    return `<div class="sub-card__cover cover-ph" style="background:${color}">${escapeHtml(letter)}</div>`;
   }
   function renderSubs() {
     const box = $("subList");
@@ -6887,6 +6981,7 @@
       );
       return `<div class="sub-card${selectState.mode ? " select-mode" : ""}${selected ? " is-selected" : ""}" data-sub-card data-sub-id="${escapeHtml(s.id)}" data-idx="${idx}" role="button" tabindex="0">` + lead + subCoverHtml(s) + `<div class="sub-card__body"><div class="sub-card__title">${escapeHtml(s.title || s.url)}</div>` + authorHtml + `</div>` + more + `</div>`;
     }).join("");
+    bindCoverFallbacks(box);
     if (selectState.mode) {
       box.querySelectorAll("input[data-sel-key]").forEach((input) => {
         input.addEventListener("click", (ev) => ev.stopPropagation());
@@ -8603,7 +8698,22 @@
     return null;
   }
   function normalizeFeedLookup(url) {
-    return String(url || "").trim().replace(/\/+$/, "").toLowerCase();
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      u.hash = "";
+      u.username = "";
+      u.password = "";
+      u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
+      if (u.protocol === "http:") u.protocol = "https:";
+      if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
+        u.pathname = u.pathname.replace(/\/+$/, "");
+      }
+      return u.toString().toLowerCase();
+    } catch {
+      return raw.replace(/\/+$/, "").toLowerCase();
+    }
   }
   function letterPlaceholderSource(showTitle, title) {
     const show = String(showTitle || "").trim();
@@ -9166,22 +9276,40 @@
       ...extra
     });
   }
+  function scrollNavTabFullyIntoView(btn) {
+    const nav = btn && btn.closest ? btn.closest(".nav") : null;
+    if (!nav || !btn || typeof btn.getBoundingClientRect !== "function") return;
+    const pad = 12;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    if (btnRect.left < navRect.left + pad) {
+      nav.scrollLeft -= navRect.left + pad - btnRect.left;
+    } else if (btnRect.right > navRect.right - pad) {
+      nav.scrollLeft += btnRect.right - (navRect.right - pad);
+    }
+  }
   function switchTab(name) {
     if (!TABS.includes(name) || name === activeTab) {
       if (TABS.includes(name)) {
         document.querySelectorAll(".nav button").forEach((btn) => {
-          btn.setAttribute("aria-current", btn.getAttribute("data-tab") === name ? "page" : "false");
+          const on = btn.getAttribute("data-tab") === name;
+          btn.setAttribute("aria-current", on ? "page" : "false");
+          if (on) scrollNavTabFullyIntoView(btn);
         });
       }
       return;
     }
     activeTab = name;
     TABS.forEach((tab) => setHidden($("tab-" + tab), tab !== name));
+    let activeBtn = null;
     document.querySelectorAll(".nav button").forEach((btn) => {
       const isActive = btn.getAttribute("data-tab") === name;
-      if (isActive) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
+      if (isActive) {
+        btn.setAttribute("aria-current", "page");
+        activeBtn = btn;
+      } else btn.removeAttribute("aria-current");
     });
+    if (activeBtn) scrollNavTabFullyIntoView(activeBtn);
     if (name === "favorites") renderFavorites();
     if (name === "history") loadHistoryView();
     if (name === "subs") renderSubs();
