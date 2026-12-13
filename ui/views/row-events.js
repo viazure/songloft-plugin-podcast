@@ -11,6 +11,8 @@
  */
 
 import { togglePopover, closePopovers } from "../lib/modal.js";
+import { getData } from "../lib/store.js";
+import { openSkipEditorModal, resolveSubscriptionIdForEpisode } from "../lib/skipEditor.js";
 import {
   notify,
   playEpisode,
@@ -25,6 +27,7 @@ import { episodeSongId } from "../lib/playThrough.js";
 import * as Host from "../lib/host.js";
 import { openShowNote } from "./show-note.js";
 import { openChannelDialog } from "./channel-dialog.js";
+import { bindCoverFallbacks } from "../lib/rows.js";
 
 async function defaultPlayToggle(ep, row, items, opts = {}) {
   const snap = Playback.get();
@@ -97,6 +100,7 @@ export function bindRowInteractions(box, items, handlers = {}) {
   if (!box) return;
   const playOpts = handlers.playOpts || {};
   const list = Array.isArray(items) ? items : [];
+  bindCoverFallbacks(box);
 
   box.querySelectorAll("[data-title-tap]").forEach((btn) => {
     if (!markBound(btn)) return;
@@ -170,6 +174,24 @@ export function bindRowInteractions(box, items, handlers = {}) {
       if (act === "queue") await toggleQueueMembership(ep, btn);
       else if (act === "cast") await castToSpeaker(ep.songId, { prepareIfMissing: ep });
       else if (act === "fav") await toggleFavorite(ep, null);
+      else if (act === "skip") {
+        const subId = resolveSubscriptionIdForEpisode(ep);
+        if (!subId) {
+          notify("这一集找不到所属频道，无法设置跳过头尾", "warn");
+          return;
+        }
+        const sub = (getData().subs || []).find((s) => s && String(s.id) === subId) || null;
+        const progressPos =
+          ep.progress && ep.progress.positionSec != null ? ep.progress.positionSec : null;
+        openSkipEditorModal({
+          subscriptionId: subId,
+          showTitle: (sub && sub.title) || ep.showTitle || "",
+          skipIntroSec: sub && sub.skipIntroSec,
+          skipOutroSec: sub && sub.skipOutroSec,
+          // Queue/recent rows keep progress under ep.progress; history keeps it top-level.
+          positionSec: progressPos != null ? progressPos : ep.positionSec != null ? ep.positionSec : null,
+        });
+      }
     });
   });
 }

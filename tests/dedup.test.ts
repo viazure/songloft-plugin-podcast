@@ -13,7 +13,6 @@ describe("dedup_key", () => {
   it("feed id stable for normalized URL", () => {
     const a = feedIdFromUrl("https://Example.com/feed.xml/");
     const b = feedIdFromUrl("https://example.com/feed.xml");
-    // hostname case may differ after URL() — still deterministic per normalized form
     expect(feedIdFromUrl("https://example.com/feed.xml")).toBe(
       feedIdFromUrl("https://example.com/feed.xml/")
     );
@@ -23,7 +22,6 @@ describe("dedup_key", () => {
     expect(a).toMatch(/^[0-9a-f]{12}$/);
     expect(b).toMatch(/^[0-9a-f]{12}$/);
   });
-});
 
   it("treats http and https feed URLs as the same identity", () => {
     expect(normalizeFeedUrl("http://keychange.xyz/feed/audio.xml")).toBe(
@@ -33,3 +31,10 @@ describe("dedup_key", () => {
       feedIdFromUrl("https://keychange.xyz/feed/audio.xml")
     );
   });
+
+  it("strips www from feed hostnames", () => {
+    expect(normalizeFeedUrl("https://www.example.com/feed.xml")).toBe(
+      "https://example.com/feed.xml"
+    );
+  });
+});

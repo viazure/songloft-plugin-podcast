@@ -58,7 +58,14 @@ function resumeHoldSecFor(songId, livePos) {
     return null;
   }
   const live = Number(livePos) || 0;
+  // Catch-up after our resume seek landed.
   if (live + RESUME_HOLD_SLACK_SEC >= resumeHold.sec) {
+    resumeHold = null;
+    return null;
+  }
+  // Host reports a real mid position far from the hold — user scrubbed the
+  // host bar (or seek landed elsewhere). Stop pinning the list to the old bookmark.
+  if (live >= 5 && Math.abs(live - resumeHold.sec) > 15) {
     resumeHold = null;
     return null;
   }
@@ -227,10 +234,27 @@ export function applyHostState(hostState) {
   }
 
   if (state.phase === "play_request" || state.phase === "preparing") {
+    const wantId =
+      state.current && state.current.songId != null ? Number(state.current.songId) : null;
+    // setQueue is in flight: host often still reports the *previous* track for
+    // a beat. Adopting that song as current would fight the request (resume the
+    // old row / fail sync / look like「跳到上一条」). Wait until host matches.
+    if (
+      wantId != null &&
+      Number.isFinite(wantId) &&
+      hostSongId != null &&
+      Number(hostSongId) !== wantId
+    ) {
+      set({
+        hostSongId,
+        hostHint: playing ? "正在切换到所选单集…" : state.hostHint,
+      });
+      return;
+    }
     if (playing) {
       set({
         phase: "playing",
-        current: nextCurrent,
+        current: matched ? state.current : nextCurrent,
         hostSongId,
         positionSec: t,
         durationSec: d,
@@ -242,7 +266,7 @@ export function applyHostState(hostState) {
     if (matched || hostSongId === (state.current && state.current.songId)) {
       set({
         phase: playing ? "playing" : "paused",
-        current: nextCurrent,
+        current: matched ? state.current : nextCurrent,
         hostSongId,
         positionSec: t,
         durationSec: d,
@@ -326,8 +350,10 @@ export function phaseLabel(phase) {
  * win while the same episode is actively playing again near the start —
  * otherwise a re-listen shows a checkmark at 5:19/16:09.
  *
- * While a resume seek is in flight, host time often stays near 0 — prefer the
- * hold / stored mid bookmark so the list does not look like it restarted.
+ * While an explicit resume seek is in flight, host time often stays near 0 —
+ * `holdResumeProgress` keeps the bookmark visible. Do **not** fall back to
+ * stored mid-progress for every ~0 host report:「从列表开头播放」also starts at 0
+ * and must show live time, not the old bookmark.
  */
 export function liveProgressFor(song, snap) {
   const playingId = currentSongId(snap);
@@ -342,13 +368,8 @@ export function liveProgressFor(song, snap) {
         : null);
     const hostDur =
       typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null;
-    const storedPos = prog && Number(prog.positionSec) > 0 ? Number(prog.positionSec) : 0;
     const holdSec = resumeHoldSecFor(song.id, pos);
     if (holdSec != null) pos = Math.max(pos, holdSec);
-    else if (storedPos >= 5 && pos + RESUME_HOLD_SLACK_SEC < storedPos && !isNearEnd(storedPos, epDur || hostDur)) {
-      // No explicit hold (e.g. auto-advance) — still avoid flashing 0 over a bookmark.
-      pos = storedPos;
-    }
     const dur = resolveDurationSec(
       hostDur != null ? { durationSec: hostDur } : prog,
       epDur,

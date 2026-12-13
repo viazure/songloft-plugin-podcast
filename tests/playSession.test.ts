@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { decidePlayAction, readHostPlayback } from "../ui/lib/playSession.js";
+import {
+  decidePlayAction,
+  idsToAppendToLiveQueue,
+  planAdoptHostOrder,
+  planRebuildLiveQueue,
+  readHostPlayback,
+} from "../ui/lib/playSession.js";
 
 describe("readHostPlayback", () => {
   it("reads snake_case getState fields", () => {
@@ -49,7 +55,7 @@ describe("readHostPlayback", () => {
 describe("decidePlayAction", () => {
   const ids = [1, 2, 3];
 
-  it("confirms when host state is missing, and still orders the target first", () => {
+  it("confirms when host state is missing, and starts from the target's own row", () => {
     const action = decidePlayAction({
       host: readHostPlayback(null),
       targetSongId: 2,
@@ -58,8 +64,8 @@ describe("decidePlayAction", () => {
     expect(action).toMatchObject({
       type: "confirm-replace",
       reason: "unknown",
-      ids: [2, 1, 3],
-      startIndex: 0,
+      ids: [1, 2, 3],
+      startIndex: 1,
       playMode: "order",
     });
   });
@@ -78,14 +84,23 @@ describe("decidePlayAction", () => {
     });
   });
 
-  it("resumes the same paused episode without rebuilding, but only when it is already first", () => {
+  it("appends a target that is not in the list instead of prepending it", () => {
+    const action = decidePlayAction({
+      host: readHostPlayback({ is_playing: false, queue: [] }),
+      targetSongId: 9,
+      intendedIds: ids,
+    });
+    expect(action).toMatchObject({ type: "set-queue", ids: [1, 2, 3, 9], startIndex: 3 });
+  });
+
+  it("resumes the same paused episode without rebuilding, even mid-list", () => {
     const action = decidePlayAction({
       host: readHostPlayback({
         current_song: { id: 2 },
         current_time: 90,
         is_playing: false,
-        queue: [2, 1],
-        current_index: 0,
+        queue: [1, 2, 3],
+        current_index: 1,
         source_playlist_id: 100,
       }),
       targetSongId: 2,
@@ -93,17 +108,17 @@ describe("decidePlayAction", () => {
       podcastPlaylistId: 100,
     });
     expect(action.type).toBe("resume");
-    expect(action.ids[0]).toBe(2);
-    expect(action.startIndex).toBe(0);
+    expect(action.ids).toEqual([1, 2, 3]);
+    expect(action.startIndex).toBe(1);
   });
 
-  it("does not restart the same episode that is already first and playing", () => {
+  it("does not restart the same episode that is already playing", () => {
     const action = decidePlayAction({
       host: readHostPlayback({
         current_song: { id: 2 },
         is_playing: true,
-        queue: [2, 1, 3],
-        current_index: 0,
+        queue: [1, 2, 3],
+        current_index: 1,
       }),
       targetSongId: 2,
       intendedIds: [1, 2, 3],
@@ -111,25 +126,7 @@ describe("decidePlayAction", () => {
     expect(action.type).toBe("noop-playing");
   });
 
-  it("re-anchors the same episode to the front when it is not the first row", () => {
-    const action = decidePlayAction({
-      host: readHostPlayback({
-        current_song: { id: 2 },
-        is_playing: true,
-        queue: [1, 2, 3],
-        current_index: 1,
-        source_playlist_id: 100,
-      }),
-      targetSongId: 2,
-      intendedIds: [1, 2, 3],
-      podcastPlaylistId: 100,
-    });
-    expect(action.type).toBe("set-queue");
-    expect(action.ids).toEqual([2, 1, 3]);
-    expect(action.startIndex).toBe(0);
-  });
-
-  it("confirms before re-anchoring a same-id episode from an unknown source", () => {
+  it("does not restart an already-playing episode, wherever it sits in the list", () => {
     const action = decidePlayAction({
       host: readHostPlayback({
         current_song: { id: 2 },
@@ -142,7 +139,7 @@ describe("decidePlayAction", () => {
       intendedIds: [1, 2, 3],
       podcastPlaylistId: 100,
     });
-    expect(action).toMatchObject({ type: "confirm-replace", reason: "not-in-front" });
+    expect(action).toMatchObject({ type: "noop-playing", ids: [1, 2, 3], startIndex: 1 });
   });
 
   it("confirms when another song is current, even if the queue ids happen to match", () => {
@@ -173,7 +170,7 @@ describe("decidePlayAction", () => {
     expect(action.type).toBe("confirm-replace");
   });
 
-  it("re-anchors another episode without asking when the host plays our own「播客」queue", () => {
+  it("rebuilds our own「播客」queue for another episode without asking, keeping order", () => {
     const action = decidePlayAction({
       host: readHostPlayback({
         current_song: { id: 1 },
@@ -186,10 +183,41 @@ describe("decidePlayAction", () => {
       intendedIds: [1, 2, 3],
       podcastPlaylistId: 100,
     });
-    expect(action).toMatchObject({ type: "set-queue", ids: [3, 1, 2], startIndex: 0 });
+    expect(action).toMatchObject({ type: "set-queue", ids: [1, 2, 3], startIndex: 2 });
   });
 
-  it("paused but not first is not treated as a resume", () => {    const action = decidePlayAction({
+  it("skips confirm when sourcePlaylistId is missing but current is already in「播客」order", () => {
+    const action = decidePlayAction({
+      host: readHostPlayback({
+        current_song: { id: 1 },
+        is_playing: true,
+        queue: [1, 2, 3],
+        current_index: 0,
+      }),
+      targetSongId: 3,
+      intendedIds: [1, 2, 3],
+      podcastPlaylistId: 100,
+    });
+    expect(action).toMatchObject({ type: "set-queue", ids: [1, 2, 3], startIndex: 2 });
+  });
+
+  it("still confirms when switching from an explicitly foreign playlist", () => {
+    const action = decidePlayAction({
+      host: readHostPlayback({
+        current_song: { id: 1 },
+        is_playing: true,
+        queue: [1, 2, 3],
+        source_playlist_id: 55,
+      }),
+      targetSongId: 3,
+      intendedIds: [1, 2, 3],
+      podcastPlaylistId: 100,
+    });
+    expect(action).toMatchObject({ type: "confirm-replace", reason: "different-source" });
+  });
+
+  it("paused but not current is not treated as a resume", () => {
+    const action = decidePlayAction({
       host: readHostPlayback({
         current_song: { id: 2 },
         is_playing: false,
@@ -197,10 +225,114 @@ describe("decidePlayAction", () => {
         current_index: 1,
         source_playlist_id: 100,
       }),
-      targetSongId: 2,
+      targetSongId: 3,
       intendedIds: [1, 2, 3],
       podcastPlaylistId: 100,
     });
     expect(action.type).toBe("set-queue");
+    expect(action.startIndex).toBe(2);
+  });
+});
+
+describe("idsToAppendToLiveQueue / planRebuildLiveQueue", () => {
+  it("mirrors new ids onto an active podcast session", () => {
+    expect(
+      idsToAppendToLiveQueue({
+        host: readHostPlayback({
+          current_song: { id: 1 },
+          queue: [1, 2],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        addedSongIds: [2, 3],
+        podcastMemberIds: [1, 2, 3],
+      })
+    ).toEqual([3]);
+  });
+
+  it("rebuild keeps the current index after reorder", () => {
+    expect(
+      planRebuildLiveQueue({
+        host: readHostPlayback({
+          current_song: { id: 2 },
+          current_time: 44,
+          queue: [1, 2, 3],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        nextIds: [3, 2],
+        podcastMemberIds: [2, 3],
+      })
+    ).toEqual({ ids: [3, 2], startIndex: 1, resumeSec: 44 });
+  });
+
+  it("dropCurrentIfMissing reshapes after auto-removing a finished current", () => {
+    expect(
+      planRebuildLiveQueue({
+        host: readHostPlayback({
+          current_song: { id: 2 },
+          current_time: 1800,
+          is_playing: false,
+          queue: [1, 2, 3],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        nextIds: [1, 3],
+        podcastMemberIds: [1, 2, 3],
+        dropCurrentIfMissing: true,
+      })
+    ).toEqual({ ids: [1, 3], startIndex: 1, resumeSec: null });
+  });
+});
+
+describe("planAdoptHostOrder", () => {
+  it("adopts a pure host reorder under the podcast source playlist", () => {
+    expect(
+      planAdoptHostOrder({
+        host: readHostPlayback({
+          current_song: { id: 2 },
+          queue: [3, 2, 1],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        podcastIds: [1, 2, 3],
+      })
+    ).toEqual({ nextIds: [3, 2, 1] });
+  });
+
+  it("returns null when order already matches", () => {
+    expect(
+      planAdoptHostOrder({
+        host: readHostPlayback({
+          queue: [1, 2, 3],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        podcastIds: [1, 2, 3],
+      })
+    ).toBeNull();
+  });
+
+  it("returns null for a different source playlist or membership drift", () => {
+    expect(
+      planAdoptHostOrder({
+        host: readHostPlayback({
+          queue: [3, 2, 1],
+          source_playlist_id: 9,
+        }),
+        podcastPlaylistId: 8,
+        podcastIds: [1, 2, 3],
+      })
+    ).toBeNull();
+    expect(
+      planAdoptHostOrder({
+        host: readHostPlayback({
+          queue: [3, 2],
+          source_playlist_id: 8,
+        }),
+        podcastPlaylistId: 8,
+        podcastIds: [1, 2, 3],
+      })
+    ).toBeNull();
   });
 });

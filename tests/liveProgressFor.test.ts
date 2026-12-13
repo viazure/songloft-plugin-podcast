@@ -58,4 +58,67 @@ describe("liveProgressFor", () => {
     expect(prog?.positionSec).toBe(120);
     expect(prog?.durationSec).toBe(1941);
   });
+
+  it("follows host scrub instead of pinning a stale stored bookmark", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 3600 },
+      hostSongId: 7,
+      positionSec: 600,
+      durationSec: 3600,
+    });
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 3600,
+        progress: { positionSec: 1856, durationSec: 3600, completed: false },
+      },
+      Playback.get()
+    );
+
+    expect(prog?.positionSec).toBe(600);
+  });
+
+  it("play-from-start at ~0 does not pin a mid-track stored bookmark", () => {
+    Playback.clearResumeHold(null);
+    Playback.setPhase("playing", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 4379 },
+      hostSongId: 7,
+      positionSec: 0,
+      durationSec: 4379,
+    });
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 4379,
+        progress: { positionSec: 3933, durationSec: 4379, completed: false },
+      },
+      Playback.get()
+    );
+
+    expect(prog?.positionSec).toBeLessThan(5);
+  });
+
+  it("drops resume hold when host position diverges after a scrub", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 3600 },
+      hostSongId: 7,
+      positionSec: 400,
+      durationSec: 3600,
+    });
+    Playback.holdResumeProgress(7, 1856);
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 3600,
+        progress: { positionSec: 1856, durationSec: 3600, completed: false },
+      },
+      Playback.get()
+    );
+
+    // livePositionSec may advance a fraction while phase === "playing".
+    expect(prog?.positionSec).toBeCloseTo(400, 0);
+  });
 });

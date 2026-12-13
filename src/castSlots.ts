@@ -74,7 +74,7 @@ export type CastExecInput = {
   songIds: number[];
   kind: SnapshotKind;
   deviceId?: string;
-  /** Kept for API compatibility; a cast always starts at the front (index 0). */
+  /** Kept for API compatibility; playback starts at the target's own index. */
   startIndex?: number;
   songId?: number;
   playMode?: string;
@@ -92,6 +92,8 @@ export type CastExecResult = {
   count?: number;
   /** True when the playlist order was changed (target moved to the front). */
   orderChanged?: boolean;
+  /** True when the episode had to be appended to the list before playing. */
+  added?: boolean;
   deviceId?: string;
   deviceName?: string;
   accountId?: string;
@@ -113,11 +115,13 @@ export type CleanupItem = {
   kind?: SnapshotKind;
 };
 
-export type FrontMove = {
-  playlistId: number;
-  playlistName: string;
+/** Where playback should start inside the saved「播客」order. */
+export type StartPlan = {
   songIds: number[];
-  moved: boolean;
+  /** -1 when the episode is not in the list and could not be added. */
+  startIndex: number;
+  /** True when the episode had to be appended to the list first. */
+  added: boolean;
 };
 
 export type CastSlotRuntime = {
@@ -133,8 +137,6 @@ export type CastSlotRuntime = {
   pickTarget(devices: DeviceTarget[], requestedId?: string): DeviceTarget | null;
   listGroups(): Promise<MiotGroup[] | null>;
   playerStatus(accountId: string, deviceId: string): Promise<PlayerState | null>;
-  /** Move one episode to the front of the saved「播客」playlist. */
-  moveToFront?(songId: number, playlistId: number): Promise<FrontMove>;
   play(
     playlistId: number,
     target: DeviceTarget,
@@ -330,18 +332,17 @@ async function readPlaylistMeta(
 }
 
 /**
- * Move `songId` to index 0 of the persistent「播客」playlist.
+ * Resolve where a cast should start in the persistent「播客」playlist.
  *
- * An episode that is already first is left untouched (no needless reorder).
- * A missing episode is added, then reordered to the front — this is the only
- * write a cast performs on the playlist. `appendToPodcastQueue` still appends.
+ * The saved order is the user's: an episode already in the list starts at its
+ * own index. A missing episode is appended to the end (never prepended), so the
+ * rows the user arranged keep their positions.
  */
-export async function moveEpisodeToFront(
+export async function resolveCastStartIndex(
   api: SnapshotPlaylistsApi,
   playlistId: number,
-  playlistName: string,
   songId: number
-): Promise<FrontMove> {
+): Promise<StartPlan> {
   const id = Number(songId);
   const readIds = async (): Promise<number[]> => {
     if (typeof api.getSongs !== "function") return [];
@@ -350,37 +351,28 @@ export async function moveEpisodeToFront(
   };
   const current = await readIds();
   if (!Number.isFinite(id) || id <= 0) {
-    return { playlistId, playlistName, songIds: current, moved: false };
+    return { songIds: current, startIndex: current.length ? 0 : -1, added: false };
   }
-  if (current[0] === id) {
-    return { playlistId, playlistName, songIds: current, moved: false };
-  }
+  const at = current.indexOf(id);
+  if (at >= 0) return { songIds: current, startIndex: at, added: false };
+
   let ids = current;
   if (!current.includes(id)) {
     if (typeof api.addSongs !== "function") {
-      throw new Error("宿主不支持写入「播客」列表，无法加入这一集");
+      return { songIds: current, startIndex: -1, added: false };
     }
     await api.addSongs(playlistId, [id]);
     ids = await readIds();
-    // Empty「播客」after the queue finishes is normal. If addSongs did not
-    // stick (e.g. host skipped a missing/deleted song id), try replaceSongs
-    // before giving up so cast can still seed position 1.
+    // An empty list after the queue finished is normal. If addSongs did not
+    // stick, try replaceSongs so a cast can still start on this episode.
     if (!ids.includes(id) && ids.length === 0 && typeof api.replaceSongs === "function") {
       await api.replaceSongs(playlistId, [id]);
       ids = await readIds();
     }
-    if (!ids.includes(id)) {
-      throw new Error(
-        "无法把这一集加入「播客」列表（宿主未接受该曲，可能已从曲库删除）。请重新打开单集后再投放。"
-      );
-    }
   }
-  const next = [id, ...ids.filter((x) => x !== id)];
-  if (typeof api.reorder !== "function") {
-    throw new Error("宿主不支持调整歌单顺序，无法把这一集移到「播客」第一位");
-  }
-  await api.reorder(playlistId, next);
-  return { playlistId, playlistName, songIds: next, moved: true };
+  const at2 = ids.indexOf(id);
+  if (at2 < 0) return { songIds: ids, startIndex: -1, added: false };
+  return { songIds: ids, startIndex: at2, added: true };
 }
 
 function fail(
@@ -474,22 +466,17 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
       ? requested
       : songIds[0];
 
-  let move: FrontMove;
+  // The saved order belongs to the user: cast from the target's own row and
+  // leave the list alone. A missing episode is appended (membership write),
+  // never prepended, so the rest of the order stays untouched.
+  let start: StartPlan;
   try {
-    const moved = runtime.moveToFront
-      ? await runtime.moveToFront(targetSongId, podcastPlaylistId)
-      : await moveEpisodeToFront(
-          runtime.playlists,
-          podcastPlaylistId,
-          exists.name,
-          targetSongId
-        );
-    move = moved;
+    start = await resolveCastStartIndex(runtime.playlists, podcastPlaylistId, targetSongId);
   } catch (e) {
     return fail({
       reason: "cast_failed",
-      error: `无法把这一集移到「播客」列表第一位：${String(
-        (e as Error)?.message ?? e ?? "调整顺序失败"
+      error: `无法读取「播客」列表：${String(
+        (e as Error)?.message ?? e ?? "读取失败"
       )}。未向音箱发出播放请求。`,
       playlistId: podcastPlaylistId,
       playlistName: exists.name,
@@ -507,14 +494,14 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
 
   // Never ask MIoT to start an empty / missing-target「播客」list. That is what
   // produced HTTP 200 + {success:false,error:"failed to start playlist"} after
-  // the queue finished and the last row was removed.
-  if (!move.songIds.includes(targetSongId)) {
+  // the queue finished.
+  if (start.startIndex < 0) {
     return fail({
       reason: "cast_failed",
       error:
-        "未能把这一集放到「播客」列表第一位，未向音箱发出播放请求。请重新打开该单集后再投放。",
+        "这一集不在「播客」列表里，也没能加入列表，未向音箱发出播放请求。请重新打开该单集后再投放。",
       playlistId: podcastPlaylistId,
-      playlistName: move.playlistName || exists.name,
+      playlistName: exists.name,
       deviceId: target.deviceId,
       deviceName: target.deviceName,
       accountId: target.accountId,
@@ -524,19 +511,20 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
       uncertain: false,
       generation,
       warning,
-      orderChanged: move.moved,
-      songIds: move.songIds,
-      count: move.songIds.length,
+      orderChanged: false,
+      songIds: start.songIds,
+      count: start.songIds.length,
     });
   }
 
-  const count = move.songIds.length;
+  const count = start.songIds.length;
   const base = {
     playlistId: podcastPlaylistId,
-    playlistName: move.playlistName || exists.name,
-    songIds: move.songIds,
+    playlistName: exists.name,
+    songIds: start.songIds,
     count,
-    orderChanged: move.moved,
+    orderChanged: false,
+    added: start.added,
     deviceId: target.deviceId,
     deviceName: target.deviceName,
     accountId: target.accountId,
@@ -549,7 +537,7 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
   let attempt: PlayAttempt;
   try {
     attempt = await runtime.play(podcastPlaylistId, target, {
-      startIndex: 0,
+      startIndex: start.startIndex,
       songId: targetSongId,
       playMode: input.playMode || "order",
     });
@@ -563,7 +551,7 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
       reason: "cast_failed",
       error: `已向音箱发出播放请求，但结果不明确：${
         attempt.error || "请在智能音箱插件里确认当前播放"
-      }。「播客」列表顺序已调整为从这一集开始（这一步在播放请求之前完成）。不能保证音箱仍在播原来的队列。`,
+      }。「播客」列表顺序未改变。不能保证音箱仍在播原来的队列。`,
       ...base,
       playIssued: true,
       uncertain: true,
@@ -571,9 +559,7 @@ async function runCast(runtime: CastSlotRuntime, input: CastExecInput): Promise<
   }
 
   if (!attempt.ok) {
-    const orderNote = move.moved
-      ? "「播客」列表顺序已调整为从这一集开始（这一步在播放请求之前完成），但"
-      : "「播客」列表顺序未改变，但";
+    const orderNote = "「播客」列表顺序未改变，但";
     if (!attempt.playIssued) {
       return fail({
         error: `播放请求未能发出：${attempt.error || "投放失败"}。${orderNote}不能保证音箱上的原队列可以恢复。`,

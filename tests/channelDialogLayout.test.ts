@@ -44,6 +44,50 @@ describe("channel dialog narrow layout", () => {
     expect(dialogSrc).toMatch(/全部加入/);
   });
 
+  it("uses one shared skip editor instead of the old stretched two-row form", () => {
+    // The old markup had a grid row per field with the unit on its own line.
+    expect(dialogSrc).not.toMatch(/channelSkipIntro/);
+    expect(dialogSrc).not.toMatch(/channelSkipSave/);
+    expect(dialogSrc).not.toMatch(/channel-dialog__skip-row/);
+    expect(dialogSrc).toMatch(/channelSkipMount/);
+    expect(dialogSrc).toMatch(/renderSkipEditor\(/);
+    expect(dialogSrc).toMatch(/bindSkipEditor\(/);
+    // Collapsed by default — same pattern as ShowNote.
+    expect(dialogSrc).toMatch(/<details class="channel-dialog__skip"/);
+    expect(dialogSrc).toMatch(/data-channel-skip-value/);
+    expect(dialogSrc).toMatch(/skipSummary\(/);
+    expect(dialogSrc).not.toMatch(/channel-dialog__skip-title/);
+    expect(css).not.toMatch(/border-top:\s*1px dashed/);
+
+    // Label + input stay on one line; the field flexes instead of stretching.
+    expect(css).toMatch(/\.skip-edit__row\s*\{[^}]*display:\s*flex/s);
+    expect(css).toMatch(/\.skip-edit__row\s*\{[^}]*margin:\s*0/s);
+    expect(css).toMatch(/input\.skip-edit__field\s*\{[^}]*flex:\s*1\s+1\s+auto/s);
+    expect(css).toMatch(/input\.skip-edit__field\s*\{[^}]*width:\s*auto/s);
+    expect(css).not.toMatch(/\.channel-dialog__skip-row\s*\{[^}]*grid-template-columns/s);
+  });
+
+  it("gives「全部加入」the same chip shape as refresh / index history", () => {
+    expect(dialogSrc).toMatch(
+      /<button type="button" class="chip-btn" id="channelAddAll"/
+    );
+    expect(dialogSrc).not.toMatch(/class="btn btn--tonal btn--sm" id="channelAddAll"/);
+  });
+
+  it("reports a failed「全部加入」instead of silently doing nothing", () => {
+    // The handler used to be try/finally with no catch, so a thrown request
+    // restored the button and showed nothing at all.
+    const at = dialogSrc.indexOf(`querySelector("#channelAddAll").addEventListener`);
+    expect(at).toBeGreaterThan(-1);
+    const end = dialogSrc.indexOf("channelRefreshBtn.addEventListener", at);
+    const handler = dialogSrc.slice(at, end > at ? end : at + 2200);
+    expect(handler).toMatch(/catch\s*\(/);
+    expect(handler).toContain("加入「播客」列表失败");
+    // Restoring `textContent` wiped the chip's icon span permanently.
+    expect(handler).toContain("innerHTML = prevHtml");
+    expect(handler).not.toContain("btn.textContent = prev");
+  });
+
   it("uses a leading back control with channel hero and no footer close action", () => {
     expect(dialogSrc).toMatch(/actions:\s*\[\s*\]/);
     expect(dialogSrc).toMatch(/closeIcon:\s*"arrowLeft"/);
@@ -72,6 +116,9 @@ describe("channel dialog narrow layout", () => {
     expect(modalSrc).toMatch(/modal__head--nav/);
     expect(modalSrc).toMatch(/modalOnClose/);
     expect(css).toMatch(/\.modal__head--nav/);
+    // Default × is top-right; leading back clears margin-left.
+    expect(css).toMatch(/\.modal__head #appModalClose[^{]*\{[^}]*margin-left:\s*auto/s);
+    expect(css).toMatch(/\.modal__head--nav #appModalClose[^{]*\{[^}]*margin-left:\s*0/s);
     expect(css).toMatch(/\.channel-dialog__hero/);
     expect(css).toMatch(/\.channel-dialog__desc/);
     expect(css).toMatch(/\.channel-dialog__more[^{]*\{[^}]*background:\s*none/s);

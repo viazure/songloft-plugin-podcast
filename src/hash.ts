@@ -31,7 +31,7 @@ export function normalizeFeedUrl(raw: string): string {
     u.hash = "";
     u.username = "";
     u.password = "";
-    u.hostname = u.hostname.toLowerCase();
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
     if (u.protocol === "http:") u.protocol = "https:";
     // strip trailing slash on pathname (except root)
     if (u.pathname.length > 1 && u.pathname.endsWith("/")) {

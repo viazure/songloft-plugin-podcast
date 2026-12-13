@@ -84,22 +84,42 @@ function persistUiCache(extra = {}) {
   });
 }
 
+/** Scroll the tab strip so the active pill is fully visible (not half-clipped). */
+function scrollNavTabFullyIntoView(btn) {
+  const nav = btn && btn.closest ? btn.closest(".nav") : null;
+  if (!nav || !btn || typeof btn.getBoundingClientRect !== "function") return;
+  const pad = 12;
+  const navRect = nav.getBoundingClientRect();
+  const btnRect = btn.getBoundingClientRect();
+  if (btnRect.left < navRect.left + pad) {
+    nav.scrollLeft -= navRect.left + pad - btnRect.left;
+  } else if (btnRect.right > navRect.right - pad) {
+    nav.scrollLeft += btnRect.right - (navRect.right - pad);
+  }
+}
+
 function switchTab(name) {
   if (!TABS.includes(name) || name === activeTab) {
     if (TABS.includes(name)) {
       document.querySelectorAll(".nav button").forEach((btn) => {
-        btn.setAttribute("aria-current", btn.getAttribute("data-tab") === name ? "page" : "false");
+        const on = btn.getAttribute("data-tab") === name;
+        btn.setAttribute("aria-current", on ? "page" : "false");
+        if (on) scrollNavTabFullyIntoView(btn);
       });
     }
     return;
   }
   activeTab = name;
   TABS.forEach((tab) => setHidden($("tab-" + tab), tab !== name));
+  let activeBtn = null;
   document.querySelectorAll(".nav button").forEach((btn) => {
     const isActive = btn.getAttribute("data-tab") === name;
-    if (isActive) btn.setAttribute("aria-current", "page");
-    else btn.removeAttribute("aria-current");
+    if (isActive) {
+      btn.setAttribute("aria-current", "page");
+      activeBtn = btn;
+    } else btn.removeAttribute("aria-current");
   });
+  if (activeBtn) scrollNavTabFullyIntoView(activeBtn);
   if (name === "favorites") renderFavorites();
   if (name === "history") loadHistoryView();
   if (name === "subs") renderSubs();
@@ -300,6 +320,9 @@ async function init() {
 
   const caps = await Host.getCapabilities();
   actions.setCapabilities(caps);
+  // Load settings before any playback accounting starts: 「播完后从列表移除」is
+  // read from here, and an empty store would silently fall back to its default.
+  await loadSettings();
   if (caps.available && caps.hasPlayer) {
     actions.startProgressTracking();
     try {

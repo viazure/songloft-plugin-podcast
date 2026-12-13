@@ -27,10 +27,22 @@ export function channelCoverFromSubs(feedUrl, subs) {
 }
 
 function normalizeFeedLookup(url) {
-  return String(url || "")
-    .trim()
-    .replace(/\/+$/, "")
-    .toLowerCase();
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    u.hash = "";
+    u.username = "";
+    u.password = "";
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (u.protocol === "http:") u.protocol = "https:";
+    if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
+      u.pathname = u.pathname.replace(/\/+$/, "");
+    }
+    return u.toString().toLowerCase();
+  } catch {
+    return raw.replace(/\/+$/, "").toLowerCase();
+  }
 }
 
 /** Prefer the channel title, then the episode title, then "?". */

@@ -2,26 +2,37 @@
  * Background playback accounting via songloft.events.onPlayEvent (P1).
  *
  * PlayEvent carries only play | finish | skip + song id — no continuous
- * position stream. Mid-track position still comes from the plugin page
+ * position stream. Mid-track progress still prefers the plugin page when open
  * (Host.onStateChange → /api/progress). onPlayEvent (host ≥ 2.8.2) still
- * records history / marks completed when the user plays from the host queue
- * or bottom bar without the plugin UI open. No `events` permission is required
+ * records history / marks completed when the user plays from the host queue or
+ * bottom bar without the plugin UI open. No `events` permission is required
  * (plugin-toolchain#10).
  *
- * If the host lacks onPlayEvent, only in-page play/queue paths write history.
- *
- * Finish → ledger write uses `FINISH_LEDGER_WRITE` (default on) plus a
- * source blacklist (`landing_failed` / empty). Mid-track seconds still rely
- * on foreground flush / return-to-foreground getState.
+ * Skip-intro / skip-outro seek needs `songloft.player`. The host does not expose
+ * that API to the plugin backend today, so background keep-alive only keeps the
+ * ledger; actual seeks run in the plugin UI (`SongloftPlugin.player.seek`).
+ * When a player is present (tests / future hosts), outro uses a light getState
+ * poll because events have no position ticks.
  */
 
 import type { PlayEvent } from "@songloft/plugin-sdk";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
 import { usableCoverUrl } from "./coverUrl";
+import { readHostPlaybackSnapshot } from "./liveQueueSync";
+import { removeFromPodcastQueue } from "./podcastQueue";
+import {
+  applyIntroSkip,
+  outroSeekSec,
+  shouldSkipOutro,
+  trimSecondsFor,
+} from "./playbackTrim";
 import { resumeSeekSec } from "./progressMath";
 import {
+  findByUrl,
   getProgress,
   isNearEnd,
+  loadSettings,
+  loadSubscriptions,
   recordHistory,
   rememberSongMapping,
   resolveDurationSec,
@@ -32,6 +43,13 @@ import {
 const DEDUPE_MS = 2500;
 const RESUME_RETRY = 5;
 const RESUME_GAP_MS = 400;
+const OUTRO_POLL_MS = 2000;
+/**
+ * Host「上一曲」mid-track emits skip → play on the *same* songId (music-style
+ * restart-from-0). For podcasts we promote that to a normal play(previousId)
+ * in the live queue so one press changes episodes like「切歌」.
+ */
+const RESTART_TO_PREV_MS = 2500;
 
 /**
  * Finish → ledger write for trusted sources (incl. miot speaker Timer ends).
@@ -53,12 +71,44 @@ export function __setFinishLedgerWriteForTests(on: boolean | null): void {
   finishLedgerWriteOverride = on;
 }
 
+type HostPlayerState = {
+  current_time?: number;
+  currentTime?: number;
+  current_song?: { id?: number; duration?: number; durationSec?: number } | null;
+  currentSong?: { id?: number; duration?: number; durationSec?: number } | null;
+  duration?: number;
+  queue?: unknown;
+  songs?: unknown;
+  song_ids?: unknown;
+  songIds?: unknown;
+};
+
 type HostPlayer = {
   seek?: (seconds: number) => unknown | Promise<unknown>;
-  getState?: () =>
-    | Promise<{ current_time?: number; current_song?: { id?: number } | null }>
-    | { current_time?: number; current_song?: { id?: number } | null };
+  getState?: () => Promise<HostPlayerState> | HostPlayerState;
+  play?: (songId?: number) => unknown | Promise<unknown>;
 };
+
+/**
+ * Previous song in the live host queue (order as reported by getState).
+ * Exported for tests. `null` when already at the head or current is missing.
+ */
+export function previousSongIdInQueue(
+  queue: number[] | null | undefined,
+  currentId: number
+): number | null {
+  const ids = Array.isArray(queue) ? queue : [];
+  const cur = Number(currentId);
+  if (!Number.isFinite(cur) || cur <= 0) return null;
+  let idx = -1;
+  for (let i = 0; i < ids.length; i++) {
+    if (Number(ids[i]) === cur) idx = i;
+  }
+  // Prefer the last match so a duplicated current id still has a predecessor.
+  if (idx <= 0) return null;
+  const prev = Number(ids[idx - 1]);
+  return Number.isFinite(prev) && prev > 0 ? prev : null;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -66,11 +116,53 @@ function sleep(ms: number): Promise<void> {
 
 function hostPlayer(): HostPlayer | null {
   const p = (songloft as { player?: HostPlayer }).player;
-  return p && typeof p.seek === "function" ? p : null;
+  return p || null;
+}
+
+/** Resolve per-subscription skip intro/outro for an episode identity. */
+export async function resolveSkipPairForFeed(
+  feedUrl: string,
+  subscriptionId?: string | null
+): Promise<{ intro: number; outro: number }> {
+  try {
+    const list = await loadSubscriptions();
+    if (subscriptionId) {
+      const byId = list.find((s) => s && s.id === subscriptionId);
+      if (byId) {
+        return {
+          intro: trimSecondsFor(byId.skipIntroSec, 0),
+          outro: trimSecondsFor(byId.skipOutroSec, 0),
+        };
+      }
+    }
+    const byUrl = findByUrl(list, feedUrl);
+    if (byUrl) {
+      return {
+        intro: trimSecondsFor(byUrl.skipIntroSec, 0),
+        outro: trimSecondsFor(byUrl.skipOutroSec, 0),
+      };
+    }
+  } catch {
+    /* storage may be unavailable in tests */
+  }
+  return { intro: 0, outro: 0 };
 }
 
 /**
- * After host auto-advance / bar play, seek saved mid-progress.
+ * Pure: bookmark + skip-intro → seek target. Exported for tests.
+ * `null` means leave the playhead alone.
+ */
+export function computePlaySeekTarget(
+  prog: { positionSec?: number; durationSec?: number | null; completed?: boolean } | null | undefined,
+  durationSec: number | null | undefined,
+  skipIntroSec: number
+): number | null {
+  const resume = resumeSeekSec(prog, durationSec);
+  return applyIntroSkip(resume, skipIntroSec, durationSec);
+}
+
+/**
+ * After host auto-advance / bar play, seek saved mid-progress or skip-intro.
  * Retries because seek often no-ops until the new track has actually loaded.
  */
 async function resumePlaybackPosition(songId: number): Promise<void> {
@@ -80,20 +172,40 @@ async function resumePlaybackPosition(songId: number): Promise<void> {
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) return;
   const prog = await getProgress(id.feedUrl, id.guid);
-  const target = resumeSeekSec(prog, id.durationSec ?? prog?.durationSec ?? null);
+  const durationSec = id.durationSec ?? prog?.durationSec ?? null;
+  const skip = await resolveSkipPairForFeed(id.feedUrl, id.subscriptionId);
+  const target = computePlaySeekTarget(prog, durationSec, skip.intro);
   if (target == null) return;
 
   for (let i = 0; i < RESUME_RETRY; i++) {
     await sleep(i === 0 ? 500 : RESUME_GAP_MS);
     try {
+      // Check current track *before* seek — otherwise a mid-retry「上一曲」can
+      // land the intro/bookmark seek on whatever track the host already moved to.
+      if (typeof player.getState === "function") {
+        const stBefore = await player.getState();
+        const curBefore =
+          stBefore && (stBefore.current_song != null ? stBefore.current_song : stBefore.currentSong);
+        const curIdBefore = curBefore && curBefore.id;
+        if (curIdBefore != null && Number(curIdBefore) !== Number(songId)) return;
+      }
       await player.seek(target);
       if (typeof player.getState !== "function") return;
       const st = await player.getState();
-      const curId = st && st.current_song && st.current_song.id;
+      const cur = st && (st.current_song != null ? st.current_song : st.currentSong);
+      const curId = cur && cur.id;
       if (curId != null && Number(curId) !== Number(songId)) return;
-      const t = st && typeof st.current_time === "number" ? st.current_time : 0;
+      const t =
+        st && typeof st.current_time === "number"
+          ? st.current_time
+          : st && typeof st.currentTime === "number"
+            ? st.currentTime
+            : 0;
       if (t >= target - 3) {
-        songloft.log.info(`[podcast] resumed songId=${songId} @ ${Math.round(target)}s`);
+        songloft.log.info(
+          `[podcast] resumed songId=${songId} @ ${Math.round(target)}s` +
+            (skip.intro > 0 && (resumeSeekSec(prog, durationSec) == null) ? " (skip-intro)" : "")
+        );
         return;
       }
     } catch (e) {
@@ -106,7 +218,185 @@ type DedupeKey = string;
 const recent = new Map<DedupeKey, number>();
 
 let lastSongId: number | null = null;
+/** songId from the most recent skip event (host prev/next leaving a track). */
+let recentSkipSongId: number | null = null;
+let recentSkipAt = 0;
 let subscribed = false;
+
+let outroTimer: ReturnType<typeof setInterval> | null = null;
+let outroWatchSongId: number | null = null;
+/** Cached skip-outro seconds for the watched song — avoid reloading subs every poll. */
+let outroWatchSkipSec = 0;
+/** Bumped on each arm so an in-flight resolve cannot overwrite a newer watch. */
+let outroArmGen = 0;
+let outroFiredSongId: number | null = null;
+
+/** Recent play-event decisions for /api/status (host vs plugin diagnosis). */
+export type PlayEventDiag = {
+  at: number;
+  type: string;
+  songId: number;
+  note: string;
+  detail?: Record<string, unknown>;
+};
+const playEventDiag: PlayEventDiag[] = [];
+const PLAY_EVENT_DIAG_MAX = 20;
+
+function pushDiag(
+  type: string,
+  songId: number,
+  note: string,
+  detail?: Record<string, unknown>
+): void {
+  playEventDiag.push({ at: Date.now(), type, songId, note, detail });
+  while (playEventDiag.length > PLAY_EVENT_DIAG_MAX) playEventDiag.shift();
+  const extra = detail ? ` ${JSON.stringify(detail)}` : "";
+  songloft.log.info(`[podcast] playDiag ${type} songId=${songId} ${note}${extra}`);
+}
+
+/** Test/status helper: recent skip/play/prev-promotion decisions. */
+export function getPlayEventDiag(): PlayEventDiag[] {
+  return playEventDiag.slice();
+}
+
+function probePlayerCaps(): {
+  hasPlayer: boolean;
+  hasPlay: boolean;
+  hasSeek: boolean;
+  hasGetState: boolean;
+} {
+  const player = hostPlayer();
+  return {
+    hasPlayer: !!player,
+    hasPlay: !!(player && typeof player.play === "function"),
+    hasSeek: !!(player && typeof player.seek === "function"),
+    hasGetState: !!(player && typeof player.getState === "function"),
+  };
+}
+
+/** True when host just restarted this song via skip→play (「上一曲」mid-track). */
+function consumeSameSongRestart(songId: number, at: number): boolean {
+  if (recentSkipSongId == null) return false;
+  const skipped = Number(recentSkipSongId) === Number(songId);
+  const fresh = at - recentSkipAt >= 0 && at - recentSkipAt <= RESTART_TO_PREV_MS;
+  recentSkipSongId = null;
+  recentSkipAt = 0;
+  return skipped && fresh;
+}
+
+function isPendingSameSongRestart(songId: number, at: number): boolean {
+  return (
+    recentSkipSongId != null &&
+    Number(recentSkipSongId) === Number(songId) &&
+    at - recentSkipAt >= 0 &&
+    at - recentSkipAt <= RESTART_TO_PREV_MS
+  );
+}
+
+/** Resolve previous id from live queue, else persisted「播客」playlist order. */
+async function resolvePreviousSongId(currentSongId: number): Promise<{
+  prevId: number | null;
+  source: "live" | "playlist" | "none";
+  queueLen: number;
+  reason?: string;
+}> {
+  const cur = Number(currentSongId);
+  const player = hostPlayer();
+  if (player && typeof player.getState === "function") {
+    try {
+      const st = await player.getState();
+      const snap = readHostPlaybackSnapshot(st);
+      const liveCur =
+        snap.currentId != null && Number(snap.currentId) > 0
+          ? Number(snap.currentId)
+          : cur;
+      const fromLive = previousSongIdInQueue(snap.queue, liveCur);
+      if (fromLive != null && Number(fromLive) !== liveCur) {
+        return { prevId: fromLive, source: "live", queueLen: snap.queue.length };
+      }
+      if (snap.queue.length > 0) {
+        return {
+          prevId: null,
+          source: "live",
+          queueLen: snap.queue.length,
+          reason: "at_live_head_or_missing",
+        };
+      }
+    } catch (e) {
+      return {
+        prevId: null,
+        source: "none",
+        queueLen: 0,
+        reason: `getState:${String(e ?? "")}`,
+      };
+    }
+  }
+  try {
+    const settings = await loadSettings();
+    const plId = settings.podcastPlaylistId;
+    if (plId == null || !(plId > 0)) {
+      return { prevId: null, source: "none", queueLen: 0, reason: "no_playlist_id" };
+    }
+    const rows = await songloft.playlists.getSongs(plId);
+    const ids: number[] = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id = row && (row as { id?: number }).id;
+      if (typeof id === "number" && Number.isFinite(id) && id > 0) ids.push(id);
+    }
+    const fromPl = previousSongIdInQueue(ids, cur);
+    if (fromPl != null && Number(fromPl) !== cur) {
+      return { prevId: fromPl, source: "playlist", queueLen: ids.length };
+    }
+    return {
+      prevId: null,
+      source: "playlist",
+      queueLen: ids.length,
+      reason: "at_playlist_head_or_missing",
+    };
+  } catch (e) {
+    return {
+      prevId: null,
+      source: "none",
+      queueLen: 0,
+      reason: `playlist:${String(e ?? "")}`,
+    };
+  }
+}
+
+/**
+ * Host mid-track「上一曲」restarted this song — play the previous queue item
+ * instead (standard track change). Returns true when play(prev) was issued.
+ */
+async function playPreviousInLiveQueue(currentSongId: number): Promise<boolean> {
+  const caps = probePlayerCaps();
+  if (!caps.hasPlay) {
+    pushDiag("prev-promote", currentSongId, "no_player_play", caps);
+    return false;
+  }
+  const player = hostPlayer();
+  if (!player || typeof player.play !== "function") return false;
+
+  const resolved = await resolvePreviousSongId(currentSongId);
+  if (resolved.prevId == null) {
+    pushDiag("prev-promote", currentSongId, "no_previous", resolved);
+    return false;
+  }
+  try {
+    await player.play(resolved.prevId);
+    pushDiag("prev-promote", currentSongId, "played_previous", {
+      prevId: resolved.prevId,
+      source: resolved.source,
+      queueLen: resolved.queueLen,
+    });
+    return true;
+  } catch (e) {
+    pushDiag("prev-promote", currentSongId, "play_threw", {
+      prevId: resolved.prevId,
+      error: String(e ?? ""),
+    });
+    return false;
+  }
+}
 
 function dedupe(key: DedupeKey, now: number): boolean {
   // Missing key must not fall back to 0 — host/test timestamps near epoch
@@ -137,6 +427,49 @@ export function isTrustedFinishSource(source: unknown): boolean {
   return true;
 }
 
+/**
+ * Drop a finished episode from the host「播客」playlist, when the user kept the
+ * setting on.
+ *
+ * Opt-out rather than always-on: the host never removes finished tracks by
+ * itself, so without this the playlist grows forever. But it *is* a write to a
+ * host playlist, so it stays behind a switch — turning it off leaves removal to
+ * 「移除已听完」. Failures are logged, never surfaced: bookkeeping must not
+ * interrupt playback.
+ *
+ * Never removes the track the host is still pointing at (mirrors the UI path) —
+ * that would yank the row out from under an active playhead (e.g. skip-outro
+ * before finish). Finish later re-attempts removal once the host has moved on.
+ */
+async function autoRemoveFinishedFromQueue(songId: number): Promise<void> {
+  if (!Number.isFinite(songId) || songId <= 0) return;
+  try {
+    const settings = await loadSettings();
+    if (settings.removeFinishedFromQueue === false) return;
+    const player = hostPlayer();
+    if (player && typeof player.getState === "function") {
+      try {
+        const st = await player.getState();
+        const live = readStatePosition(st);
+        if (live.songId != null && Number(live.songId) === Number(songId)) {
+          songloft.log.info(
+            `[podcast] auto-remove skipped songId=${songId} (still current)`
+          );
+          return;
+        }
+      } catch {
+        /* if state is unavailable, fall through and try remove */
+      }
+    }
+    await removeFromPodcastQueue(songloft.playlists, [songId]);
+    songloft.log.info(`[podcast] auto-removed finished songId=${songId} from「播客」`);
+  } catch (e) {
+    songloft.log.warn(
+      `[podcast] auto-remove songId=${songId} failed: ${String(e ?? "")}`
+    );
+  }
+}
+
 /** When the host advances to the next track, mark the previous completed if near end. */
 async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
   const prev = await resolveEpisodeIdentity(prevSongId, { remember: true });
@@ -158,6 +491,188 @@ async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
     lastSongId: prevSongId,
     lastPlayedAt: Date.now(),
   }).catch(() => {});
+
+  await autoRemoveFinishedFromQueue(prevSongId);
+}
+
+function stopOutroWatch(): void {
+  if (outroTimer != null) {
+    clearInterval(outroTimer);
+    outroTimer = null;
+  }
+  outroWatchSongId = null;
+  outroWatchSkipSec = 0;
+}
+
+/**
+ * Arm skip-outro polling only when the host exposes player getState+seek and
+ * this subscription actually has an outro trim. Resolves skip settings once
+ * up front so the 2s tick does not reload every subscription.
+ */
+async function startOutroWatch(songId: number): Promise<void> {
+  stopOutroWatch();
+  if (outroFiredSongId != null && Number(outroFiredSongId) !== Number(songId)) {
+    outroFiredSongId = null;
+  }
+  const player = hostPlayer();
+  if (
+    !player ||
+    typeof player.getState !== "function" ||
+    typeof player.seek !== "function"
+  ) {
+    // No backend player → no seek; keep-alive ledger only (see file header).
+    return;
+  }
+  const gen = ++outroArmGen;
+  try {
+    const id = await resolveEpisodeIdentity(songId, { remember: true });
+    if (!id || gen !== outroArmGen) return;
+    const skip = await resolveSkipPairForFeed(id.feedUrl, id.subscriptionId);
+    if (!(skip.outro > 0) || gen !== outroArmGen) return;
+    const still = hostPlayer();
+    if (
+      !still ||
+      typeof still.getState !== "function" ||
+      typeof still.seek !== "function"
+    ) {
+      return;
+    }
+    outroWatchSongId = songId;
+    outroWatchSkipSec = skip.outro;
+    outroTimer = setInterval(() => {
+      void pollOutroWatch().catch((e) => {
+        songloft.log.warn(`[podcast] outro poll: ${String(e ?? "")}`);
+      });
+    }, OUTRO_POLL_MS);
+  } catch (e) {
+    songloft.log.warn(`[podcast] startOutroWatch: ${String(e ?? "")}`);
+  }
+}
+
+function readStatePosition(st: HostPlayerState | null | undefined): {
+  songId: number | null;
+  positionSec: number | null;
+  durationSec: number | null;
+} {
+  if (!st) return { songId: null, positionSec: null, durationSec: null };
+  const cur = st.current_song != null ? st.current_song : st.currentSong;
+  const songId = cur && cur.id != null ? Number(cur.id) : null;
+  const positionSec =
+    typeof st.current_time === "number"
+      ? st.current_time
+      : typeof st.currentTime === "number"
+        ? st.currentTime
+        : null;
+  const fromSong =
+    cur && typeof cur.duration === "number"
+      ? cur.duration
+      : cur && typeof cur.durationSec === "number"
+        ? cur.durationSec
+        : null;
+  const durationSec =
+    typeof st.duration === "number" && st.duration > 0
+      ? st.duration
+      : fromSong != null && fromSong > 0
+        ? fromSong
+        : null;
+  return {
+    songId: Number.isFinite(songId as number) ? (songId as number) : null,
+    positionSec,
+    durationSec,
+  };
+}
+
+/** One outro-poll tick. Exported for tests. */
+export async function pollOutroWatch(): Promise<boolean> {
+  const songId = outroWatchSongId;
+  const skipOutroSec = outroWatchSkipSec;
+  if (songId == null || !(skipOutroSec > 0)) return false;
+  const player = hostPlayer();
+  if (!player || typeof player.getState !== "function") return false;
+  if (typeof player.seek !== "function") {
+    stopOutroWatch();
+    return false;
+  }
+
+  let st: HostPlayerState | null = null;
+  try {
+    st = await player.getState();
+  } catch {
+    return false;
+  }
+  const live = readStatePosition(st);
+  if (live.songId != null && Number(live.songId) !== Number(songId)) {
+    stopOutroWatch();
+    return false;
+  }
+
+  const id = await resolveEpisodeIdentity(songId, { remember: true });
+  if (!id) return false;
+
+  // Progress only after we know this feed has an outro trim (cached at arm time).
+  const prog = await getProgress(id.feedUrl, id.guid);
+  const durationSec = resolveDurationSec(
+    live.durationSec ?? prog?.durationSec,
+    id.durationSec,
+    live.positionSec
+  );
+  const positionSec = live.positionSec;
+
+  if (
+    !shouldSkipOutro({
+      positionSec,
+      durationSec,
+      skipOutroSec,
+      firedSongId: outroFiredSongId,
+      songId,
+    })
+  ) {
+    // Allow re-fire if the user scrubbed back out of the outro window.
+    if (
+      outroFiredSongId != null &&
+      Number(outroFiredSongId) === Number(songId) &&
+      durationSec != null &&
+      durationSec > 0 &&
+      positionSec != null &&
+      durationSec - positionSec > skipOutroSec
+    ) {
+      outroFiredSongId = null;
+    }
+    return false;
+  }
+
+  outroFiredSongId = Number(songId);
+  const target = outroSeekSec(durationSec as number);
+  try {
+    await player.seek(target);
+  } catch (e) {
+    songloft.log.warn(`[podcast] outro seek songId=${songId}: ${String(e ?? "")}`);
+  }
+
+  await upsertProgress({
+    feedUrl: id.feedUrl,
+    guid: id.guid,
+    completed: true,
+    positionSec: durationSec && durationSec > 0 ? durationSec : undefined,
+    durationSec: durationSec ?? undefined,
+    lastSongId: songId,
+    lastPlayedAt: Date.now(),
+  }).catch(() => {});
+
+  await touchHistoryProgress(id.feedUrl, id.guid, {
+    completed: true,
+    positionSec: durationSec && durationSec > 0 ? durationSec : undefined,
+    durationSec: durationSec ?? undefined,
+  }).catch(() => {});
+
+  songloft.log.info(
+    `[podcast] skip-outro songId=${songId} @ ${Math.round(Number(positionSec) || 0)}s → ${Math.round(target)}s`
+  );
+
+  // Still current after seek-to-tail — leave on the list; finish will remove.
+  await autoRemoveFinishedFromQueue(songId);
+  stopOutroWatch();
+  return true;
 }
 
 async function applyPlay(songId: number, at: number): Promise<void> {
@@ -200,16 +715,38 @@ async function applyPlay(songId: number, at: number): Promise<void> {
 
   lastSongId = songId;
 
-  // New track (or first play this session): restore bookmark. Same-song pause/play
-  // keeps prevId === songId and must not jump back to an old bookmark.
+  // Host「上一曲」mid-track restarts the same songId (music near-start rule).
+  // Promote to a normal play(previousId) so one press changes episodes.
+  const sameSongRestart = consumeSameSongRestart(songId, at);
+  if (sameSongRestart) {
+    pushDiag("play", songId, "same_song_restart_after_skip", { at });
+    const moved = await playPreviousInLiveQueue(songId);
+    if (moved) {
+      // play(prev) will emit its own play event → resume/intro for that episode.
+      return;
+    }
+    // Already first / no player: stay at 0, do not pull back to skip-intro.
+    pushDiag("play", songId, "restart_left_at_zero");
+    await startOutroWatch(songId);
+    return;
+  }
+
+  // New track (or first play this session): restore bookmark / skip-intro.
+  // Same-song pause/play keeps prevId === songId and must not jump back.
   if (prevId == null || prevId !== songId) {
     void resumePlaybackPosition(songId).catch((e) => {
       songloft.log.warn(`[podcast] resumePlaybackPosition: ${String(e ?? "")}`);
     });
+    await startOutroWatch(songId);
+  } else if (outroWatchSongId !== songId) {
+    await startOutroWatch(songId);
   }
 }
 
 async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
+  if (outroWatchSongId != null && Number(outroWatchSongId) === Number(songId)) {
+    stopOutroWatch();
+  }
   const source = typeof event.source === "string" ? event.source : "";
   const trusted = isTrustedFinishSource(source);
   const ledgerOn = isFinishLedgerWriteEnabled();
@@ -259,12 +796,24 @@ async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
     completed: true,
     positionSec: durationSec && durationSec > 0 ? durationSec : undefined,
   }).catch(() => {});
+
+  // Remove only after progress/history are safely written: if the host write
+  // fails we still keep the「已听完」record, so「移除已听完」can clean up later.
+  await autoRemoveFinishedFromQueue(songId);
 }
 
-async function applySkip(songId: number): Promise<void> {
+async function applySkip(songId: number, at: number): Promise<void> {
   // Skip = leaving this track early. Do not invent a position (events have none).
   // Do not mark completed from skip alone — near-end completion stays on
   // foreground / already-stored progress paths.
+  if (outroWatchSongId != null && Number(outroWatchSongId) === Number(songId)) {
+    stopOutroWatch();
+  }
+  // Use the event timestamp (same clock as play) so tests and delayed hosts
+  // still recognize skip→same-play as a mid-track「上一曲」restart.
+  recentSkipSongId = songId;
+  recentSkipAt = at;
+  pushDiag("skip", songId, "host_skip", { at });
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) return;
   await recordHistory({
@@ -290,11 +839,18 @@ export async function handlePlayEvent(event: PlayEvent): Promise<void> {
     if (type !== "play" && type !== "finish" && type !== "skip") return;
     const now = typeof event.timestamp === "number" ? event.timestamp : Date.now();
     const key = `${type}:${songId}`;
-    if (dedupe(key, now)) return;
+    // skip→same play (host mid-track prev) must not be eaten by play:dedupe from
+    // the episode we just started — otherwise we never promote to previous.
+    const pendingRestart = type === "play" && isPendingSameSongRestart(songId as number, now);
+    if (!pendingRestart && dedupe(key, now)) {
+      pushDiag(type, songId as number, "deduped", { at: now });
+      return;
+    }
+    if (pendingRestart) recent.set(key, now);
 
     if (type === "play") await applyPlay(songId as number, now);
     else if (type === "finish") await applyFinish(songId as number, event);
-    else if (type === "skip") await applySkip(songId as number);
+    else if (type === "skip") await applySkip(songId as number, now);
   } catch (e) {
     songloft.log.warn(`[podcast] play event handler failed: ${String(e ?? "")}`);
   }
@@ -315,10 +871,11 @@ export function subscribePlayEvents(): boolean {
     void handlePlayEvent(ev);
   });
   subscribed = true;
+  const caps = probePlayerCaps();
   songloft.log.info(
     `[podcast] subscribed to songloft.events.onPlayEvent; finishLedger=${
       isFinishLedgerWriteEnabled() ? "on" : "off(probe)"
-    }`
+    }; skipTrim=on; player={has:${caps.hasPlayer},play:${caps.hasPlay},seek:${caps.hasSeek},getState:${caps.hasGetState}}`
   );
   return true;
 }
@@ -334,16 +891,26 @@ export function unsubscribePlayEvents(): void {
   }
   subscribed = false;
   lastSongId = null;
+  recentSkipSongId = null;
+  recentSkipAt = 0;
+  stopOutroWatch();
+  outroFiredSongId = null;
 }
 
 export function isPlayEventsSubscribed(): boolean {
   return subscribed;
 }
 
-/** Test helper: clear dedupe / last-song state between cases. */
+/** Test helper: clear dedupe / last-song / outro-watch state between cases. */
 export function __resetPlayEventStateForTests(): void {
   recent.clear();
   lastSongId = null;
+  recentSkipSongId = null;
+  recentSkipAt = 0;
   subscribed = false;
   finishLedgerWriteOverride = null;
+  stopOutroWatch();
+  outroArmGen++;
+  outroFiredSongId = null;
+  playEventDiag.length = 0;
 }

@@ -28,10 +28,19 @@ import { currentSongId, phaseLabel, liveProgressFor, get as getSnap } from "./pl
 import { playButtonLabel } from "./playThrough.js";
 
 /**
- * Progress badge: `pos / dur` above a thin bar (reference playlist style),
- * or duration-only when not started; checkmark when completed.
+ * Progress badge.
+ *
+ * Default (更新 / 收藏 / 历史…): total duration on top, thin bar below when
+ * mid-progress — width stays stable even for long `h:mm:ss` totals.
+ * 「播客」列表 (`showPosition: true`): `pos / dur` + bar so the bookmark is exact.
+ * Completed: duration + checkmark.
+ *
+ * @param {object|null|undefined} prog
+ * @param {number|null|undefined} durationSec
+ * @param {{ showPosition?: boolean }} [opts]
  */
-export function progressBadgeHtml(prog, durationSec) {
+export function progressBadgeHtml(prog, durationSec, opts = {}) {
+  const showPosition = opts.showPosition === true;
   const healed = effectiveProgress(prog, durationSec);
   const dur = healed ? healed.durationSec : resolveDurationSec(null, durationSec);
   const durText = dur ? fmtSec(dur) : "";
@@ -47,7 +56,7 @@ export function progressBadgeHtml(prog, durationSec) {
   const ratio = progressRatio(prog, durationSec);
   if (ratio > 0 && durText) {
     const pct = Math.max(2, Math.round(ratio * 100));
-    const timeLabel = `${fmtSec(pos)} / ${durText}`;
+    const timeLabel = showPosition ? `${fmtSec(pos)} / ${durText}` : durText;
     return (
       `<span class="prog-badge" title="进度 ${pct}%">` +
       `<span class="t">${escapeHtml(timeLabel)}</span>` +
@@ -60,18 +69,57 @@ export function progressBadgeHtml(prog, durationSec) {
     : "";
 }
 
+/** Queue rows show pos/dur; other lists only show total + bar. */
+export function progressBadgeOptsForRow(row) {
+  if (!row) return {};
+  if (row.classList && row.classList.contains("q-row")) return { showPosition: true };
+  if (row.hasAttribute && row.hasAttribute("data-from-waitlist")) return { showPosition: true };
+  return {};
+}
+
 /** Cover image, or a coloured initial when no absolute url is available. */
 export function coverHtml(url, title, cls) {
   const klass = cls || "ep-cover";
   const abs = absoluteCoverUrl(url);
+  const letterSrc = String(title || "?").trim();
+  const letter = letterSrc.charAt(0).toUpperCase() || "?";
+  const color = colorFromString(letterSrc === "?" ? "" : letterSrc);
   if (abs) {
-    return `<img class="${klass}" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover />`;
+    return (
+      `<img class="${klass}" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" ` +
+      `data-cover data-cover-letter="${escapeHtml(letter)}" data-cover-color="${escapeHtml(color)}" />`
+    );
   }
-  const letter = String(title || "?").trim().charAt(0).toUpperCase() || "?";
   return (
     `<div class="cover-ph ${klass === "ep-cover" ? "" : klass}" ` +
-    `style="background:${colorFromString(title || "")}">${escapeHtml(letter)}</div>`
+    `style="background:${color}">${escapeHtml(letter)}</div>`
   );
+}
+
+/** Replace broken cover <img> nodes with the letter placeholder. */
+export function bindCoverFallbacks(root) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  root.querySelectorAll("img[data-cover]").forEach((img) => {
+    if (img.dataset.coverBound === "1") return;
+    img.dataset.coverBound = "1";
+    const fail = () => {
+      if (!img || !img.parentNode) return;
+      const letter = img.getAttribute("data-cover-letter") || "?";
+      const color = img.getAttribute("data-cover-color") || colorFromString("");
+      const ph = (img.ownerDocument || document).createElement("div");
+      ph.className = "cover-ph";
+      if (img.classList.contains("sub-card__cover")) ph.classList.add("sub-card__cover");
+      else if (img.classList.contains("ep-cover")) {
+        /* keep square size via .cover-ph rules next to .ep-cover */
+      }
+      ph.setAttribute("aria-hidden", "true");
+      ph.style.background = color;
+      ph.textContent = letter;
+      img.replaceWith(ph);
+    };
+    img.addEventListener("error", fail);
+    if (img.complete && !(Number(img.naturalWidth) > 0) && img.currentSrc) fail();
+  });
 }
 
 export function showNoteAvailable(ep) {
@@ -122,6 +170,7 @@ function readRowProgress(row) {
  * @param {boolean} [opts.channelLink] make the channel name open the show
  * @param {string}  [opts.coverHtml]   optional pre-rendered cover (history chain)
  * @param {boolean} [opts.pending]     loading placeholder in the queue
+ * @param {boolean} [opts.showPosition] progress badge shows `pos / dur` (「播客」列表)
  */
 export function episodeRowHtml(ep, idx, opts = {}) {
   const snap = getSnap();
@@ -138,6 +187,8 @@ export function episodeRowHtml(ep, idx, opts = {}) {
   const lead = opts.leadHtml || "";
   const pending = !!opts.pending;
   const fromWaitlist = !!opts.fromWaitlist;
+  const showPosition =
+    opts.showPosition === true || fromWaitlist || /\bq-row\b/.test(String(opts.extraClass || ""));
   const headGrid = lead ? "ep-head q-head" : "ep-head";
 
   // Cover + title → episode details; channel name → channel (when enabled).
@@ -176,7 +227,7 @@ export function episodeRowHtml(ep, idx, opts = {}) {
     (pending
       ? `<span class="q-pending">正在加入…</span>`
       : `<span data-now-badge ${isCurrent && label ? "" : "hidden"}>${escapeHtml(isCurrent ? label : "")}</span>` +
-        `<span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec)}</span>` +
+        `<span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec, { showPosition })}</span>` +
         (showDate ? `<span class="hide-sm">${escapeHtml(fmtTime(dateMs))}</span>` : "")) +
     `</div>` +
     `</div>` +
@@ -239,11 +290,11 @@ export function paintPlayingRowProgress(snap) {
     const dur = Number(row.getAttribute("data-duration")) || null;
     const base = readRowProgress(row);
     const prog = liveProgressFor({ id: songId, progress: base, duration: dur }, current);
-    if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
+    if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur, progressBadgeOptsForRow(row));
   });
 }
 
-/** ~1s tick while playing so the current row's bar moves with the player bar. */
+/** ~250ms tick while playing so the current row's bar keeps up with the host. */
 let rowProgressTick = null;
 function ensureRowProgressTick(phase) {
   if (phase === "playing") {
@@ -256,7 +307,7 @@ function ensureRowProgressTick(phase) {
         return;
       }
       paintPlayingRowProgress(snap);
-    }, 500);
+    }, 250);
     return;
   }
   if (rowProgressTick != null) {
@@ -318,7 +369,7 @@ export function paintRows(snap) {
     const prog = idMatch
       ? liveProgressFor({ id: songId, progress: base, duration: dur }, current)
       : base;
-    if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur);
+    if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur, progressBadgeOptsForRow(row));
   });
 
   ensureRowProgressTick(current.phase);

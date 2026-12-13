@@ -249,6 +249,57 @@ describe("history title backfill", () => {
     const stored = bag["play_history"] as Array<{ title: string }>;
     expect(stored[0].title).toBe(title);
   });
+
+  it("heals showTitle that was stored as the channel author", async () => {
+    const bag = installStorage();
+    const feedUrl = "https://example.com/zhongqing.xml";
+    bag["play_history"] = [
+      {
+        feedUrl,
+        guid: "ep-1",
+        title: "某一集",
+        showTitle: "重轻",
+        coverUrl: "https://cdn/ep.jpg",
+        playedAt: 1,
+        positionSec: 10,
+        completed: false,
+        songId: 1,
+      },
+    ];
+    await saveSubscriptions([
+      {
+        id: "zq",
+        url: feedUrl,
+        title: "不在场",
+        author: "重轻",
+        coverUrl: "https://cdn/show.jpg",
+        createdAt: 1,
+        updatedAt: 1,
+        lastSuccessAt: 1,
+        lastError: null,
+        lastSkippedNonAudio: 0,
+        episodeCount: 1,
+        truncated: false,
+        episodes: [
+          {
+            title: "某一集",
+            guid: "ep-1",
+            guidSource: "rss",
+            pubDate: null,
+            pubDateMs: null,
+            durationSec: 3600,
+            coverUrl: "https://cdn/ep.jpg",
+            enclosureUrl: "https://cdn/ep.mp3",
+            dedupKey: "dk1",
+          },
+        ],
+      },
+    ]);
+    const loaded = await loadHistory();
+    expect(loaded[0].showTitle).toBe("不在场");
+    const stored = bag["play_history"] as Array<{ showTitle: string }>;
+    expect(stored[0].showTitle).toBe("不在场");
+  });
 });
 describe("history sticky completed (P1-2 / P2)", () => {
   beforeEach(() => installStorage());

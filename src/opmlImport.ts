@@ -8,6 +8,7 @@ import { parseOpml, previewOpmlAgainstExisting, type OpmlPreviewResult } from ".
 import { runStoreMutation } from "./refresh";
 import {
   appendLog,
+  defaultHistoryIndexFields,
   findByUrl,
   loadSubscriptions,
   upsertSubscription,
@@ -129,6 +130,9 @@ async function importOpmlUnlocked(opmlText: string, nowMs: number): Promise<Opml
         lastSkippedNonAudio: 0,
         episodeCount: 0,
         truncated: false,
+        ...defaultHistoryIndexFields(),
+        skipIntroSec: 0,
+        skipOutroSec: 0,
         episodes: [],
       };
       list = await upsertSubscription(stub);

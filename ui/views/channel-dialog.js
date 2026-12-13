@@ -11,8 +11,9 @@ import { absoluteCoverUrl, colorFromString, fmtTime } from "../lib/format.js";
 import { hydrateIconSlots } from "../lib/icons.js";
 import { api } from "../lib/api.js";
 import { openModal, closeModal } from "../lib/modal.js";
-import { notify, onQueueChange } from "../lib/actions.js";
+import { mirrorPodcastAddsToHostQueue, notify, onQueueChange, reloadQueue } from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
+import { trimSecondsFor } from "../lib/playbackTrim.js";
 import {
   REFRESH_BUSY_TOAST,
   REFRESH_STILL_RUNNING_TOAST,
@@ -35,6 +36,7 @@ import {
 import * as Playback from "../lib/playback.js";
 import { getData } from "../lib/store.js";
 import { bindRowInteractions } from "./row-events.js";
+import { bindSkipEditor, renderSkipEditor, skipSummary } from "../lib/skipEditor.js";
 import {
   DEFAULT_HISTORY_INDEX_LIMIT,
   EPISODE_PAGE_SIZE,
@@ -59,9 +61,14 @@ function emptyChannelState(subId = "") {
     lastSuccessAt: null,
     lastError: null,
     aboutExpanded: false,
+    skipIntroSec: 0,
+    skipOutroSec: 0,
+    skipEditorRefresh: null,
     episodes: [],
     rendered: 0,
     busy: false,
+    /** True until the first episode payload arrives — avoid flashing「共 0 集」. */
+    loading: false,
     done: false,
     total: 0,
     truncated: false,
@@ -73,6 +80,28 @@ function emptyChannelState(subId = "") {
     earliestConfirmed: false,
     historyIndexLimit: DEFAULT_HISTORY_INDEX_LIMIT,
   };
+}
+
+/** Seed hero fields from the in-memory subscription row before network load. */
+function prefillChannelFromSubs(subId) {
+  const sub = (getData().subs || []).find((s) => s && s.id === subId);
+  if (!sub) return;
+  state.title = sub.title || "";
+  state.author = sub.author || "";
+  state.description = sub.description || "";
+  state.url = sub.url || "";
+  state.coverUrl = sub.coverUrl || null;
+  state.lastSuccessAt = sub.lastSuccessAt || null;
+  state.lastError = sub.lastError || null;
+  const known =
+    typeof sub.episodeCount === "number" && sub.episodeCount >= 0
+      ? sub.episodeCount
+      : Array.isArray(sub.episodes)
+        ? sub.episodes.length
+        : 0;
+  if (known > 0) state.total = known;
+  state.skipIntroSec = trimSecondsFor(sub.skipIntroSec, 0);
+  state.skipOutroSec = trimSecondsFor(sub.skipOutroSec, 0);
 }
 
 let state = emptyChannelState();
@@ -203,7 +232,10 @@ function paintHero(body) {
     author.hidden = !a;
     author.textContent = a;
   }
-  if (count) count.textContent = state.total ? `共 ${state.total} 集` : "共 0 集";
+  if (count) {
+    if (state.loading && !state.total) count.textContent = "加载中…";
+    else count.textContent = state.total ? `共 ${state.total} 集` : "共 0 集";
+  }
   const text = String(state.description || "").trim();
   const hasDesc = !!text;
   if (desc) {
@@ -227,10 +259,67 @@ function paintHero(body) {
     urlEl.title = state.url || "";
   }
   if (lastEl) {
-    lastEl.textContent = state.lastSuccessAt
-      ? `上次刷新成功 ${fmtTime(state.lastSuccessAt)}`
-      : "还没有成功刷新记录";
+    if (state.loading && !state.lastSuccessAt) lastEl.textContent = "加载中…";
+    else {
+      lastEl.textContent = state.lastSuccessAt
+        ? `上次刷新成功 ${fmtTime(state.lastSuccessAt)}`
+        : "还没有成功刷新记录";
+    }
   }
+  paintSkipEditor(body);
+}
+
+/** Keep the collapsed summary current; only build the form when expanded. */
+function paintSkipEditor(body) {
+  const box = body.querySelector("#channelSkipPanel");
+  const mount = body.querySelector("#channelSkipMount");
+  const valueEl = body.querySelector("[data-channel-skip-value]");
+  if (!box || !mount) return;
+
+  const updateSummary = (intro, outro) => {
+    if (valueEl) valueEl.textContent = skipSummary(intro, outro);
+  };
+  updateSummary(state.skipIntroSec, state.skipOutroSec);
+
+  if (box.dataset.boundReady === "1") {
+    if (state.skipEditorRefresh) {
+      state.skipEditorRefresh({
+        skipIntroSec: state.skipIntroSec,
+        skipOutroSec: state.skipOutroSec,
+      });
+    }
+    return;
+  }
+  box.dataset.boundReady = "1";
+
+  const build = () => {
+    if (state.skipEditorRefresh || mount.childElementCount) return;
+    const onSaved = (v) => {
+      state.skipIntroSec = v.intro;
+      state.skipOutroSec = v.outro;
+      updateSummary(v.intro, v.outro);
+    };
+    const editor = renderSkipEditor({
+      subscriptionId: state.subId,
+      skipIntroSec: state.skipIntroSec,
+      skipOutroSec: state.skipOutroSec,
+      onSaved,
+    });
+    mount.appendChild(editor);
+    const handle = bindSkipEditor(editor, {
+      subscriptionId: state.subId,
+      skipIntroSec: state.skipIntroSec,
+      skipOutroSec: state.skipOutroSec,
+      onSaved,
+    });
+    state.skipEditorRefresh = handle.refresh;
+  };
+
+  box.addEventListener("toggle", () => {
+    if (box.open) build();
+  });
+  // Already open (e.g. restored markup) — mount immediately.
+  if (box.open) build();
 }
 
 function setModalTitle(text) {
@@ -320,6 +409,18 @@ function applyEpisodePayload(data, subId) {
       ? data.lastSuccessAt
       : null;
   state.lastError = typeof data.lastError === "string" && data.lastError ? data.lastError : null;
+  state.skipIntroSec = trimSecondsFor(
+    data.skipIntroSec != null
+      ? data.skipIntroSec
+      : (getData().subs || []).find((s) => s && s.id === subId)?.skipIntroSec,
+    0
+  );
+  state.skipOutroSec = trimSecondsFor(
+    data.skipOutroSec != null
+      ? data.skipOutroSec
+      : (getData().subs || []).find((s) => s && s.id === subId)?.skipOutroSec,
+    0
+  );
   state.episodes = (data.episodes || []).map((ep) => ({
     ...ep,
     subscriptionId: ep.subscriptionId || subId,
@@ -368,21 +469,26 @@ async function loadEpisodes(body, subId, opts = {}) {
     data = await api.getEpisodes(subId);
   } catch (e) {
     list.innerHTML = `<div class="empty">加载剧集失败：${escapeHtml(String(e))}</div>`;
+    state.loading = false;
     state.busy = false;
     state.done = true;
+    paintHero(body);
     paintPager(body);
     return;
   }
 
   if (!data || !data.ok) {
     list.innerHTML = `<div class="empty">${escapeHtml((data && data.error) || "加载剧集失败")}</div>`;
+    state.loading = false;
     state.busy = false;
     state.done = true;
+    paintHero(body);
     paintPager(body);
     return;
   }
 
   applyEpisodePayload(data, subId);
+  state.loading = false;
   setModalTitle(state.title || "");
   paintHero(body);
   paintIndexStatus(body);
@@ -427,9 +533,13 @@ export async function openChannelDialog(subId) {
 
   state = emptyChannelState(subId);
   state.busy = true;
+  state.loading = true;
+  prefillChannelFromSubs(subId);
 
   const body = document.createElement("div");
   body.className = "channel-dialog";
+  const initialCount =
+    state.loading && !state.total ? "加载中…" : state.total ? `共 ${state.total} 集` : "加载中…";
   body.innerHTML =
     `<div class="channel-dialog__head">` +
     `<div class="channel-dialog__hero">` +
@@ -437,7 +547,7 @@ export async function openChannelDialog(subId) {
     `<div class="channel-dialog__hero-text">` +
     `<div class="channel-dialog__hero-title" id="channelHeroTitle"></div>` +
     `<div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div>` +
-    `<div class="channel-dialog__hero-count muted" id="channelHeroCount">共 0 集</div>` +
+    `<div class="channel-dialog__hero-count muted" id="channelHeroCount">${escapeHtml(initialCount)}</div>` +
     `</div></div>` +
     `<div class="channel-dialog__about">` +
     `<div class="channel-dialog__desc" id="channelDesc" hidden></div>` +
@@ -450,12 +560,21 @@ export async function openChannelDialog(subId) {
     `</div>` +
     `<div class="channel-dialog__last-success muted" id="channelLastSuccess"></div>` +
     `</div></div>` +
+    `<details class="channel-dialog__skip" id="channelSkipPanel">` +
+    `<summary class="channel-dialog__skip-summary">` +
+    `<span>跳过片头片尾</span>` +
+    `<span class="muted channel-dialog__skip-value" data-channel-skip-value></span>` +
+    `</summary>` +
+    `<p class="muted channel-dialog__skip-hint">本机生效，不影响投放音箱。有中途进度时仍从进度续播。</p>` +
+    `<div class="channel-dialog__skip-mount" id="channelSkipMount"></div>` +
+    `</details>` +
     `<div class="channel-dialog__actions">` +
     `<button type="button" class="chip-btn" id="channelRefresh" title="刷新该频道最近节目的自动索引">` +
     `<span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>刷新</span></button>` +
     `<button type="button" class="chip-btn" id="channelIndexHistory" title="根据该频道源中现有条目补建历史索引，不会找回源里没有的节目">` +
     `<span data-icon="history" data-size="14"></span><span data-index-label>索引历史</span></button>` +
-    `<button type="button" class="btn btn--tonal btn--sm" id="channelAddAll" title="将当前已索引剧集全部追加到「播客」列表末尾">全部加入</button>` +
+    `<button type="button" class="chip-btn" id="channelAddAll" title="将当前已索引剧集全部追加到「播客」列表末尾">` +
+    `<span data-icon="listPlus" data-size="14"></span><span>全部加入</span></button>` +
     `</div>` +
     `</div>` +
     `<div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div>` +
@@ -525,15 +644,39 @@ export async function openChannelDialog(subId) {
         return;
       }
     }
-    const prev = btn.textContent;
+    // Snapshot the markup, not just the text: the chip has an icon span, and
+    // `textContent = prev` used to strip it permanently after the first click.
+    const prevHtml = btn.innerHTML;
+    if (btn.dataset.busy === "1") return;
+    btn.dataset.busy = "1";
     btn.disabled = true;
     btn.textContent = "正在加入…";
     try {
       const r = await api.queueAddShow(subId);
-      notify(r.ok ? `已追加 ${r.added} 首到「播客」列表末尾` : r.error || "加入失败", r.ok ? "ok" : "err");
+      if (!r || r.ok === false) {
+        notify((r && r.error) || "加入「播客」列表失败", "err");
+        return;
+      }
+      const added = Number(r.added) || 0;
+      const skipped = Number(r.skipped) || 0;
+      if (added > 0) {
+        notify(`已追加 ${added} 集到「播客」列表末尾`, "ok");
+        await reloadQueue().catch(() => {});
+        if (Array.isArray(r.songIds) && r.songIds.length) {
+          void mirrorPodcastAddsToHostQueue(r.songIds);
+        }
+      } else if (skipped > 0) {
+        notify(`这 ${skipped} 集已经在「播客」列表里`, "muted");
+      } else {
+        notify("没有可加入的剧集", "warn");
+      }
+    } catch (e) {
+      // Without this the chip silently did nothing on a thrown request.
+      notify(`加入「播客」列表失败：${String((e && e.message) || e)}`, "err");
     } finally {
+      btn.dataset.busy = "";
       btn.disabled = false;
-      btn.textContent = prev;
+      btn.innerHTML = prevHtml;
     }
   });
 

@@ -10,6 +10,14 @@ function ruleBody(css: string, selector: string): string {
   return m ? m[1] : "";
 }
 
+describe("waitlist channel label", () => {
+  it("prefers album (channel title) over artist (author) for showTitle", () => {
+    const src = fs.readFileSync(path.join(process.cwd(), "ui/views/queue.js"), "utf8");
+    expect(src).toMatch(/showTitle:\s*s\.album\s*\|\|\s*s\.artist/);
+    expect(src).not.toMatch(/showTitle:\s*s\.artist\s*\|\|\s*s\.album/);
+  });
+});
+
 describe("waitlist card layout contract", () => {
   const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
 

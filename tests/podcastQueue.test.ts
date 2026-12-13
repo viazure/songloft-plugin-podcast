@@ -6,7 +6,6 @@ import {
   listPodcastQueue,
   clearPodcastQueue,
   moveInPodcastQueue,
-  moveToFrontInPodcastQueue,
   removeFromPodcastQueue,
   type PlaylistsApi,
 } from "../src/podcastQueue";
@@ -192,83 +191,6 @@ describe("podcastQueue", () => {
     expect(up.songIds).toEqual([1, 3, 2]);
     const listed = await listPodcastQueue(api);
     expect(listed.songs.map((s) => s.id)).toEqual([1, 3, 2]);
-  });
-
-  it("moveToFrontInPodcastQueue moves an existing row to index 0", async () => {
-    const api = mockApi([]);
-    await appendToPodcastQueue(api, [1, 2, 3]);
-    const r = await moveToFrontInPodcastQueue(api, 3);
-    expect(r.moved).toBe(true);
-    expect(r.added).toBe(0);
-    expect(r.songIds).toEqual([3, 1, 2]);
-    const listed = await listPodcastQueue(api);
-    expect(listed.songs.map((s) => s.id)).toEqual([3, 1, 2]);
-  });
-
-  it("moveToFrontInPodcastQueue inserts a song that is not in the list at index 0", async () => {
-    const api = mockApi([]);
-    await appendToPodcastQueue(api, [1, 2]);
-    const r = await moveToFrontInPodcastQueue(api, 9);
-    expect(r.moved).toBe(true);
-    expect(r.added).toBe(1);
-    expect(r.songIds).toEqual([9, 1, 2]);
-    const listed = await listPodcastQueue(api);
-    expect(listed.songs.map((s) => s.id)).toEqual([9, 1, 2]);
-  });
-
-  it("moveToFrontInPodcastQueue does not reorder when the song is already first", async () => {
-    const api = mockApi([]);
-    await appendToPodcastQueue(api, [1, 2, 3]);
-    const r = await moveToFrontInPodcastQueue(api, 1);
-    expect(r.moved).toBe(false);
-    expect(api.reorderCalls).toEqual([]);
-    const listed = await listPodcastQueue(api);
-    expect(listed.songs.map((s) => s.id)).toEqual([1, 2, 3]);
-  });
-
-  it("moveToFrontInPodcastQueue ignores an invalid id", async () => {
-    const api = mockApi([]);
-    await appendToPodcastQueue(api, [1, 2]);
-    const r = await moveToFrontInPodcastQueue(api, 0);
-    expect(r.moved).toBe(false);
-    expect(r.songIds).toEqual([1, 2]);
-    expect(api.reorderCalls).toEqual([]);
-  });
-
-  it("moveToFrontInPodcastQueue re-reads getSongs after reorder and returns host order", async () => {
-    const api = mockApi([]);
-    await appendToPodcastQueue(api, [1, 2, 3]);
-    let getSongsAfterReorder = 0;
-    const originalGet = api.getSongs.bind(api);
-    const originalReorder = api.reorder.bind(api);
-    api.reorder = async (playlistId, songIds) => {
-      await originalReorder(playlistId, songIds);
-      const wrappedGet = api.getSongs;
-      api.getSongs = async (id) => {
-        getSongsAfterReorder += 1;
-        return wrappedGet(id);
-      };
-    };
-    const r = await moveToFrontInPodcastQueue(api, 3);
-    expect(r.moved).toBe(true);
-    expect(r.songIds).toEqual([3, 1, 2]);
-    expect(getSongsAfterReorder).toBe(1);
-    // restore not required; test ends here
-    void originalGet;
-  });
-
-  it("moveToFrontInPodcastQueue reports moved=false when the host reorder does not stick", async () => {
-    const api = mockApi([]);
-    await appendToPodcastQueue(api, [1, 2, 3]);
-    const original = api.reorder.bind(api);
-    api.reorder = async (playlistId, songIds) => {
-      // Pretend the host accepted the call but left the order unchanged.
-      api.reorderCalls.push({ playlistId, songIds: [...songIds] });
-      void original;
-    };
-    const r = await moveToFrontInPodcastQueue(api, 3);
-    expect(r.moved).toBe(false);
-    expect(r.songIds).toEqual([1, 2, 3]);
   });
 
   it("clearPodcastQueue removes all songs in a single host call", async () => {

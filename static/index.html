@@ -63,7 +63,7 @@
               </button>
             </div>
           </div>
-          <div class="recent-refresh-hint muted" id="recentRefreshHint" hidden>正在刷新…</div>
+          <div class="recent-refresh-hint muted" id="recentRefreshHint">正在读取刷新状态…</div>
           <div id="recentList" class="ep-list scroll-body" aria-live="polite"></div>
         </div>
       </section>
@@ -202,13 +202,12 @@
             <div class="card__head-main"><h2>订阅索引</h2></div>
           </div>
           <p class="muted">
-            控制每个订阅在本地保留多少集。所有刷新方式（定时、手动、频道弹窗里的「刷新」）都使用这个深度；
-            超出部分只保留<strong>最近</strong>的 N 集，列表里的「已截断」只是提示，不是错误。
+            每个订阅自动保留最近多少集。要听更早的节目，请到该频道页用「索引历史」。
           </p>
           <div class="field">
             <label for="maxEpisodes">索引深度（每订阅保留最近集数）</label>
             <input id="maxEpisodes" type="number" min="1" max="200" value="50" />
-            <div class="field-hint muted" id="maxEpisodesHint">可填 1–200，默认 50。这是自动刷新时每个订阅保留的最近集数，不是历史索引上限。要听更早的节目，请在该频道页使用「索引历史」（按频道选择，本地安全上限 2000 集，且只能收录该 RSS 当前露出的条目）。</div>
+            <div class="field-hint muted" id="maxEpisodesHint">可填 1–200，默认 50。</div>
           </div>
           <div class="row">
             <button type="button" class="btn btn--primary" id="btnSaveIndex">保存索引深度</button>
@@ -220,6 +219,9 @@
             <div class="card__head-main"><h2>定时刷新</h2></div>
           </div>
           <label><input id="scheduleEnabled" type="checkbox" /> 启用定时刷新</label>
+          <p class="muted" style="margin:8px 0 0">
+            按设定间隔自动检查订阅更新。长时间不打开插件时可能暂停，打开插件页会补跑过期任务。
+          </p>
           <div class="field">
             <label for="scheduleInterval">间隔（小时）</label>
             <select id="scheduleInterval">
@@ -228,10 +230,23 @@
               <option value="24">24</option>
             </select>
           </div>
-          <div id="scheduleMeta" class="muted settings-meta">下次：—</div>
+          <div id="scheduleMeta" class="muted settings-meta">上次：— · 下次：—</div>
           <div class="row">
             <button type="button" class="btn btn--primary" id="btnSaveSchedule">保存</button>
           </div>
+        </div>
+
+        <div class="card settings-card">
+          <div class="card__head">
+            <div class="card__head-main"><h2>「播客」列表</h2></div>
+          </div>
+          <label class="switch-card" for="removeFinishedFromQueue">
+            <input id="removeFinishedFromQueue" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
+            <span class="switch-card__text">
+              <span class="switch-card__label">播完后从列表移除</span>
+              <span class="switch-card__hint muted">听完一集就从「播客」列表里删掉，列表不会越堆越长。关掉后只保留「移除已听完」，需要手动清理。</span>
+            </span>
+          </label>
         </div>
 
         <div class="card settings-card">
@@ -244,7 +259,7 @@
             </div>
           </div>
           <p class="muted">
-            通过「智能音箱」插件（entryPath <code>miot</code>）让小爱音箱播放「播客」歌单。投放时插件会先把这一集移到「播客」列表第一位，再让音箱从第一位按顺序播放；列表顺序在播放请求之前就已调整，即使请求失败也不会自动恢复。选择设备本身不会发声，只会向这次明确选中的音箱发送播放。
+            需先安装并登录「智能音箱」插件。投放后音箱从这一集在「播客」列表中的位置起顺序播放，不会改动列表顺序。
           </p>
           <div id="castDeviceList" class="cast-devices">
             <div class="empty">正在读取音箱…</div>
@@ -266,6 +281,18 @@
           </div>
           <pre id="logBox" class="pre-log">（空）</pre>
         </div>
+
+        <div class="settings-foot muted">
+          <button type="button" class="settings-foot__version" id="pluginVersion" title="打开 GitHub 仓库">v—</button>
+          <span class="settings-foot__sep" aria-hidden="true">·</span>
+          <button type="button" class="settings-foot__link" id="btnRepo" title="打开 GitHub 仓库">
+            <span data-icon="github" data-size="13"></span><span>仓库</span>
+          </button>
+          <span class="settings-foot__sep" aria-hidden="true">·</span>
+          <button type="button" class="settings-foot__link" id="btnFeedback" title="到 GitHub 提 issue">
+            <span data-icon="messageSquare" data-size="13"></span><span>反馈</span>
+          </button>
+        </div>
       </section>
     </main>
 
@@ -274,9 +301,9 @@
       <div class="queue-sheet">
         <div class="queue-sheet__grab" id="queueGrab"></div>
         <div class="card__head">
-          <div class="card__head-main" style="flex-direction:column;align-items:flex-start;gap:2px">
+          <div class="card__head-main">
             <h2>「播客」列表</h2>
-            <p id="queueMeta" class="sub">固定宿主歌单</p>
+            <span id="queueMeta" class="sub queue-meta">0 集</span>
           </div>
           <div class="more-wrap" data-more-wrap="queue-panel">
             <button type="button" class="icon-btn" id="btnQueueMenu" title="「播客」列表操作">
@@ -285,6 +312,7 @@
             <div class="more-menu more-menu--down">
               <button type="button" data-queue-act="replace"><span data-icon="play" data-size="15"></span><span>从列表开头播放</span></button>
               <button type="button" data-queue-act="cast-all"><span data-icon="speaker" data-size="15"></span><span>投放到音箱</span></button>
+              <button type="button" data-queue-act="adopt-host-order" title="把正在播的队列顺序写回「播客」列表"><span data-icon="listMusic" data-size="15"></span><span>写入正在播的顺序</span></button>
               <button type="button" data-queue-act="select"><span data-icon="listChecks" data-size="15"></span><span>多选</span></button>
               <button type="button" data-queue-act="refresh"><span data-icon="rotateCcw" data-size="15"></span><span>刷新</span></button>
               <div class="sep"></div>

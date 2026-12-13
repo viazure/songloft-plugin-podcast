@@ -35,6 +35,7 @@ export function dateGroupKey(ms) {
 export function absoluteCoverUrl(url) {
   const u = typeof url === "string" ? url.trim() : "";
   if (!u) return "";
+  if (u.startsWith("//")) return `https:${u}`;
   if (/^https?:\/\//i.test(u) || u.startsWith("data:")) return u;
   return "";
 }

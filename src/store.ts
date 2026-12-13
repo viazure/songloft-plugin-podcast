@@ -3,6 +3,7 @@ import { DEFAULT_REFRESH_SCHEDULE, normalizeIntervalHours } from "./schedule";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
 import { usableCoverUrl } from "./coverUrl";
 import { applyHistorySafetyCap, episodeKey } from "./historyCap";
+import { dedupeSubscriptionList } from "./subscriptionDedupe";
 
 /**
  * Automatic refresh window: settings only adjust this, never the history cap.
@@ -18,6 +19,44 @@ export const MAX_AUTO_WINDOW = 200;
  * Not a settings item; the slider must not follow this value.
  */
 export const MAX_HISTORY_INDEX = 2000;
+
+/** Coerce skip-intro / skip-outro seconds into 0..MAX_SKIP_SEC. */
+export function clampSkipSec(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "string" && !value.trim()) return fallback;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  const rounded = Math.round(n);
+  if (rounded < 0) return 0;
+  if (rounded > MAX_SKIP_SEC) return MAX_SKIP_SEC;
+  return rounded;
+}
+
+/**
+ * Normalize a raw chapters array from storage or RSS.
+ * Drops non-positive starts, sorts ascending, dedupes by startSec, caps length/title.
+ */
+export function normalizeChapters(raw: unknown): EpisodeChapter[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const byStart = new Map<number, EpisodeChapter>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const start = typeof o.startSec === "number" ? o.startSec : Number(o.startSec);
+    if (!Number.isFinite(start) || start < 0) continue;
+    const startSec = Math.round(start);
+    const titleRaw = typeof o.title === "string" ? o.title.trim() : "";
+    const title =
+      titleRaw.length > MAX_CHAPTER_TITLE_CHARS
+        ? titleRaw.slice(0, MAX_CHAPTER_TITLE_CHARS) + "…"
+        : titleRaw || `章节 ${startSec}s`;
+    if (!byStart.has(startSec)) byStart.set(startSec, { startSec, title });
+  }
+  if (!byStart.size) return undefined;
+  return Array.from(byStart.values())
+    .sort((a, b) => a.startSec - b.startSec)
+    .slice(0, MAX_CHAPTERS);
+}
 
 /** Coerce any user/legacy value into the valid 1..MAX_AUTO_WINDOW range. */
 export function clampMaxEpisodes(value: unknown, fallback = DEFAULT_MAX_EPISODES): number {
@@ -43,6 +82,20 @@ export type GuidSource = "rss" | "enclosure";
  */
 export const MAX_SHOW_NOTE_CHARS = 6000;
 
+/** Per-subscription skip-intro / skip-outro ceiling (seconds). */
+export const MAX_SKIP_SEC = 600;
+
+/** Max chapters retained per episode in the local index. */
+export const MAX_CHAPTERS = 200;
+
+/** Chapter title cap so the subscriptions file stays lean. */
+export const MAX_CHAPTER_TITLE_CHARS = 120;
+
+export type EpisodeChapter = {
+  startSec: number;
+  title: string;
+};
+
 export interface EpisodeSummary {
   title: string;
   guid: string | null;
@@ -57,6 +110,8 @@ export interface EpisodeSummary {
   /** Plain-text show notes from RSS (content:encoded / description). */
   description?: string | null;
   songId?: number;
+  /** Inline chapters from Podlove / shownote timestamps (optional). */
+  chapters?: EpisodeChapter[];
 }
 
 export interface FavoriteEpisode {
@@ -102,6 +157,10 @@ export interface Subscription {
   /** Dedup key of the earliest episode pinned on first successful deep index. */
   historyEarliestDedupKey: string | null;
   historyEarliestConfirmed: boolean;
+  /** Skip this many seconds at the start when there is no mid-track progress. 0 = off. */
+  skipIntroSec: number;
+  /** Treat remaining ≤ this many seconds as finished and seek to the tail. 0 = off. */
+  skipOutroSec: number;
   /** Episode index (window channels <= MAX_AUTO_WINDOW; deep index <= MAX_HISTORY_INDEX). */
   episodes: EpisodeSummary[];
 }
@@ -135,6 +194,14 @@ export interface PluginSettings {
   podcastPlaylistName: string;
   /** Inter-plugin action name used to hand a song to the MIoT plugin. */
   castAction: string;
+  /**
+   * Remove an episode from the host「播客」playlist once it finishes.
+   *
+   * Kept from the previous version and now opt-out: without it the playlist
+   * grows forever, because the host never drops finished tracks by itself.
+   * Turning it off means the list only ever shrinks through「移除已听完」.
+   */
+  removeFinishedFromQueue: boolean;
 }
 
 export interface EpisodeProgress {
@@ -253,6 +320,8 @@ export function isPlaceholderTitle(title?: string | null): boolean {
 export type EpisodeDisplayMeta = {
   title?: string;
   showTitle?: string;
+  /** Channel author — used to heal history rows that stored author as showTitle. */
+  author?: string;
   coverUrl?: string | null;
   durationSec?: number | null;
   subscriptionId?: string;
@@ -281,6 +350,7 @@ export function findEpisodeMeta(
       return {
         title,
         showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
+        author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
         coverUrl: typeof ep.coverUrl === "string" && ep.coverUrl ? ep.coverUrl : null,
         durationSec: ep.durationSec ?? null,
         subscriptionId: sub.id,
@@ -309,6 +379,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   podcastPlaylistId: null,
   podcastPlaylistName: DEFAULT_PODCAST_PLAYLIST_NAME,
   castAction: DEFAULT_CAST_ACTION,
+  removeFinishedFromQueue: true,
 };
 
 function asObject(raw: unknown): Record<string, unknown> {
@@ -388,6 +459,8 @@ function normalizeEpisode(raw: unknown): EpisodeSummary | null {
     ep.description = null;
   }
   if (typeof o.songId === "number" && Number.isFinite(o.songId)) ep.songId = o.songId;
+  const chapters = normalizeChapters(o.chapters);
+  if (chapters && chapters.length) ep.chapters = chapters;
   return ep;
 }
 
@@ -533,9 +606,15 @@ function applyMetaToHistory(entry: HistoryEntry, meta: EpisodeDisplayMeta | null
     next.title = meta.title;
     changed = true;
   }
-  if (!next.showTitle && meta.showTitle) {
-    next.showTitle = meta.showTitle;
-    changed = true;
+  if (meta.showTitle) {
+    const stored = String(next.showTitle || "").trim();
+    const author = String(meta.author || "").trim();
+    const channel = String(meta.showTitle).trim();
+    // Empty, or previously wrote host artist (author) as the show name.
+    if (!stored || (author && stored === author && stored !== channel)) {
+      next.showTitle = channel;
+      changed = true;
+    }
   }
   if (!next.coverUrl && meta.coverUrl) {
     next.coverUrl = meta.coverUrl;
@@ -560,10 +639,7 @@ async function enrichHistoryFromSubscriptions(list: HistoryEntry[]): Promise<{
   list: HistoryEntry[];
   changed: boolean;
 }> {
-  const needs = list.some(
-    (h) => isPlaceholderTitle(h.title) || !h.showTitle || !h.coverUrl
-  );
-  if (!needs) return { list, changed: false };
+  if (!list.length) return { list, changed: false };
   const subs = await loadSubscriptions();
   if (!subs.length) return { list, changed: false };
   let changed = false;
@@ -642,7 +718,12 @@ export async function recordHistory(
         const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
         if (meta) {
           if (isPlaceholderTitle(title) && meta.title) title = meta.title;
-          if (!showTitle && meta.showTitle) showTitle = meta.showTitle;
+          const channel = meta.showTitle && String(meta.showTitle).trim();
+          const author = meta.author && String(meta.author).trim();
+          const stored = String(showTitle || "").trim();
+          if (channel && (!stored || (author && stored === author && stored !== channel))) {
+            showTitle = channel;
+          }
           if (!coverUrl && meta.coverUrl) coverUrl = usableCoverUrl(meta.coverUrl) || coverUrl;
           if ((durationSecFinal == null || durationSecFinal <= 0) && meta.durationSec) {
             durationSecFinal = meta.durationSec;
@@ -652,6 +733,18 @@ export async function recordHistory(
         }
       } catch {
         /* subscription lookup is best-effort */
+      }
+    } else if (showTitle) {
+      try {
+        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        if (meta && meta.showTitle) {
+          const channel = String(meta.showTitle).trim();
+          const author = meta.author && String(meta.author).trim();
+          const stored = String(showTitle).trim();
+          if (channel && author && stored === author && stored !== channel) showTitle = channel;
+        }
+      } catch {
+        /* best-effort */
       }
     }
 
@@ -845,6 +938,8 @@ function normalizeSub(raw: unknown): Subscription | null {
     historyIndexCapped,
     historyEarliestDedupKey,
     historyEarliestConfirmed,
+    skipIntroSec: clampSkipSec(o.skipIntroSec, 0),
+    skipOutroSec: clampSkipSec(o.skipOutroSec, 0),
     episodes,
   };
 }
@@ -858,6 +953,15 @@ export async function loadSubscriptions(): Promise<Subscription[]> {
   } catch {
     return [];
   }
+}
+
+/** Load and persist-collapse duplicate feeds (www / mirror paths / same title). */
+export async function loadSubscriptionsDeduped(): Promise<Subscription[]> {
+  const list = await loadSubscriptions();
+  const { list: kept, removedIds } = dedupeSubscriptionList(list);
+  if (!removedIds.length) return kept;
+  await saveSubscriptions(kept);
+  return kept;
 }
 
 export async function saveSubscriptions(list: Subscription[]): Promise<Subscription[]> {
@@ -940,6 +1044,8 @@ export async function loadSettings(): Promise<PluginSettings> {
       podcastPlaylistId: playlistId,
       podcastPlaylistName: playlistName,
       castAction,
+      // Absent (older installs) keeps the previous behaviour — remove on finish.
+      removeFinishedFromQueue: data.removeFinishedFromQueue !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -964,6 +1070,10 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
       partial.castAction !== undefined && String(partial.castAction).trim()
         ? String(partial.castAction).trim().slice(0, 64)
         : cur.castAction,
+    removeFinishedFromQueue:
+      partial.removeFinishedFromQueue !== undefined
+        ? partial.removeFinishedFromQueue === true
+        : cur.removeFinishedFromQueue,
   };
   await songloft.storage.set(SETTINGS_KEY, next);
   return next;
@@ -1313,6 +1423,8 @@ export function publicSubscription(s: Subscription) {
     historyIndexCapped: !!s.historyIndexCapped,
     historyEarliestConfirmed: !!s.historyEarliestConfirmed,
     historyIndexLimit: MAX_HISTORY_INDEX,
+    skipIntroSec: clampSkipSec(s.skipIntroSec, 0),
+    skipOutroSec: clampSkipSec(s.skipOutroSec, 0),
   };
 }
 
@@ -1340,6 +1452,7 @@ export function publicEpisode(feedUrl: string, ep: EpisodeSummary, progress?: Ep
       ep.description &&
       ep.description.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
     ),
+    chapters: Array.isArray(ep.chapters) && ep.chapters.length ? ep.chapters : undefined,
     progress: healed
       ? {
           positionSec: healed.positionSec,

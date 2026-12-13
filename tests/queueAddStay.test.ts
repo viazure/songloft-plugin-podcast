@@ -18,6 +18,9 @@ vi.mock("../ui/lib/modal.js", () => ({
 vi.mock("../ui/lib/host.js", () => ({
   hasSetQueue: vi.fn(() => true),
   getState: vi.fn(async () => ({ is_playing: false, queue: [] })),
+  addToHostQueue: vi.fn(async () => {}),
+  replaceQueueAndPlay: vi.fn(async () => {}),
+  seek: vi.fn(async () => {}),
 }));
 vi.mock("../ui/lib/api.js", () => ({ api }));
 

@@ -2,11 +2,22 @@ import { describe, expect, it } from "vitest";
 import { progressBadgeHtml } from "../ui/lib/rows.js";
 
 describe("progressBadgeHtml", () => {
-  it("shows pos / dur above the bar while in progress", () => {
+  it("default lists show only total duration above the bar", () => {
     const html = progressBadgeHtml({ positionSec: 2252, durationSec: 2781, completed: false }, 2781);
-    expect(html).toMatch(/37:32\s*\/\s*46:21/);
+    expect(html).toContain("46:21");
+    expect(html).not.toMatch(/37:32\s*\/\s*46:21/);
     expect(html).toContain('class="bar"');
     expect(html).toMatch(/--p:\d+/);
+  });
+
+  it("「播客」列表 shows pos / dur above the bar", () => {
+    const html = progressBadgeHtml(
+      { positionSec: 2252, durationSec: 2781, completed: false },
+      2781,
+      { showPosition: true }
+    );
+    expect(html).toMatch(/37:32\s*\/\s*46:21/);
+    expect(html).toContain('class="bar"');
   });
 
   it("shows duration only when not started", () => {
@@ -50,5 +61,7 @@ describe("progressBadgeHtml", () => {
     );
     expect(html).not.toContain("done");
     expect(html).toContain('class="bar"');
+    expect(html).toContain("32:21");
+    expect(html).not.toMatch(/\d+:\d+\s*\/\s*\d+/);
   });
 });

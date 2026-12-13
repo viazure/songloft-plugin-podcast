@@ -114,10 +114,11 @@ async function enrichIdentity(
         const sd = parseSourceData((song as { source_data?: unknown }).source_data);
         const title = typeof song?.title === "string" ? song.title : "";
         if (!isPlaceholderTitle(title)) meta.title = title.trim();
+        // album = channel title; artist = author (host music fields).
         const showTitle =
           (sd && asNonEmptyString(sd.showTitle)) ||
-          (typeof song?.artist === "string" ? song.artist : "") ||
-          (typeof song?.album === "string" ? song.album : "") ||
+          (typeof song?.album === "string" ? song.album.trim() : "") ||
+          (typeof song?.artist === "string" ? song.artist.trim() : "") ||
           "";
         if (showTitle) meta.showTitle = showTitle;
         const cover =
@@ -137,13 +138,34 @@ async function enrichIdentity(
       const fromSubs = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
       if (fromSubs) {
         if (isPlaceholderTitle(meta.title) && fromSubs.title) meta.title = fromSubs.title;
-        if (!meta.showTitle && fromSubs.showTitle) meta.showTitle = fromSubs.showTitle;
+        const channel = fromSubs.showTitle && String(fromSubs.showTitle).trim();
+        const author = fromSubs.author && String(fromSubs.author).trim();
+        const stored = meta.showTitle && String(meta.showTitle).trim();
+        // Prefer channel title; heal rows that previously stored author as showTitle.
+        if (channel && (!stored || (author && stored === author && stored !== channel))) {
+          meta.showTitle = channel;
+        }
         if (!meta.coverUrl && fromSubs.coverUrl) meta.coverUrl = usableCoverUrl(fromSubs.coverUrl) || null;
         if ((meta.durationSec == null || meta.durationSec <= 0) && fromSubs.durationSec) {
           meta.durationSec = fromSubs.durationSec;
         }
         if (!meta.subscriptionId && fromSubs.subscriptionId) meta.subscriptionId = fromSubs.subscriptionId;
         if (!meta.dedupKey && fromSubs.dedupKey) meta.dedupKey = fromSubs.dedupKey;
+      }
+    } catch {
+      /* best-effort */
+    }
+  } else {
+    // Have a showTitle already (often host artist) — still heal author→channel when possible.
+    try {
+      const fromSubs = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+      if (fromSubs && fromSubs.showTitle) {
+        const channel = String(fromSubs.showTitle).trim();
+        const author = fromSubs.author && String(fromSubs.author).trim();
+        const stored = String(meta.showTitle || "").trim();
+        if (channel && author && stored === author && stored !== channel) {
+          meta.showTitle = channel;
+        }
       }
     } catch {
       /* best-effort */
@@ -204,8 +226,8 @@ export async function resolveEpisodeIdentity(
           title: typeof song?.title === "string" ? song.title : undefined,
           showTitle:
             (sd && asNonEmptyString(sd.showTitle)) ||
-            (typeof song?.artist === "string" ? song.artist : "") ||
-            (typeof song?.album === "string" ? song.album : "") ||
+            (typeof song?.album === "string" ? song.album.trim() : "") ||
+            (typeof song?.artist === "string" ? song.artist.trim() : "") ||
             undefined,
           coverUrl:
             usableCoverUrl((sd && asNonEmptyString(sd.coverUrl)) || song?.cover_url) || null,

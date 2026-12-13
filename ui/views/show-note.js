@@ -14,6 +14,7 @@ import {
 } from "../lib/actions.js";
 import { api } from "../lib/api.js";
 import { getData } from "../lib/store.js";
+import * as Host from "../lib/host.js";
 import * as Playback from "../lib/playback.js";
 import {
   buildQueueIndex,
@@ -81,6 +82,13 @@ export function hydrateEpisodeFromStore(ep) {
         ep.hasShowNote = true;
       }
       if (ep.durationSec == null && item.durationSec != null) ep.durationSec = item.durationSec;
+      if (
+        (!Array.isArray(ep.chapters) || ep.chapters.length < 2) &&
+        Array.isArray(item.chapters) &&
+        item.chapters.length >= 2
+      ) {
+        ep.chapters = item.chapters;
+      }
       if (!ep.subscriptionId && item.subscriptionId) ep.subscriptionId = item.subscriptionId;
       if (!ep.showTitle && (item.showTitle || item.album || item.artist)) {
         ep.showTitle = item.showTitle || item.album || item.artist;
@@ -102,6 +110,78 @@ function renderShowNoteHtml(ep) {
     return `<p class="muted">正在加载 ShowNote…</p>`;
   }
   return `<p class="muted">暂无 ShowNote。可在「订阅」中刷新该节目后再试。</p>`;
+}
+
+/** Normalize chapters for the ShowNote panel; require at least 2 entries. */
+export function chaptersForShowNote(ep) {
+  const list = ep && Array.isArray(ep.chapters) ? ep.chapters : [];
+  const out = [];
+  for (const ch of list) {
+    if (!ch || typeof ch !== "object") continue;
+    const start = Number(ch.startSec);
+    if (!Number.isFinite(start) || start < 0) continue;
+    const title = typeof ch.title === "string" ? ch.title.trim() : "";
+    out.push({ startSec: Math.round(start), title: title || `章节 ${Math.round(start)}s` });
+  }
+  return out.length >= 2 ? out : [];
+}
+
+/** Render the collapsible chapters block (empty string when fewer than 2). */
+export function renderChaptersHtml(ep) {
+  const chapters = chaptersForShowNote(ep);
+  if (!chapters.length) return "";
+  const items = chapters
+    .map(
+      (ch) =>
+        `<button type="button" class="sn-chapters__item" data-sn-chapter="${ch.startSec}">` +
+        `<span class="sn-chapters__time">${escapeHtml(fmtSec(ch.startSec))}</span>` +
+        `<span class="sn-chapters__title">${escapeHtml(ch.title)}</span>` +
+        `</button>`
+    )
+    .join("");
+  return (
+    `<details class="sn-chapters">` +
+    `<summary class="sn-chapters__summary">章节（${chapters.length}）</summary>` +
+    `<div class="sn-chapters__list">${items}</div>` +
+    `</details>`
+  );
+}
+
+function isPlayingThisEpisode(ep) {
+  if (!ep) return false;
+  const playingId = Playback.currentSongId();
+  if (playingId == null) return false;
+  const sid = ep.songId != null && ep.songId !== "" ? Number(ep.songId) : null;
+  if (sid != null && Number.isFinite(sid) && Number(playingId) === sid) return true;
+  const snap = Playback.get();
+  const cur = snap && snap.current;
+  if (!cur) return false;
+  return !!(
+    cur.feedUrl &&
+    cur.guid &&
+    episodeKey(cur.feedUrl, cur.guid) === episodeKey(ep.feedUrl, ep.guid)
+  );
+}
+
+function bindShownoteChapters(root, ep) {
+  if (!root || !ep) return;
+  root.querySelectorAll("[data-sn-chapter]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const startSec = Number(btn.getAttribute("data-sn-chapter"));
+      if (!Number.isFinite(startSec) || startSec < 0) return;
+      if (isPlayingThisEpisode(ep)) {
+        Host.seek(startSec).catch(() => {});
+        closeShowNote();
+        return;
+      }
+      closeShowNote();
+      void playEpisode(episodePayload(ep), { startAtSec: startSec });
+    });
+  });
 }
 
 function paintShownoteBody(root, ep) {
@@ -326,11 +406,13 @@ export function openShowNote(ep, opts = {}) {
     `<div class="sn-meta">${metaLineHtml(ep)}</div>` +
     `<div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div>` +
     `</div>` +
+    renderChaptersHtml(ep) +
     `<div class="sn-body" id="snBody">` +
     renderShowNoteHtml(ep) +
     `</div>`;
   body.innerHTML = html;
   bindShownoteChannel(body);
+  bindShownoteChapters(body, ep);
 
   const membership = queueOpts();
   const [playAct, queueAct, castAct, favAct] = shownoteFootActions(ep, {

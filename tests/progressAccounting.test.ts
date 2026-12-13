@@ -10,6 +10,7 @@ import {
   recordHistory,
   loadHistory,
   loadAllProgress,
+  saveSettings,
   saveSubscriptions,
   upsertProgress,
   withStorageLock,
@@ -336,7 +337,26 @@ describe("play events (P1)", () => {
     expect((await lookupSongMapping(99))?.guid).toBe("ep-99");
   });
 
-  it("marks completed on finish and does not remove from「播客」", async () => {
+  it("marks completed on finish and removes from「播客」by default", async () => {
+    await handlePlayEvent({
+      type: "play",
+      song: { id: 99, title: "Ep", artist: "Show" },
+      source: "songloft-player",
+      timestamp: 1000,
+    });
+    await handlePlayEvent({
+      type: "finish",
+      song: { id: 99, title: "Ep", artist: "Show" },
+      source: "songloft-player",
+      timestamp: 5000,
+    });
+    const p = await getProgress("https://pod.example/feed.xml", "ep-99");
+    expect(p?.completed).toBe(true);
+    expect(removedIds).toEqual([99]);
+  });
+
+  it("keeps the row when「播完后从列表移除」is turned off", async () => {
+    await saveSettings({ removeFinishedFromQueue: false });
     await handlePlayEvent({
       type: "play",
       song: { id: 99, title: "Ep", artist: "Show" },
@@ -376,7 +396,7 @@ describe("play events (P1)", () => {
     expect(await loadHistory()).toEqual([]);
   });
 
-  it("marks completed on miot finish and does not remove from「播客」", async () => {
+  it("marks completed on miot finish and removes from「播客」", async () => {
     await handlePlayEvent({
       type: "play",
       song: { id: 99, title: "Ep", artist: "Show" },
@@ -391,10 +411,10 @@ describe("play events (P1)", () => {
     });
     const p = await getProgress("https://pod.example/feed.xml", "ep-99");
     expect(p?.completed).toBe(true);
-    expect(removedIds).toEqual([]);
+    expect(removedIds).toEqual([99]);
   });
 
-  it("near-end advance marks completed without dropping the playlist row", async () => {
+  it("near-end advance marks completed and removes the finished row", async () => {
     const songs = bag.__songs as Record<number, unknown>;
     songs[100] = {
       id: 100,
@@ -427,7 +447,7 @@ describe("play events (P1)", () => {
     });
     const p = await getProgress("https://pod.example/feed.xml", "ep-99");
     expect(p?.completed).toBe(true);
-    expect(removedIds).toEqual([]);
+    expect(removedIds).toEqual([99]);
   });
 
   it("finish ledger gate blocks writes until enabled", async () => {

@@ -19,6 +19,8 @@ async function onInit(): Promise<void> {
   });
   const saved = await loadRefreshSchedule();
   await refreshScheduler.applyState(saved, { rearm: true, persist: false });
+  // Idle unload drops setTimeout; if nextDueAt is already past, fire on wake.
+  refreshScheduler.catchUpIfOverdue();
 
   // P1: background history/progress when host broadcasts play events.
   // onPlayEvent needs host ≥ 2.8.2; no `events` permission (plugin-toolchain#10).

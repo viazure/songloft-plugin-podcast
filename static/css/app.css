@@ -1,19 +1,21 @@
 /* ------------------------------------------------------------------
  * Songloft Podcast plugin — UI styles
  * Sections: tokens / base / buttons / shell / nav / cards / list rows
- *           / search / queue / subs / settings / player / modal
+ *           / search / queue / subs / settings / modal
  *           / show-note / toast / fab / responsive
  * ------------------------------------------------------------------ */
 
 /* ---------- tokens ---------- */
+/* Colors follow Songloft host `--md-*` + `html[data-theme]`, not OS prefers-color-scheme.
+   Fallbacks keep standalone/preview usable when common.css is not injected. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* One accent. Playing/favourite/links all derive from it so the UI does not
      read as purple + blue + gold competing for attention. */
   --brand: #8b5cf6;
   --brand-strong: #7c3aed;
-  --brand-soft: color-mix(in srgb, var(--brand) 10%, Canvas);
+  --brand-soft: color-mix(in srgb, var(--brand) 10%, var(--card));
   --brand-ink: #ffffff;
 
   /* Kept as aliases so existing rules stay readable. */
@@ -21,44 +23,62 @@
   --play-soft: var(--brand-soft);
   --star: var(--brand);
 
-  --ok: #0a7a32;
-  --warn: #a15c00;
-  --err: #b00020;
+  --ok: var(--md-success, #0a7a32);
+  --warn: var(--md-warning, #a15c00);
+  --err: var(--md-error, #b00020);
+  --err-ink: var(--md-on-error, #ffffff);
 
-  --canvas: Canvas;
-  --surface: Canvas;
-  /* List wells / soft bands (Moon FM「收听」浅底). */
-  --surface-2: color-mix(in srgb, CanvasText 3.5%, Canvas);
-  --surface-3: color-mix(in srgb, CanvasText 7%, Canvas);
+  /* Page follows host surface (often a soft grey). Cards sit on the brightest
+     step so they read white without hairlines or shadows. */
+  --canvas: var(--md-surface, Canvas);
+  --surface: var(--md-surface, Canvas);
+  --card: var(--md-surface-container-lowest, #ffffff);
+  --surface-2: color-mix(in srgb, var(--text) 3.5%, var(--canvas));
+  --surface-3: color-mix(in srgb, var(--text) 7%, var(--canvas));
   --scrim: rgba(0, 0, 0, 0.38);
 
-  --text: CanvasText;
-  --muted: color-mix(in srgb, CanvasText 58%, transparent);
+  --text: var(--md-on-surface, CanvasText);
+  --muted: var(--md-on-surface-variant, color-mix(in srgb, var(--text) 58%, transparent));
   /* Meta line one half-step lighter than body muted. */
-  --muted-soft: color-mix(in srgb, CanvasText 46%, transparent);
-  --border: color-mix(in srgb, CanvasText 9%, transparent);
-  --border-strong: color-mix(in srgb, CanvasText 16%, transparent);
-  --border-faint: color-mix(in srgb, CanvasText 6%, transparent);
+  --muted-soft: color-mix(in srgb, var(--text) 46%, transparent);
+  --border: var(--md-outline-variant, color-mix(in srgb, var(--text) 9%, transparent));
+  --border-strong: var(--md-outline, color-mix(in srgb, var(--text) 16%, transparent));
+  --border-faint: color-mix(in srgb, var(--text) 8%, transparent);
 
   /* Soft cool-gray-blue for duration capsules (pairs with brand, not competing). */
-  --chip-cool: color-mix(in srgb, #64748b 12%, Canvas);
-  --chip-cool-ink: color-mix(in srgb, #475569 70%, CanvasText);
+  --chip-cool: color-mix(in srgb, #64748b 12%, var(--canvas));
+  --chip-cool-ink: color-mix(in srgb, #475569 70%, var(--text));
 
-  --radius-xs: 6px;
+  /*
+   * Radius scale — components use these tokens only (no ad-hoc px).
+   *
+   *   xs    4px   covers · progress track
+   *   sm    8px   chips · badges · inputs · small controls
+   *   md   12px   rows · cards · icon buttons  ← default
+   *   lg   16px   wells · panels · search bands
+   *   xl   20px   modals · bottom sheets
+   *   pill 999px  stadium only (nav pill, toggle track, sheet grabber)
+   *   full  50%   circles
+   */
+  --radius-xs: 4px;
   --radius-sm: 8px;
-  --radius: 12px;
-  --radius-md: 14px;
+  --radius-md: 12px;
   --radius-lg: 16px;
-  --radius-row: 17px;
   --radius-xl: 20px;
   --radius-pill: 999px;
+  --radius-full: 50%;
+
+  /* Semantic aliases → scale */
+  --radius: var(--radius-md);
+  --radius-row: var(--radius-md);
+  /* List/grid covers stay tighter than cards (Moon FM ~4dp). */
+  --cover-radius: var(--radius-xs);
+  --action-radius: var(--radius-sm);
 
   --row-pad: 15px;
   --row-gap: 9px;
   --cover-size: 58px;
-  --cover-radius: 12px;
   --action-size: 33px;
-  --action-radius: 10px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -68,56 +88,65 @@
 
   --ctl-h: 36px;
   --icon-btn-size: 38px;
-  --player-h: 84px;
-  --player-mini-h: 64px;
   --page-pad: 16px;
 
-  /* Barely-there elevation: separation comes from borders, not shadows. */
-  --shadow-1: 0 1px 3px color-mix(in srgb, CanvasText 5%, transparent);
-  --shadow-2: 0 4px 14px color-mix(in srgb, CanvasText 8%, transparent);
-  --shadow-sheet: 0 -4px 20px color-mix(in srgb, CanvasText 10%, transparent);
+  /* Elevation only for floating chrome (menus, sheets). List cards stay flat. */
+  --shadow-1: 0 1px 3px color-mix(in srgb, var(--text) 5%, transparent);
+  --shadow-2: 0 4px 14px color-mix(in srgb, var(--text) 8%, transparent);
+  --shadow-sheet: 0 -4px 20px color-mix(in srgb, var(--text) 10%, transparent);
 
   --z-content: 1;
   --z-sheet: 60;
-  --z-player: 100;
+  --z-fab: 90;
   --z-modal: 300;
   --z-toast: 400;
 }
 
-/* Dark scheme needs visibly stronger separators and a softer tinted fill,
-   otherwise brand-soft / borders disappear against Canvas. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --brand-soft: color-mix(in srgb, var(--brand) 22%, Canvas);
-    --surface-2: color-mix(in srgb, CanvasText 5%, Canvas);
-    --surface-3: color-mix(in srgb, CanvasText 9%, Canvas);
-    --border: color-mix(in srgb, CanvasText 14%, transparent);
-    --border-strong: color-mix(in srgb, CanvasText 22%, transparent);
-    --border-faint: color-mix(in srgb, CanvasText 10%, transparent);
-    --muted: color-mix(in srgb, CanvasText 55%, transparent);
-    --muted-soft: color-mix(in srgb, CanvasText 42%, transparent);
-    --chip-cool: color-mix(in srgb, #94a3b8 16%, Canvas);
-    --chip-cool-ink: color-mix(in srgb, #cbd5e1 75%, CanvasText);
-    --shadow-1: 0 1px 4px color-mix(in srgb, #000 28%, transparent);
-  }
-  /* brand-strong is too dark to read on the dark tinted pill. */
-  .nav button[aria-current="page"] { color: var(--brand); }
-  .btn--tonal { color: var(--brand); }
+/* Host dark theme (`data-theme` / `.theme-dark` from Songloft common.js). */
+html[data-theme="dark"],
+html.theme-dark {
+  color-scheme: dark;
+  /* Elevated step above the page so cards still separate without lines. */
+  --card: var(--md-surface-container, color-mix(in srgb, var(--text) 6%, var(--canvas)));
+  --brand-soft: color-mix(in srgb, var(--brand) 22%, var(--card));
+  --surface-2: color-mix(in srgb, var(--text) 5%, var(--canvas));
+  --surface-3: color-mix(in srgb, var(--text) 9%, var(--canvas));
+  --border-faint: color-mix(in srgb, var(--text) 14%, transparent);
+  --muted-soft: color-mix(in srgb, var(--text) 42%, transparent);
+  --chip-cool: color-mix(in srgb, #94a3b8 16%, var(--canvas));
+  --chip-cool-ink: color-mix(in srgb, #cbd5e1 75%, var(--text));
+  --shadow-1: 0 1px 4px color-mix(in srgb, #000 28%, transparent);
+  --shadow-2: 0 4px 14px color-mix(in srgb, #000 40%, transparent);
+  --shadow-sheet: 0 -4px 20px color-mix(in srgb, #000 45%, transparent);
 }
+/* brand-strong is too dark to read on the dark tinted pill. */
+html[data-theme="dark"] .nav button[aria-current="page"],
+html.theme-dark .nav button[aria-current="page"] { color: var(--brand); }
+html[data-theme="dark"] .btn--tonal,
+html.theme-dark .btn--tonal { color: var(--brand); }
 
 /* ---------- base ---------- */
 * { box-sizing: border-box; }
 
 html, body { height: 100%; }
 
+html {
+  /* Beat host common.css page chrome that tints the webview gray. */
+  background: var(--canvas);
+}
 body {
   margin: 0 auto;
   max-width: 1320px;
   width: 100%;
+  height: 100%;
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 12px var(--page-pad) calc(20px + env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  /* Host playerBar:"host" should shrink the webview; keep extra list inset on
+     narrow screens when the bar still overlaps the last row. */
+  padding: 12px var(--page-pad) calc(12px + env(safe-area-inset-bottom, 0px));
+  --host-player-clearance: 0px;
   font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif;
   font-size: 15px;
   color: var(--text);
@@ -174,7 +203,7 @@ button {
   color: var(--text);
   transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
-button:hover { background: color-mix(in srgb, CanvasText 13%, Canvas); }
+button:hover { background: color-mix(in srgb, var(--text) 13%, var(--canvas)); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .btn {
@@ -184,7 +213,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   gap: 6px;
   min-height: var(--ctl-h);
   padding: 8px 14px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   font-size: 0.88rem;
   font-weight: 600;
   background: var(--surface-3);
@@ -194,11 +223,13 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn--primary { background: var(--brand); color: var(--brand-ink); }
 .btn--primary:hover { background: var(--brand-strong); }
 .btn--tonal { background: var(--brand-soft); color: var(--brand-strong); }
-.btn--tonal:hover { background: color-mix(in srgb, var(--brand) 16%, Canvas); }
+.btn--tonal:hover { background: color-mix(in srgb, var(--brand) 16%, var(--canvas)); }
 .btn--ghost { background: transparent; border: 1px solid var(--border); }
 .btn--ghost:hover { background: var(--surface-3); }
-.btn--danger { background: color-mix(in srgb, var(--err) 14%, Canvas); color: var(--err); }
-.btn--danger:hover { background: color-mix(in srgb, var(--err) 22%, Canvas); }
+/* Destructive primary: solid fill (same weight as btn--primary), not the old
+   soft error-container tint that read as a leftover tonal pill. */
+.btn--danger { background: var(--err); color: var(--err-ink); }
+.btn--danger:hover { background: color-mix(in srgb, var(--err) 88%, #000); }
 .btn--sm { min-height: 30px; padding: 4px 10px; font-size: 0.8rem; }
 
 .icon-btn {
@@ -211,7 +242,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   background: var(--surface-3);
   color: var(--text);
 }
-.icon-btn:hover { background: color-mix(in srgb, CanvasText 14%, Canvas); }
+.icon-btn:hover { background: color-mix(in srgb, var(--text) 14%, var(--canvas)); }
 /* Play/favourite are the only filled buttons; everything else stays neutral so
    a list of rows does not turn into a wall of coloured squares. */
 .icon-btn--primary { background: var(--brand); color: #fff; }
@@ -239,13 +270,14 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 /* ---------- app shell ---------- */
 .app-head {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
 }
 .app-head .brand-mark {
   width: 30px; height: 30px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: linear-gradient(135deg, #b150e2, #872ec4);
   display: grid; place-items: center;
   color: #fff;
@@ -256,6 +288,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .layout {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(300px, 440px);
   gap: var(--space-4);
@@ -304,13 +337,24 @@ main > section > .card:not(.card--fill) {
 /* ---------- nav ---------- */
 .nav {
   display: flex;
+  flex-shrink: 0;
   gap: 8px;
   margin: 12px 0 0;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: visible;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-  padding-bottom: 2px;
+  /* Keep first/last pills fully visible; scrollIntoView uses this inset. */
+  scroll-padding-inline: var(--page-pad);
+  padding: 2px var(--page-pad) 4px;
+  margin-left: calc(-1 * var(--page-pad));
+  margin-right: calc(-1 * var(--page-pad));
+  width: calc(100% + 2 * var(--page-pad));
+  box-sizing: border-box;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--canvas);
 }
 .nav::-webkit-scrollbar { display: none; }
 .nav button {
@@ -337,9 +381,14 @@ main > section > .card:not(.card--fill) {
 .nav button:not([aria-current="page"]):hover { background: var(--surface-3); }
 
 /* ---------- cards ---------- */
+/* Specific enough to win over host common.css `.card` (surface-container grey). */
+main .card,
+main .card.card--fill,
+.queue-panel .card,
 .card {
-  background: var(--canvas);
-  border: 1px solid var(--border);
+  background: var(--card);
+  border: 0;
+  box-shadow: none;
   border-radius: var(--radius-lg);
   padding: var(--space-4);
   display: flex;
@@ -409,7 +458,7 @@ main > section > .card:not(.card--fill) {
   padding: 0;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   background: transparent;
   color: var(--muted);
 }
@@ -421,9 +470,18 @@ main > section > .card:not(.card--fill) {
   display: flex;
   flex-direction: column;
   gap: var(--row-gap);
-  background: var(--surface-2);
-  border-radius: var(--radius-lg);
-  padding: 10px;
+  background: transparent;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.fav-list .empty,
+.ep-list .empty,
+.q-list .empty {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  padding: 16px 2px;
 }
 .date-group {
   display: flex;
@@ -445,22 +503,22 @@ main > section > .card:not(.card--fill) {
 }
 
 .ep-row, .q-row, .fav-row {
-  border: 1px solid var(--border-faint);
+  border: 0;
   border-radius: var(--radius-row);
   padding: var(--row-pad);
-  background: var(--canvas);
-  box-shadow: var(--shadow-1);
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  background: var(--card);
+  box-shadow: none;
+  transition: background 0.15s ease;
 }
+/* Rows stay flat on hover; pointer + focus-visible carry affordance. */
 .ep-row:hover, .q-row:hover, .fav-row:hover {
-  border-color: var(--border);
-  box-shadow: var(--shadow-1), 0 0 0 1px color-mix(in srgb, CanvasText 3%, transparent);
+  background: var(--card);
 }
-/* Now-playing row: same accent as everything else, no extra hue. */
+/* Now-playing row: tint only — no border/shadow frame. */
 .q-row.is-current, .fav-row.is-current, .ep-row.is-current {
-  border-color: color-mix(in srgb, var(--brand) 36%, transparent);
+  border: 0;
   background: var(--brand-soft);
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
 }
 
 .ep-head, .fav-head {
@@ -470,6 +528,14 @@ main > section > .card:not(.card--fill) {
   align-items: start;
 }
 .ep-head.q-head { grid-template-columns: 20px var(--cover-size) minmax(0, 1fr); }
+/* Checkbox sits beside the cover: center to the cover column, not the tall title. */
+.ep-head .sel-box,
+.fav-head .sel-box {
+  width: 18px;
+  height: 18px;
+  margin: calc((var(--cover-size) - 18px) / 2) 0 0;
+  accent-color: var(--play);
+}
 .ep-cover {
   width: var(--cover-size); height: var(--cover-size);
   border-radius: var(--cover-radius);
@@ -648,9 +714,10 @@ main > section > .card:not(.card--fill) {
 }
 .q-row .prog-badge.done .t { color: var(--brand); }
 .q-row .prog-badge .bar {
+  display: block;
   width: min(112px, 100%);
   height: 3px;
-  background: color-mix(in srgb, CanvasText 12%, transparent);
+  background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 .q-row .prog-badge .bar > i {
   background: var(--brand);
@@ -659,6 +726,12 @@ main > section > .card:not(.card--fill) {
   grid-column: 4;
   width: var(--action-size);
   height: var(--action-size);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.q-row .icon-btn--play:hover {
+  background: color-mix(in srgb, var(--brand) 18%, var(--canvas));
+  color: var(--brand-strong);
 }
 .q-row .more-wrap {
   grid-column: 5;
@@ -667,6 +740,12 @@ main > section > .card:not(.card--fill) {
 .q-row .more-wrap > .icon-btn {
   width: var(--action-size);
   height: var(--action-size);
+  background: transparent;
+  color: var(--muted);
+}
+.q-row .more-wrap > .icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
 }
 .q-row.select-mode {
   grid-template-columns: 18px var(--q-cover, 48px) minmax(0, 1fr);
@@ -696,7 +775,7 @@ main > section > .card:not(.card--fill) {
   display: inline-block;
   margin-left: 6px;
   padding: 1px 7px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   font-size: 0.7rem;
   font-weight: 650;
   vertical-align: middle;
@@ -708,49 +787,59 @@ main > section > .card:not(.card--fill) {
   align-items: center;
   gap: 4px;
   padding: 1px 8px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   font-size: 0.72rem;
   font-weight: 600;
 }
-.badge--warn { background: color-mix(in srgb, var(--warn) 16%, Canvas); color: var(--warn); }
+.badge--warn { background: color-mix(in srgb, var(--warn) 16%, var(--canvas)); color: var(--warn); }
 
-/* Duration soft capsule — lifted out of gray meta (Moon FM feel). */
+/* Duration — total on top, bar below (pos/dur only in「播客」列表). No chip fill. */
 .prog-badge {
   display: inline-flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 3px;
-  padding: 4px 11px 5px;
-  border-radius: var(--radius-pill);
+  padding: 0;
+  border-radius: 0;
   border: 0;
-  background: var(--chip-cool);
+  background: transparent;
   vertical-align: middle;
+  max-width: 100%;
+  overflow: hidden;
 }
 .prog-badge.done {
   flex-direction: row;
+  align-items: center;
   gap: 5px;
-  padding: 4px 10px;
-  background: var(--brand-soft);
+  padding: 0;
+  background: transparent;
 }
 .prog-badge .t {
   font-size: 0.72rem;
   font-weight: 650;
-  color: var(--chip-cool-ink);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  text-align: start;
+  white-space: nowrap;
 }
 .prog-badge.done .t { color: var(--brand); }
 .prog-badge .bar {
-  width: 48px;
+  /* Block so width/overflow apply; stretch to match the duration text width. */
+  display: block;
+  width: auto;
+  min-width: 2.75em;
+  max-width: 100%;
   height: 2px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--chip-cool-ink) 22%, transparent);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--text) 12%, transparent);
   overflow: hidden;
 }
 .prog-badge .bar > i {
   display: block;
   height: 100%;
   width: calc(var(--p, 0) * 1%);
+  max-width: 100%;
   background: var(--brand);
   border-radius: inherit;
 }
@@ -773,32 +862,34 @@ main > section > .card:not(.card--fill) {
   border: 0;
 }
 
-/* Soft-fill action language: play / queue / fav; more stays neutral. */
+/* Action row: only play (and pressed fav) keep soft fill; others stay ghost. */
 .actions-row .icon-btn--play {
   background: var(--brand-soft);
   color: var(--brand);
 }
 .actions-row .icon-btn--play:hover {
-  background: color-mix(in srgb, var(--brand) 18%, Canvas);
+  background: color-mix(in srgb, var(--brand) 18%, var(--canvas));
   color: var(--brand-strong);
 }
 .actions-row [data-act="queue"],
 .actions-row [data-act="fav"]:not([aria-pressed="true"]) {
-  background: var(--surface-3);
-  color: var(--text);
+  background: transparent;
+  color: var(--muted);
 }
 .actions-row [data-act="queue"]:hover,
 .actions-row [data-act="fav"]:not([aria-pressed="true"]):hover {
-  background: color-mix(in srgb, CanvasText 12%, Canvas);
+  background: var(--surface-3);
+  color: var(--text);
 }
-/* Already in the queue: brand-colored checklist, no fill (keep the row of
-   action buttons from turning into a wall of coloured squares). */
+/* Already in the queue: brand ink, no fill. */
 .actions-row [data-act="queue"][data-in-queue],
 .actions-row [data-act="queue"][aria-pressed="true"] {
+  background: transparent;
   color: var(--brand);
 }
 .actions-row [data-act="queue"][data-in-queue]:hover,
 .actions-row [data-act="queue"][aria-pressed="true"]:hover {
+  background: var(--surface-3);
   color: var(--brand-strong);
 }
 .actions-row .icon-btn--star[aria-pressed="true"],
@@ -808,12 +899,37 @@ main > section > .card:not(.card--fill) {
 }
 .actions-row .more-wrap > .icon-btn,
 .actions-row .icon-btn:not(.icon-btn--play):not([data-act="queue"]):not([data-act="fav"]) {
-  background: var(--surface-3);
+  background: transparent;
   color: var(--muted);
 }
 .actions-row .more-wrap > .icon-btn:hover {
-  background: color-mix(in srgb, CanvasText 12%, Canvas);
+  background: var(--surface-3);
   color: var(--text);
+}
+
+/* Desktop: playlist collapsed → left column is wide. Keep cover/title left;
+   park play / queue / fav / more at the trailing edge, vertically centered.
+   Mobile never gets .queue-hidden (see setQueueOpen), so this stays desktop-only. */
+.layout.queue-hidden #tab-recent .ep-row,
+.layout.queue-hidden #tab-history .ep-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.layout.queue-hidden #tab-recent .ep-row > .ep-head,
+.layout.queue-hidden #tab-recent .ep-row > .fav-head,
+.layout.queue-hidden #tab-history .ep-row > .ep-head,
+.layout.queue-hidden #tab-history .ep-row > .fav-head {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.layout.queue-hidden #tab-recent .ep-row > .actions-row,
+.layout.queue-hidden #tab-history .ep-row > .actions-row {
+  margin-top: 0;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-self: center;
 }
 
 /* ---------- more menu (popover) ---------- */
@@ -833,16 +949,21 @@ main > section > .card:not(.card--fill) {
      bottom edge previously clipped an upward-opening menu. */
   top: calc(100% + 6px);
   bottom: auto;
-  z-index: 40;
+  z-index: var(--z-modal);
   min-width: 148px;
   padding: 6px;
   border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--canvas);
+  /* No hairline border — it read as a dark strip over cover art behind. */
+  border: 0;
+  background: var(--card);
   box-shadow: var(--shadow-2);
+  /* Paint over any 1px subpixel gap so cover art cannot peek at the edge. */
+  outline: 2px solid var(--card);
   display: none;
   flex-direction: column;
   gap: 2px;
+  isolation: isolate;
+  overflow: hidden;
 }
 .more-wrap.open .more-menu,
 .more-wrap.is-open .more-menu { display: flex; }
@@ -876,6 +997,11 @@ main > section > .card:not(.card--fill) {
 .more-menu button:hover { background: var(--surface-3); }
 .more-menu button.danger-text { color: var(--err); }
 .more-menu button .ico { width: 15px; height: 15px; color: var(--muted); }
+/* Inset focus ring — outer outline clips oddly on fixed menus (orange arc). */
+.more-menu button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand) 70%, transparent);
+}
 .more-menu .sep { height: 1px; background: var(--border); margin: 4px 2px; }
 
 /* ---------- queue ---------- */
@@ -885,7 +1011,7 @@ main > section > .card:not(.card--fill) {
   height: 14px;
   border: 2px solid var(--border);
   border-top-color: var(--text);
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   animation: q-spin 0.7s linear infinite;
   flex: 0 0 auto;
 }
@@ -910,12 +1036,14 @@ main > section > .card:not(.card--fill) {
   gap: 12px;
   align-items: center;
   padding: 10px 4px;
-  border-bottom: 1px solid var(--border);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: var(--card);
 }
 .ep-skel__cover {
   width: 48px;
   height: 48px;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   background: linear-gradient(90deg, var(--surface-3) 25%, var(--surface-2) 50%, var(--surface-3) 75%);
   background-size: 200% 100%;
   animation: ep-skel-shimmer 1.1s ease-in-out infinite;
@@ -923,7 +1051,7 @@ main > section > .card:not(.card--fill) {
 .ep-skel__body { display: grid; gap: 8px; min-width: 0; }
 .ep-skel__line {
   height: 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: linear-gradient(90deg, var(--surface-3) 25%, var(--surface-2) 50%, var(--surface-3) 75%);
   background-size: 200% 100%;
   animation: ep-skel-shimmer 1.1s ease-in-out infinite;
@@ -952,13 +1080,21 @@ main > section > .card:not(.card--fill) {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--canvas);
-  border: 1px solid var(--border);
+  background: var(--card);
+  border: 0;
   border-radius: var(--radius-lg);
   padding: var(--space-4);
-  box-shadow: var(--shadow-1);
+  box-shadow: none;
 }
 .queue-sheet__grab { display: none; }
+/* Count rides next to the title; playlist name is already the h2. */
+.queue-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .queue-list-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .queue-list-wrap .q-list {
   flex: 1;
@@ -969,7 +1105,6 @@ main > section > .card:not(.card--fill) {
   display: grid; place-items: center;
   color: var(--muted);
   cursor: grab;
-  margin-top: 16px;
   user-select: none;
   touch-action: none;
 }
@@ -980,15 +1115,18 @@ main > section > .card:not(.card--fill) {
   pointer-events: none;
 }
 
-.q-row.is-front-locked.drag-over {
-  outline: none;
-}
-
 .q-row.is-drop-after-front {
   box-shadow: inset 0 2px 0 var(--play);
 }
 .q-row.select-mode { cursor: pointer; }
-.q-row .sel-box { width: 18px; height: 18px; margin-top: 16px; accent-color: var(--play); }
+/* Queue grid already align-items:center — do not reintroduce the old
+   cover-offset margin-top that pushed the checkbox below center. */
+.q-row .sel-box {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--play);
+}
 .q-row.dragging { opacity: 0.55; }
 .q-row.drag-over { outline: 2px dashed var(--play); outline-offset: 2px; }
 .q-row.is-lifted {
@@ -1016,7 +1154,7 @@ main > section > .card:not(.card--fill) {
   }
 }
 
-/* Play-to-front: a brief highlight so the new first row is obvious after the move. */
+/* Playback start: a brief highlight on the row that just began playing. */
 .q-row.is-pin-flash {
   animation: q-pin-flash 0.45s ease;
 }
@@ -1044,6 +1182,7 @@ main > section > .card:not(.card--fill) {
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 8px;
   align-content: start;
+  background: transparent;
 }
 @media (max-width: 480px) {
   .sub-grid { grid-template-columns: 1fr; }
@@ -1052,18 +1191,19 @@ main > section > .card:not(.card--fill) {
   display: flex;
   gap: 10px;
   align-items: center;
-  border: 1px solid color-mix(in srgb, CanvasText 9%, transparent);
+  border: 0;
   border-radius: var(--radius);
-  background: var(--canvas);
+  background: var(--card);
   padding: 8px 10px;
   min-width: 0;
   cursor: pointer;
+  box-shadow: none;
 }
-.sub-card:hover { border-color: var(--border-strong); }
+.sub-card:hover { background: var(--card); }
 .sub-card.select-mode { cursor: pointer; }
 .sub-card.select-mode.is-selected {
-  border-color: color-mix(in srgb, var(--play) 45%, var(--border));
-  background: color-mix(in srgb, var(--play) 8%, var(--canvas));
+  border: 0;
+  background: color-mix(in srgb, var(--play) 8%, var(--card));
 }
 .sub-card .sel-box {
   width: 18px;
@@ -1072,7 +1212,7 @@ main > section > .card:not(.card--fill) {
   flex: 0 0 auto;
   accent-color: var(--play);
 }
-.sub-card__cover { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: 0 0 auto; background: var(--surface-3); }
+.sub-card__cover { width: 48px; height: 48px; border-radius: var(--cover-radius); object-fit: cover; flex: 0 0 auto; background: var(--surface-3); }
 .sub-card__body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .sub-card__title {
   font-weight: 650;
@@ -1105,7 +1245,7 @@ main > section > .card:not(.card--fill) {
   gap: 6px;
   height: 34px;
   padding: 0 12px;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
@@ -1115,6 +1255,18 @@ main > section > .card:not(.card--fill) {
 .chip-btn:hover {
   background: var(--surface-3);
   color: var(--text);
+}
+/* Brand-filled variant so a chip-row primary keeps the chip silhouette. */
+.chip-btn--primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--brand-ink);
+  font-weight: 600;
+}
+.chip-btn--primary:hover {
+  background: var(--brand-strong);
+  border-color: var(--brand-strong);
+  color: var(--brand-ink);
 }
 .chip-btn .ico { color: currentColor; }
 .sub-card__err { font-size: 0.73rem; color: var(--err); }
@@ -1171,8 +1323,8 @@ main > section > .card:not(.card--fill) {
   left: 2px;
   width: 16px;
   height: 16px;
-  border-radius: 50%;
-  background: Canvas;
+  border-radius: var(--radius-full);
+  background: #fff;
   box-shadow: var(--shadow-1);
   transition: transform 0.15s ease;
 }
@@ -1191,6 +1343,26 @@ main > section > .card:not(.card--fill) {
   color: var(--text);
 }
 
+/* Block switch row for settings cards: toggle on the left, label + hint right. */
+.switch-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  cursor: pointer;
+  user-select: none;
+}
+.switch-card .switch { margin-top: 1px; }
+.switch-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.switch-card__label { font-size: 0.85rem; font-weight: 600; }
+.switch-card__hint { font-size: 0.76rem; line-height: 1.45; }
+.switch-card:has(.switch:checked) .switch-card__label { color: var(--text); }
+
 /* ---------- settings ---------- */
 .settings-card { gap: var(--space-2); }
 .settings-card > p { margin: 0; }
@@ -1207,6 +1379,88 @@ main > section > .card:not(.card--fill) {
   font-variant-numeric: tabular-nums;
 }
 #logBox { margin: 0; }
+
+/*
+ * Settings footer: deliberately quiet. Version is metadata, not a control, so it
+ * stays small and muted and never competes with the cards above it.
+ */
+.settings-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px 12px;
+  font-size: 0.74rem;
+  line-height: 1;
+}
+.settings-foot__version {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  opacity: 0.75;
+  padding: 2px 4px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: none;
+}
+.settings-foot__version:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  opacity: 1;
+  text-decoration: underline;
+}
+.settings-foot__sep { opacity: 0.4; }
+.settings-foot__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-decoration: none;
+  opacity: 0.75;
+}
+.settings-foot__link:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  opacity: 1;
+}
+.settings-foot__link .ico { color: currentColor; }
+
+/* Feedback kind picker: three plain rows, no icons — the label is the content. */
+.feedback-picker { display: flex; flex-direction: column; gap: 8px; }
+.feedback-picker__lead {
+  margin: 0 0 4px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.feedback-picker__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+}
+.feedback-picker__item:hover {
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--border));
+  background: var(--brand-soft);
+}
+.feedback-picker__label { font-size: 0.9rem; font-weight: 600; }
+.feedback-picker__hint { font-size: 0.76rem; line-height: 1.35; }
 
 /* speaker device picker */
 .cast-devices {
@@ -1238,15 +1492,15 @@ main > section > .card:not(.card--fill) {
   font-size: 0.72rem;
   color: var(--muted);
   padding: 1px 7px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--surface-3);
 }
-.cast-device__status.is-online { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, Canvas); }
+.cast-device__status.is-online { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, var(--canvas)); }
 .cast-device.is-offline .cast-device__name { color: var(--muted); }
 .cast-hint {
   font-size: 0.78rem;
   color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 12%, Canvas);
+  background: color-mix(in srgb, var(--warn) 12%, var(--canvas));
   border-radius: var(--radius-sm);
   padding: 6px 10px;
 }
@@ -1256,8 +1510,7 @@ main > section > .card:not(.card--fill) {
   font-weight: 650;
 }
 .pre-log {
-  white-space: pre-wrap;
-  word-break: break-word;
+  white-space: pre-wrap;  word-break: break-word;
   font-size: 0.75rem;
   max-height: 300px;
   overflow: auto;
@@ -1282,139 +1535,6 @@ main > section > .card:not(.card--fill) {
 .disclosure > summary::-webkit-details-marker { display: none; }
 .disclosure[open] > summary { border-bottom: 1px solid var(--border); }
 .disclosure__body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
-
-/* ---------- player bar ---------- */
-.player {
-  position: fixed;
-  left: 0; right: 0; bottom: 0;
-  z-index: var(--z-player);
-  border-top: 1px solid var(--border);
-  background: color-mix(in srgb, Canvas 97%, CanvasText 3%);
-  backdrop-filter: blur(10px);
-  /* Separation comes from the top border; the shadow is only a hint. */
-  box-shadow: var(--shadow-1);
-  padding: 8px 18px calc(8px + env(safe-area-inset-bottom, 0px));
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 14px;
-  align-items: center;
-  min-height: var(--player-h);
-}
-.player.is-empty { opacity: 0.85; }
-.player__cover {
-  position: relative;
-  width: 44px; height: 44px;
-  border-radius: 11px;
-  object-fit: cover;
-  background: var(--surface-3);
-  overflow: hidden;
-  flex: 0 0 auto;
-}
-.player__cover.placeholder { display: grid; place-items: center; font-size: 0.7rem; color: var(--muted); }
-.player__main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.player__meta {
-  background: transparent;
-  padding: 0;
-  border: 0;
-  text-align: left;
-  display: block;
-  min-width: 0;
-  color: inherit;
-}
-.player__meta:hover { background: transparent; }
-.player__title {
-  font-weight: 700;
-  font-size: 0.92rem;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.player__sub {
-  font-size: 0.72rem;
-  color: var(--muted-soft);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 0;
-  line-height: 1.2;
-}
-.player__seek { margin-top: 0; }
-.player__times {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.66rem;
-  color: var(--muted-soft);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  margin-bottom: 2px;
-}
-.player__range {
-  width: 100%;
-  height: 2px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--brand);
-  background: transparent;
-  cursor: pointer;
-}
-.player__range::-webkit-slider-runnable-track {
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, CanvasText 14%, transparent);
-}
-.player__range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 12px;
-  height: 12px;
-  margin-top: -5px;
-  border-radius: 50%;
-  background: var(--brand);
-  border: 0;
-  box-shadow: var(--shadow-1);
-}
-.player__range::-moz-range-track {
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, CanvasText 14%, transparent);
-}
-.player__range::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--brand);
-  border: 0;
-}
-.player__controls { display: flex; gap: 6px; align-items: center; }
-.player__controls .icon-btn { width: 36px; height: 36px; border-radius: 10px; }
-/* Bottom bar: only the main transport stays solid brand. */
-.player__controls .icon-btn--primary {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--brand);
-  color: #fff;
-}
-.player__controls .icon-btn--primary:hover { background: var(--brand-strong); }
-
-/* thin progress line used on compact mobile bar */
-.player__line {
-  display: none;
-  position: absolute;
-  left: 0; right: 0; top: 0;
-  height: 2px;
-  background: color-mix(in srgb, CanvasText 12%, transparent);
-}
-.player__line > i {
-  display: block;
-  height: 100%;
-  width: var(--p, 0%);
-  background: var(--brand);
-  /* No transition: the UI ticks every 250ms; easing made the bar lag the time label. */
-}
 
 /* ---------- channel dialog ---------- */
 .channel-dialog {
@@ -1446,7 +1566,7 @@ main > section > .card:not(.card--fill) {
 .channel-dialog__cover {
   width: 72px;
   height: 72px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   object-fit: cover;
   background: var(--surface-3);
   display: flex;
@@ -1526,13 +1646,56 @@ main > section > .card:not(.card--fill) {
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--surface-3);
   user-select: all;
   -webkit-user-select: all;
   cursor: text;
 }
 .channel-dialog__last-success { font-size: 0.75rem; }
+.channel-dialog__skip {
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, var(--card));
+  overflow: hidden;
+}
+.channel-dialog__skip-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+.channel-dialog__skip-summary::-webkit-details-marker { display: none; }
+.channel-dialog__skip-summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.channel-dialog__skip[open] > .channel-dialog__skip-summary::before {
+  transform: rotate(90deg);
+}
+.channel-dialog__skip-summary > span:first-of-type { flex: 1; }
+.channel-dialog__skip-value { font-weight: 500; font-size: 0.8rem; }
+.channel-dialog__skip-hint {
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.channel-dialog__skip-mount { display: block; }
+
 .channel-dialog__title {
   font-weight: 650;
   font-size: 0.95rem;
@@ -1589,7 +1752,7 @@ main > section > .card:not(.card--fill) {
   .channel-dialog__cover {
     width: 48px;
     height: 48px;
-    border-radius: 8px;
+    border-radius: var(--radius-sm);
     font-size: 1.05rem;
   }
   .channel-dialog__hero-title {
@@ -1652,7 +1815,7 @@ main > section > .card:not(.card--fill) {
   margin: 8px 2px 0;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 0.8rem;
   line-height: 1.45;
 }
@@ -1706,7 +1869,7 @@ main > section > .card:not(.card--fill) {
   display: flex;
   flex-direction: column;
   max-height: min(86vh, 900px);
-  background: var(--canvas);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-2);
@@ -1718,6 +1881,13 @@ main > section > .card:not(.card--fill) {
   display: flex;
   align-items: flex-start;
   gap: 12px;
+}
+/* Dismiss (×) sits top-right — standard desktop dialog affordance.
+   When the title is empty/hidden, without this the lone button hugs the left
+   and reads as「返回」. Leading back (channel dialog) opts out below. */
+.modal__head #appModalClose {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 .modal__head--nav {
   align-items: center;
@@ -1733,6 +1903,7 @@ main > section > .card:not(.card--fill) {
 }
 .modal__head--nav #appModalClose {
   flex: 0 0 auto;
+  margin-left: 0;
 }
 
 .modal__title { font-size: 1.02rem; font-weight: 700; line-height: 1.35; flex: 1; min-width: 0; }
@@ -1797,10 +1968,38 @@ main > section > .card:not(.card--fill) {
   max-height: 92vh;
   min-height: 60vh;
 }
+/* Compact: hug content (skip intro/outro). Never force a tall empty sheet. */
+.modal.modal--compact {
+  width: auto;
+  max-width: min(380px, calc(100vw - 32px));
+  height: auto;
+  max-height: none;
+  margin: auto;
+}
+.modal.modal--compact .modal__panel {
+  height: auto;
+  max-height: min(70vh, 420px);
+  min-height: 0;
+  border-radius: var(--radius-xl);
+}
+.modal.modal--compact .modal__body {
+  padding: 12px 16px 16px;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.modal.modal--compact .modal__foot:empty {
+  display: none;
+  padding: 0;
+  border: 0;
+}
+.modal.modal--compact .skip-edit {
+  padding: 0;
+}
 
 /* ---------- show note ---------- */
 .sn-frame { display: flex; flex-direction: column; min-height: 0; max-height: inherit; }
-.sn-head { padding: 16px 18px 10px; border-bottom: 1px solid var(--border); }
+/* No rule under the title: the skip/chapters cards already frame themselves. */
+.sn-head { padding: 16px 18px 8px; }
 .sn-meta {
   display: flex;
   flex-wrap: wrap;
@@ -1821,6 +2020,123 @@ main > section > .card:not(.card--fill) {
   color: var(--brand);
 }
 .sn-title { font-size: 1.1rem; font-weight: 700; line-height: 1.35; }
+.sn-chapters {
+  margin: 0 18px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, var(--card));
+  overflow: hidden;
+}
+.sn-chapters__summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+.sn-chapters__summary::-webkit-details-marker { display: none; }
+.sn-chapters__summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.sn-chapters[open] > .sn-chapters__summary::before {
+  transform: rotate(90deg);
+}
+.sn-chapters__list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  max-height: 240px;
+  overflow: auto;
+}
+.sn-chapters__item {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.sn-chapters__item:last-child { border-bottom: 0; }
+.sn-chapters__item:hover,
+.sn-chapters__item:focus-visible {
+  background: var(--hover, rgba(127, 127, 127, 0.08));
+  outline: none;
+}
+.sn-chapters__time {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.78rem;
+  color: var(--play, var(--accent));
+  font-weight: 600;
+}
+.sn-chapters__title {
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+.skip-edit { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.skip-edit__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+/* `label` is block + has global margins; this row is an inline field pair. */
+.skip-edit__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.skip-edit__row > span {
+  flex: 0 0 auto;
+  min-width: 2.2em;
+}
+/* Needs the type prefix to out-rank the global `input[type="text"]` rule. */
+input.skip-edit__field {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--canvas);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.skip-edit__field:focus-visible {
+  outline: 2px solid var(--play, var(--brand));
+  outline-offset: 1px;
+}
+.skip-edit__hints { font-size: 0.76rem; line-height: 1.4; }
+.skip-edit__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.skip-edit__status { font-size: 0.78rem; }
+
+@media (max-width: 560px) {
+  .skip-edit__grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 .sn-body {
   padding: 14px 18px;
   overflow: auto;
@@ -1831,7 +2147,7 @@ main > section > .card:not(.card--fill) {
 .sn-body img {
   max-width: min(220px, 44%);
   height: auto;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   float: right;
   margin: 0 0 10px 14px;
 }
@@ -1860,7 +2176,7 @@ main > section > .card:not(.card--fill) {
   padding: 10px 14px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
-  background: color-mix(in srgb, Canvas 94%, CanvasText 6%);
+  background: color-mix(in srgb, var(--canvas) 94%, var(--text) 6%);
   box-shadow: var(--shadow-2);
   font-size: 0.86rem;
   opacity: 0;
@@ -1882,13 +2198,13 @@ main > section > .card:not(.card--fill) {
   position: fixed;
   right: 18px;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-  z-index: calc(var(--z-player) - 1);
+  z-index: var(--z-fab);
   width: 42px; height: 42px;
   padding: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, Canvas 90%, CanvasText 10%);
+  background: color-mix(in srgb, var(--canvas) 90%, var(--text) 10%);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-2);
   color: var(--text);
@@ -1908,10 +2224,14 @@ main > section > .card:not(.card--fill) {
 
 @media (max-width: 720px) {
   :root {
-    --player-h: var(--player-mini-h);
     --page-pad: 12px;
+    /* Host mini-player often still overlaps the webview bottom. */
+    --host-player-clearance: 72px;
   }
-  body { padding-top: 10px; }
+  body {
+    padding-top: 10px;
+    padding-bottom: calc(12px + var(--host-player-clearance) + env(safe-area-inset-bottom, 0px));
+  }
   .nav { gap: 6px; }
   .nav button { padding: 6px 11px; font-size: 0.83rem; }
 
@@ -1920,17 +2240,17 @@ main > section > .card:not(.card--fill) {
   /* rows: smaller cover, fewer visible actions */
   :root {
     --cover-size: 48px;
-    --cover-radius: 11px;
+    --cover-radius: var(--radius-xs);
     --row-pad: 12px;
     --row-gap: 8px;
     --action-size: 34px;
   }
   .ep-head, .fav-head { grid-template-columns: var(--cover-size) minmax(0, 1fr); }
-  .ep-list, .q-list, .fav-list { padding: 8px; }
+  .scroll-body {
+    padding-bottom: calc(8px + var(--host-player-clearance));
+  }
   .actions-row { gap: 6px; margin-top: 8px; }
   .meta-line .hide-sm { display: none; }
-  .prog-badge { padding: 3px 9px 4px; }
-  .prog-badge .bar { width: 42px; }
 
   /* queue sheet: same cover|title|play|more strip, larger hit targets */
   .q-row {
@@ -1990,61 +2310,27 @@ main > section > .card:not(.card--fill) {
     margin: 4px auto 10px;
   }
 
-  /* compact player */
-  .player {
-    grid-template-columns: 44px minmax(0, 1fr) auto;
-    gap: 10px;
-    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
-    min-height: var(--player-mini-h);
-  }
-  .player__cover { width: 40px; height: 40px; border-radius: 9px; }
-  .player__title { font-size: 0.86rem; }
-  .player__sub { font-size: 0.72rem; }
-  .player__line { display: block; }
-  .player__controls .icon-btn { width: 36px; height: 36px; }
-  .player__controls .icon-btn--primary { width: 40px; height: 40px; }
-  /* hide advanced controls until expanded */
-  .player:not(.is-expanded) .player__seek,
-  .player:not(.is-expanded) #btnSeekBack,
-  .player:not(.is-expanded) #btnSeekFwd,
-  .player:not(.is-expanded) #btnPlayerCast { display: none; }
-  .player.is-expanded {
-    grid-template-columns: 44px minmax(0, 1fr) auto;
-    row-gap: 6px;
-  }
-  .player.is-expanded .player__main { grid-column: 2 / 3; }
-  .player.is-expanded .player__seek { grid-column: 1 / -1; }
-  .player.is-expanded .player__controls { grid-column: 1 / -1; justify-content: center; }
-
-  /* collapsed player: one thin bar, cover hidden, only the play button remains.
-     Tapping the title expands again. */
-  .player.is-collapsed {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-    min-height: 48px;
-    padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
-  }
-  .player.is-collapsed .player__cover { display: none; }
-  .player.is-collapsed .player__sub { display: none; }
-  .player.is-collapsed .player__line { display: block; }
-  .player.is-collapsed #btnSeekBack,
-  .player.is-collapsed #btnSeekFwd,
-  .player.is-collapsed #btnPlayerCast { display: none; }
-
-  .player__collapse {
-    display: none;
-  }
-
-  /* modal becomes bottom sheet */
-  .modal {
+  /* modal becomes bottom sheet — except compact (skip intro/outro). */
+  .modal:not(.modal--compact) {
     max-width: 100vw;
     width: 100%;
     margin: auto auto 0;
     max-height: 92vh;
   }
-  .modal__panel {
+  .modal:not(.modal--compact) .modal__panel {
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     max-height: 92vh;
+  }
+  .modal.modal--compact {
+    width: auto;
+    max-width: min(380px, calc(100vw - 24px));
+    margin: auto;
+    max-height: none;
+  }
+  .modal.modal--compact .modal__panel {
+    border-radius: var(--radius-xl);
+    min-height: 0;
+    max-height: min(70vh, 420px);
   }
   .sn-body img { max-width: 46%; }
 

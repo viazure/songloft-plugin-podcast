@@ -3,7 +3,7 @@
 import { $, escapeHtml, setHidden } from "../lib/dom.js";
 import { matchesQuery, colorFromString, absoluteCoverUrl } from "../lib/format.js";
 import { getData } from "../lib/store.js";
-import { moreMenuHtml } from "../lib/rows.js";
+import { moreMenuHtml, bindCoverFallbacks } from "../lib/rows.js";
 import { reloadSubs, notify } from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
 import { api } from "../lib/api.js";
@@ -61,12 +61,17 @@ function setSubsSelectMode(on) {
 
 function subCoverHtml(sub) {
   const abs = absoluteCoverUrl(sub.coverUrl);
+  const letterSrc = String(sub.title || "?").trim();
+  const letter = letterSrc.charAt(0).toUpperCase() || "?";
+  const color = colorFromString(letterSrc === "?" ? "" : letterSrc);
   if (abs) {
-    return `<img class="sub-card__cover" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`;
+    return (
+      `<img class="sub-card__cover" src="${escapeHtml(abs)}" alt="" loading="lazy" referrerpolicy="no-referrer" ` +
+      `data-cover data-cover-letter="${escapeHtml(letter)}" data-cover-color="${escapeHtml(color)}" />`
+    );
   }
-  const letter = String(sub.title || "?").trim().charAt(0).toUpperCase() || "?";
   return (
-    `<div class="sub-card__cover cover-ph" style="background:${colorFromString(sub.title || "")}">` +
+    `<div class="sub-card__cover cover-ph" style="background:${color}">` +
     `${escapeHtml(letter)}</div>`
   );
 }
@@ -152,6 +157,8 @@ export function renderSubs() {
       );
     })
     .join("");
+
+  bindCoverFallbacks(box);
 
   if (selectState.mode) {
     box.querySelectorAll("input[data-sel-key]").forEach((input) => {
