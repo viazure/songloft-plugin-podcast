@@ -38,6 +38,11 @@ describe("playButtonLabel", () => {
     expect(PLAY_FROM_START_MESSAGE).not.toContain("待听");
     expect(SINGLE_MODE_MESSAGE).not.toContain("待听");
   });
+
+  it("says resume-from-progress, not restart-from-zero", () => {
+    expect(PLAY_THROUGH_LABEL).toContain("接着听");
+    expect(PLAY_THROUGH_LABEL).not.toMatch(/从这一集开始/);
+  });
 });
 
 describe("queueIdsForStart", () => {
@@ -92,6 +97,7 @@ describe("honest copy about the order", () => {
     expect(REPLACE_PLAYBACK_MESSAGE).toContain("取消");
     expect(REPLACE_PLAYBACK_MESSAGE).not.toContain("待听");
     expect(PLAY_FROM_START_MESSAGE).toContain("列表顺序不变");
+    expect(PLAY_FROM_START_MESSAGE).toMatch(/不续播|从头开始/);
   });
 
   it("names both episodes so the user knows what will be interrupted", () => {

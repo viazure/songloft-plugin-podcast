@@ -6,13 +6,13 @@
  * order alone. Side effects (host calls, toasts, confirms) stay in actions.js.
  */
 
-export const PLAY_THROUGH_LABEL = "从这一集开始，顺序播完「播客」列表";
+export const PLAY_THROUGH_LABEL = "从这一集接着听，并按「播客」列表顺序播完";
 export const PLAY_ONE_LABEL = "播放这一集";
 export const SET_QUEUE_UNAVAILABLE =
   "宿主不支持整表播放。请在 Songloft 客户端内打开本插件，或升级宿主后再试。";
 export const PLAY_FROM_START_TITLE = "从列表开头播放";
 export const PLAY_FROM_START_MESSAGE =
-  "会用「播客」列表替换当前正在播放的内容，并从第一首开始。列表顺序不变，按顺序播到末尾后停止，不循环。";
+  "会用「播客」列表替换当前正在播放的内容，并从第一集的开头播放（该集若有收听进度也会从头开始，不续播）。列表顺序不变，按顺序播到末尾后停止，不循环。";
 export const PLAY_FROM_START_OK = "开始播放";
 export const SINGLE_MODE_TITLE = "改为顺序播放？";
 export const SINGLE_MODE_MESSAGE =

@@ -67,6 +67,8 @@ function emptyChannelState(subId = "") {
     episodes: [],
     rendered: 0,
     busy: false,
+    /** True until the first episode payload arrives — avoid flashing「共 0 集」. */
+    loading: false,
     done: false,
     total: 0,
     truncated: false,
@@ -78,6 +80,28 @@ function emptyChannelState(subId = "") {
     earliestConfirmed: false,
     historyIndexLimit: DEFAULT_HISTORY_INDEX_LIMIT,
   };
+}
+
+/** Seed hero fields from the in-memory subscription row before network load. */
+function prefillChannelFromSubs(subId) {
+  const sub = (getData().subs || []).find((s) => s && s.id === subId);
+  if (!sub) return;
+  state.title = sub.title || "";
+  state.author = sub.author || "";
+  state.description = sub.description || "";
+  state.url = sub.url || "";
+  state.coverUrl = sub.coverUrl || null;
+  state.lastSuccessAt = sub.lastSuccessAt || null;
+  state.lastError = sub.lastError || null;
+  const known =
+    typeof sub.episodeCount === "number" && sub.episodeCount >= 0
+      ? sub.episodeCount
+      : Array.isArray(sub.episodes)
+        ? sub.episodes.length
+        : 0;
+  if (known > 0) state.total = known;
+  state.skipIntroSec = trimSecondsFor(sub.skipIntroSec, 0);
+  state.skipOutroSec = trimSecondsFor(sub.skipOutroSec, 0);
 }
 
 let state = emptyChannelState();
@@ -208,7 +232,10 @@ function paintHero(body) {
     author.hidden = !a;
     author.textContent = a;
   }
-  if (count) count.textContent = state.total ? `共 ${state.total} 集` : "共 0 集";
+  if (count) {
+    if (state.loading && !state.total) count.textContent = "加载中…";
+    else count.textContent = state.total ? `共 ${state.total} 集` : "共 0 集";
+  }
   const text = String(state.description || "").trim();
   const hasDesc = !!text;
   if (desc) {
@@ -232,9 +259,12 @@ function paintHero(body) {
     urlEl.title = state.url || "";
   }
   if (lastEl) {
-    lastEl.textContent = state.lastSuccessAt
-      ? `上次刷新成功 ${fmtTime(state.lastSuccessAt)}`
-      : "还没有成功刷新记录";
+    if (state.loading && !state.lastSuccessAt) lastEl.textContent = "加载中…";
+    else {
+      lastEl.textContent = state.lastSuccessAt
+        ? `上次刷新成功 ${fmtTime(state.lastSuccessAt)}`
+        : "还没有成功刷新记录";
+    }
   }
   paintSkipEditor(body);
 }
@@ -439,21 +469,26 @@ async function loadEpisodes(body, subId, opts = {}) {
     data = await api.getEpisodes(subId);
   } catch (e) {
     list.innerHTML = `<div class="empty">加载剧集失败：${escapeHtml(String(e))}</div>`;
+    state.loading = false;
     state.busy = false;
     state.done = true;
+    paintHero(body);
     paintPager(body);
     return;
   }
 
   if (!data || !data.ok) {
     list.innerHTML = `<div class="empty">${escapeHtml((data && data.error) || "加载剧集失败")}</div>`;
+    state.loading = false;
     state.busy = false;
     state.done = true;
+    paintHero(body);
     paintPager(body);
     return;
   }
 
   applyEpisodePayload(data, subId);
+  state.loading = false;
   setModalTitle(state.title || "");
   paintHero(body);
   paintIndexStatus(body);
@@ -498,9 +533,13 @@ export async function openChannelDialog(subId) {
 
   state = emptyChannelState(subId);
   state.busy = true;
+  state.loading = true;
+  prefillChannelFromSubs(subId);
 
   const body = document.createElement("div");
   body.className = "channel-dialog";
+  const initialCount =
+    state.loading && !state.total ? "加载中…" : state.total ? `共 ${state.total} 集` : "加载中…";
   body.innerHTML =
     `<div class="channel-dialog__head">` +
     `<div class="channel-dialog__hero">` +
@@ -508,7 +547,7 @@ export async function openChannelDialog(subId) {
     `<div class="channel-dialog__hero-text">` +
     `<div class="channel-dialog__hero-title" id="channelHeroTitle"></div>` +
     `<div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div>` +
-    `<div class="channel-dialog__hero-count muted" id="channelHeroCount">共 0 集</div>` +
+    `<div class="channel-dialog__hero-count muted" id="channelHeroCount">${escapeHtml(initialCount)}</div>` +
     `</div></div>` +
     `<div class="channel-dialog__about">` +
     `<div class="channel-dialog__desc" id="channelDesc" hidden></div>` +

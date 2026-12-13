@@ -379,6 +379,9 @@ function applyQueueDom(box, songs) {
 }
 
 function finishQueuePaint(box, songs) {
+  // Pointer drag may leave translate/classes when keepPaint bridges settle→commit;
+  // always reset before the next interactive paint or the sheet looks gapped/stacked.
+  clearDragMarks(box);
   if (selectState.mode) {
     box.querySelectorAll("[data-row]").forEach((row) => bindSelectRow(row));
     syncSelectUi();
@@ -590,9 +593,18 @@ function wirePointerReorder(box) {
       onDragEnd(info) {
         stopAutoScroll();
         lastPointer = null;
+        // keepPaint: leave transforms until commit's renderQueue → finishQueuePaint.
+        // If order did not change (or commit never runs), clear here.
         if (!(info && info.keepPaint)) clearDragMarks(box);
       },
-      commit: applyOrderIds,
+      commit: async (nextIds) => {
+        try {
+          await applyOrderIds(nextIds);
+        } finally {
+          // Commit may no-op / fail without a paint; never leave lift transforms stuck.
+          clearDragMarks(box);
+        }
+      },
     });
 
     bindQueuePointerHandle = (handle) => {

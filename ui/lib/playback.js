@@ -58,7 +58,14 @@ function resumeHoldSecFor(songId, livePos) {
     return null;
   }
   const live = Number(livePos) || 0;
+  // Catch-up after our resume seek landed.
   if (live + RESUME_HOLD_SLACK_SEC >= resumeHold.sec) {
+    resumeHold = null;
+    return null;
+  }
+  // Host reports a real mid position far from the hold — user scrubbed the
+  // host bar (or seek landed elsewhere). Stop pinning the list to the old bookmark.
+  if (live >= 5 && Math.abs(live - resumeHold.sec) > 15) {
     resumeHold = null;
     return null;
   }
@@ -326,8 +333,10 @@ export function phaseLabel(phase) {
  * win while the same episode is actively playing again near the start —
  * otherwise a re-listen shows a checkmark at 5:19/16:09.
  *
- * While a resume seek is in flight, host time often stays near 0 — prefer the
- * hold / stored mid bookmark so the list does not look like it restarted.
+ * While an explicit resume seek is in flight, host time often stays near 0 —
+ * `holdResumeProgress` keeps the bookmark visible. Do **not** fall back to
+ * stored mid-progress for every ~0 host report:「从列表开头播放」also starts at 0
+ * and must show live time, not the old bookmark.
  */
 export function liveProgressFor(song, snap) {
   const playingId = currentSongId(snap);
@@ -342,13 +351,8 @@ export function liveProgressFor(song, snap) {
         : null);
     const hostDur =
       typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null;
-    const storedPos = prog && Number(prog.positionSec) > 0 ? Number(prog.positionSec) : 0;
     const holdSec = resumeHoldSecFor(song.id, pos);
     if (holdSec != null) pos = Math.max(pos, holdSec);
-    else if (storedPos >= 5 && pos + RESUME_HOLD_SLACK_SEC < storedPos && !isNearEnd(storedPos, epDur || hostDur)) {
-      // No explicit hold (e.g. auto-advance) — still avoid flashing 0 over a bookmark.
-      pos = storedPos;
-    }
     const dur = resolveDurationSec(
       hostDur != null ? { durationSec: hostDur } : prog,
       epDur,

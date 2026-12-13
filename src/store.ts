@@ -319,6 +319,8 @@ export function isPlaceholderTitle(title?: string | null): boolean {
 export type EpisodeDisplayMeta = {
   title?: string;
   showTitle?: string;
+  /** Channel author — used to heal history rows that stored author as showTitle. */
+  author?: string;
   coverUrl?: string | null;
   durationSec?: number | null;
   subscriptionId?: string;
@@ -347,6 +349,7 @@ export function findEpisodeMeta(
       return {
         title,
         showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
+        author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
         coverUrl: typeof ep.coverUrl === "string" && ep.coverUrl ? ep.coverUrl : null,
         durationSec: ep.durationSec ?? null,
         subscriptionId: sub.id,
@@ -602,9 +605,15 @@ function applyMetaToHistory(entry: HistoryEntry, meta: EpisodeDisplayMeta | null
     next.title = meta.title;
     changed = true;
   }
-  if (!next.showTitle && meta.showTitle) {
-    next.showTitle = meta.showTitle;
-    changed = true;
+  if (meta.showTitle) {
+    const stored = String(next.showTitle || "").trim();
+    const author = String(meta.author || "").trim();
+    const channel = String(meta.showTitle).trim();
+    // Empty, or previously wrote host artist (author) as the show name.
+    if (!stored || (author && stored === author && stored !== channel)) {
+      next.showTitle = channel;
+      changed = true;
+    }
   }
   if (!next.coverUrl && meta.coverUrl) {
     next.coverUrl = meta.coverUrl;
@@ -629,10 +638,7 @@ async function enrichHistoryFromSubscriptions(list: HistoryEntry[]): Promise<{
   list: HistoryEntry[];
   changed: boolean;
 }> {
-  const needs = list.some(
-    (h) => isPlaceholderTitle(h.title) || !h.showTitle || !h.coverUrl
-  );
-  if (!needs) return { list, changed: false };
+  if (!list.length) return { list, changed: false };
   const subs = await loadSubscriptions();
   if (!subs.length) return { list, changed: false };
   let changed = false;
@@ -711,7 +717,12 @@ export async function recordHistory(
         const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
         if (meta) {
           if (isPlaceholderTitle(title) && meta.title) title = meta.title;
-          if (!showTitle && meta.showTitle) showTitle = meta.showTitle;
+          const channel = meta.showTitle && String(meta.showTitle).trim();
+          const author = meta.author && String(meta.author).trim();
+          const stored = String(showTitle || "").trim();
+          if (channel && (!stored || (author && stored === author && stored !== channel))) {
+            showTitle = channel;
+          }
           if (!coverUrl && meta.coverUrl) coverUrl = usableCoverUrl(meta.coverUrl) || coverUrl;
           if ((durationSecFinal == null || durationSecFinal <= 0) && meta.durationSec) {
             durationSecFinal = meta.durationSec;
@@ -721,6 +732,18 @@ export async function recordHistory(
         }
       } catch {
         /* subscription lookup is best-effort */
+      }
+    } else if (showTitle) {
+      try {
+        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        if (meta && meta.showTitle) {
+          const channel = String(meta.showTitle).trim();
+          const author = meta.author && String(meta.author).trim();
+          const stored = String(showTitle).trim();
+          if (channel && author && stored === author && stored !== channel) showTitle = channel;
+        }
+      } catch {
+        /* best-effort */
       }
     }
 

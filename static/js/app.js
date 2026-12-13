@@ -18,8 +18,6 @@
     play: '<polygon points="6 3 20 12 6 21 6 3"></polygon>',
     pause: '<rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect>',
     square: '<rect x="5" y="5" width="14" height="14" rx="1"></rect>',
-    rewind: '<polygon points="11 19 2 12 11 5 11 19"></polygon><polygon points="22 19 13 12 22 5 22 19"></polygon>',
-    forward: '<polygon points="13 19 22 12 13 5 13 19"></polygon><polygon points="2 19 11 12 2 5 2 19"></polygon>',
     listPlus: '<path d="M11 12H3"></path><path d="M16 6H3"></path><path d="M16 18H3"></path><path d="M18 9v6"></path><path d="M21 12h-6"></path>',
     listMusic: '<path d="M21 15V6"></path><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"></path><path d="M12 12H3"></path><path d="M16 6H3"></path><path d="M12 18H3"></path>',
     fileText: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" x2="8" y1="13" y2="13"></line><line x1="16" x2="8" y1="17" y2="17"></line><line x1="10" x2="8" y1="9" y2="9"></line>',
@@ -51,7 +49,8 @@
     slidersHorizontal: '<line x1="21" x2="14" y1="4" y2="4"></line><line x1="10" x2="3" y1="4" y2="4"></line><line x1="21" x2="12" y1="12" y2="12"></line><line x1="8" x2="3" y1="12" y2="12"></line><line x1="21" x2="16" y1="20" y2="20"></line><line x1="12" x2="3" y1="20" y2="20"></line><line x1="14" x2="14" y1="2" y2="6"></line><line x1="8" x2="8" y1="10" y2="14"></line><line x1="16" x2="16" y1="18" y2="22"></line>',
     eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>',
-    sparkles: '<path d="m12 3 1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"></path><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"></path>'
+    sparkles: '<path d="m12 3 1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"></path><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"></path>',
+    maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3"></path><path d="M21 8V5a2 2 0 0 0-2-2h-3"></path><path d="M3 16v3a2 2 0 0 0 2 2h3"></path><path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>'
   };
   function icon(name, size) {
     const body = ICONS[name];
@@ -723,6 +722,10 @@
       resumeHold = null;
       return null;
     }
+    if (live >= 5 && Math.abs(live - resumeHold.sec) > 15) {
+      resumeHold = null;
+      return null;
+    }
     return resumeHold.sec;
   }
   var clock = { wallMs: 0, positionSec: 0, running: false };
@@ -911,12 +914,8 @@
       let pos = livePositionSec(snap);
       const epDur = (typeof song.duration === "number" && song.duration > 0 ? song.duration : null) || (typeof song.durationSec === "number" && song.durationSec > 0 ? song.durationSec : null) || (snap.current && typeof snap.current.durationSec === "number" && snap.current.durationSec > 0 ? snap.current.durationSec : null);
       const hostDur = typeof snap.durationSec === "number" && snap.durationSec > 0 ? snap.durationSec : null;
-      const storedPos = prog && Number(prog.positionSec) > 0 ? Number(prog.positionSec) : 0;
       const holdSec = resumeHoldSecFor(song.id, pos);
       if (holdSec != null) pos = Math.max(pos, holdSec);
-      else if (storedPos >= 5 && pos + RESUME_HOLD_SLACK_SEC < storedPos && !isNearEnd(storedPos, epDur || hostDur)) {
-        pos = storedPos;
-      }
       const dur = resolveDurationSec(
         hostDur != null ? { durationSec: hostDur } : prog,
         epDur,
@@ -1699,11 +1698,11 @@
   }
 
   // ui/lib/playThrough.js
-  var PLAY_THROUGH_LABEL = "\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\uFF0C\u987A\u5E8F\u64AD\u5B8C\u300C\u64AD\u5BA2\u300D\u5217\u8868";
+  var PLAY_THROUGH_LABEL = "\u4ECE\u8FD9\u4E00\u96C6\u63A5\u7740\u542C\uFF0C\u5E76\u6309\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u64AD\u5B8C";
   var PLAY_ONE_LABEL = "\u64AD\u653E\u8FD9\u4E00\u96C6";
   var SET_QUEUE_UNAVAILABLE = "\u5BBF\u4E3B\u4E0D\u652F\u6301\u6574\u8868\u64AD\u653E\u3002\u8BF7\u5728 Songloft \u5BA2\u6237\u7AEF\u5185\u6253\u5F00\u672C\u63D2\u4EF6\uFF0C\u6216\u5347\u7EA7\u5BBF\u4E3B\u540E\u518D\u8BD5\u3002";
   var PLAY_FROM_START_TITLE = "\u4ECE\u5217\u8868\u5F00\u5934\u64AD\u653E";
-  var PLAY_FROM_START_MESSAGE = "\u4F1A\u7528\u300C\u64AD\u5BA2\u300D\u5217\u8868\u66FF\u6362\u5F53\u524D\u6B63\u5728\u64AD\u653E\u7684\u5185\u5BB9\uFF0C\u5E76\u4ECE\u7B2C\u4E00\u9996\u5F00\u59CB\u3002\u5217\u8868\u987A\u5E8F\u4E0D\u53D8\uFF0C\u6309\u987A\u5E8F\u64AD\u5230\u672B\u5C3E\u540E\u505C\u6B62\uFF0C\u4E0D\u5FAA\u73AF\u3002";
+  var PLAY_FROM_START_MESSAGE = "\u4F1A\u7528\u300C\u64AD\u5BA2\u300D\u5217\u8868\u66FF\u6362\u5F53\u524D\u6B63\u5728\u64AD\u653E\u7684\u5185\u5BB9\uFF0C\u5E76\u4ECE\u7B2C\u4E00\u96C6\u7684\u5F00\u5934\u64AD\u653E\uFF08\u8BE5\u96C6\u82E5\u6709\u6536\u542C\u8FDB\u5EA6\u4E5F\u4F1A\u4ECE\u5934\u5F00\u59CB\uFF0C\u4E0D\u7EED\u64AD\uFF09\u3002\u5217\u8868\u987A\u5E8F\u4E0D\u53D8\uFF0C\u6309\u987A\u5E8F\u64AD\u5230\u672B\u5C3E\u540E\u505C\u6B62\uFF0C\u4E0D\u5FAA\u73AF\u3002";
   var PLAY_FROM_START_OK = "\u5F00\u59CB\u64AD\u653E";
   var SINGLE_MODE_TITLE = "\u6539\u4E3A\u987A\u5E8F\u64AD\u653E\uFF1F";
   var SINGLE_MODE_MESSAGE = "\u5F53\u524D\u4E0D\u662F\u987A\u5E8F\u64AD\u653E\u3002\u6539\u4E3A\u987A\u5E8F\u64AD\u653E\u540E\uFF0C\u4F1A\u6309\u300C\u64AD\u5BA2\u300D\u5217\u8868\u64AD\u5230\u672B\u5C3E\u518D\u505C\u6B62\uFF0C\u4E0D\u5FAA\u73AF\u3002";
@@ -2212,9 +2211,83 @@
   }
   var lastAutoResumeSongId = null;
   var autoResumeInFlight = null;
+  var playEpisodeResumeGuard = null;
   var AUTO_RESUME_RETRY = 5;
   var AUTO_RESUME_GAP_MS = 400;
   var skipOutroFiredFor = null;
+  var HOST_PREV_RESTART_FROM_SEC = 8;
+  var HOST_PREV_RESTART_TO_SEC = 2.5;
+  var HOST_PREV_PROMOTE_HOLD_MS = 5e3;
+  var hostPrevPromoteFromId = null;
+  var hostPrevPromoteToId = null;
+  var hostPrevPromoteAt = 0;
+  function queueIdsFromHostState(st) {
+    if (!st || typeof st !== "object") return [];
+    const raw = st.queue || st.songs || st.song_ids || st.songIds;
+    if (!Array.isArray(raw)) return [];
+    const ids = [];
+    for (const item of raw) {
+      if (typeof item === "number" && Number.isFinite(item) && item > 0) {
+        ids.push(item);
+        continue;
+      }
+      if (item && typeof item === "object") {
+        const n = Number(item.id != null ? item.id : item.songId);
+        if (Number.isFinite(n) && n > 0) ids.push(n);
+      }
+    }
+    return ids;
+  }
+  function previousSongIdInQueue(queue, currentId) {
+    const ids = Array.isArray(queue) ? queue : [];
+    const cur = Number(currentId);
+    if (!Number.isFinite(cur) || cur <= 0) return null;
+    let idx = -1;
+    for (let i = 0; i < ids.length; i++) {
+      if (Number(ids[i]) === cur) idx = i;
+    }
+    if (idx <= 0) return null;
+    const prev = Number(ids[idx - 1]);
+    return Number.isFinite(prev) && prev > 0 ? prev : null;
+  }
+  function hostPrevPromoteActive(now = Date.now()) {
+    return hostPrevPromoteFromId != null && hostPrevPromoteToId != null && now - hostPrevPromoteAt >= 0 && now - hostPrevPromoteAt < HOST_PREV_PROMOTE_HOLD_MS;
+  }
+  async function maybePromoteHostPrevRestart(songId, prevPos, nextPos, st) {
+    if (songId == null) return false;
+    if (!(Number(prevPos) >= HOST_PREV_RESTART_FROM_SEC)) return false;
+    if (!(Number(nextPos) < HOST_PREV_RESTART_TO_SEC)) return false;
+    const now = Date.now();
+    if (hostPrevPromoteActive(now) && Number(hostPrevPromoteFromId) === Number(songId)) {
+      return false;
+    }
+    let prev = previousSongIdInQueue(queueIdsFromHostState(st), songId);
+    if (prev == null) {
+      const fromStore = (getData().queueSongs || []).map((s) => Number(s && s.id)).filter((id) => Number.isFinite(id) && id > 0);
+      prev = previousSongIdInQueue(fromStore, songId);
+    }
+    if (prev == null || Number(prev) === Number(songId)) return false;
+    hostPrevPromoteFromId = Number(songId);
+    hostPrevPromoteToId = Number(prev);
+    hostPrevPromoteAt = now;
+    if (Number(lastAutoResumeSongId) === Number(songId)) lastAutoResumeSongId = null;
+    try {
+      await play(prev);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  async function maybeHoldHostPrevPromotion(currentId) {
+    if (!hostPrevPromoteActive() || currentId == null) return false;
+    if (Number(currentId) !== Number(hostPrevPromoteFromId)) return false;
+    try {
+      await play(hostPrevPromoteToId);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   async function seekToExplicitSec(songId, sec, ctx, opts = {}) {
     const target = Number(sec);
     if (!Number.isFinite(target) || target < 0) return null;
@@ -2222,37 +2295,53 @@
     const retries = opts.retries != null ? opts.retries : 1;
     const gapMs = opts.gapMs != null ? opts.gapMs : 0;
     let landed = false;
+    let didSeek = false;
     for (let i = 0; i < retries; i++) {
       if (opts.requireCurrent !== false && Number(currentSongId()) !== Number(songId)) {
-        return null;
+        if (retries === 1) return null;
+        if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+        try {
+          applyHostState(await getState());
+        } catch (_) {
+        }
+        continue;
       }
-      let seekOk = false;
-      try {
-        await seek(resumeSec);
-        seekOk = true;
-      } catch (_) {
-      }
-      if (!seekOk && retries === 1) break;
-      holdResumeProgress(songId, resumeSec);
-      patchQueueSongProgress(songId, resumeSec, ctx && ctx.durationSec || null);
-      const snap = get();
-      setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
-        positionSec: resumeSec
-      });
-      if (retries === 1) {
-        landed = seekOk;
-        break;
+      if (!didSeek) {
+        let seekOk = false;
+        try {
+          await seek(resumeSec);
+          seekOk = true;
+        } catch (_) {
+        }
+        if (!seekOk) {
+          if (retries === 1) break;
+          if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+          continue;
+        }
+        didSeek = true;
+        holdResumeProgress(songId, resumeSec);
+        patchQueueSongProgress(songId, resumeSec, ctx && ctx.durationSec || null);
+        const snap = get();
+        setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+          positionSec: resumeSec
+        });
+        if (retries === 1) {
+          landed = true;
+          break;
+        }
       }
       if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
       try {
         const st = await getState();
         const curId = st && st.current_song && st.current_song.id;
-        if (curId != null && Number(curId) !== Number(songId)) return null;
+        if (curId != null && Number(curId) !== Number(songId)) continue;
         const t = st && typeof st.current_time === "number" ? st.current_time : 0;
         if (t >= resumeSec - 3) {
           landed = true;
           break;
         }
+        if (didSeek && t < 5) didSeek = false;
+        else if (didSeek && i === retries - 1) landed = true;
       } catch (_) {
       }
     }
@@ -2282,37 +2371,55 @@
     const retries = opts.retries != null ? opts.retries : 1;
     const gapMs = opts.gapMs != null ? opts.gapMs : 0;
     let landed = false;
+    let didSeek = false;
     for (let i = 0; i < retries; i++) {
       if (opts.requireCurrent !== false && Number(currentSongId()) !== Number(songId)) {
-        return null;
+        if (retries === 1) return null;
+        if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+        try {
+          applyHostState(await getState());
+        } catch (_) {
+        }
+        continue;
       }
-      let seekOk = false;
-      try {
-        await seek(resumeSec);
-        seekOk = true;
-      } catch (_) {
-      }
-      if (!seekOk && retries === 1) break;
-      holdResumeProgress(songId, resumeSec);
-      patchQueueSongProgress(songId, resumeSec, ctx && ctx.durationSec || null);
-      const snap = get();
-      setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
-        positionSec: resumeSec
-      });
-      if (retries === 1) {
-        landed = seekOk;
-        break;
+      if (!didSeek) {
+        let seekOk = false;
+        try {
+          await seek(resumeSec);
+          seekOk = true;
+        } catch (_) {
+        }
+        if (!seekOk) {
+          if (retries === 1) break;
+          if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+          continue;
+        }
+        didSeek = true;
+        holdResumeProgress(songId, resumeSec);
+        patchQueueSongProgress(songId, resumeSec, ctx && ctx.durationSec || null);
+        const snap = get();
+        setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+          positionSec: resumeSec
+        });
+        if (retries === 1) {
+          landed = true;
+          break;
+        }
       }
       if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
       try {
         const st = await getState();
         const curId = st && st.current_song && st.current_song.id;
-        if (curId != null && Number(curId) !== Number(songId)) return null;
+        if (curId != null && Number(curId) !== Number(songId)) {
+          continue;
+        }
         const t = st && typeof st.current_time === "number" ? st.current_time : 0;
         if (t >= resumeSec - 3) {
           landed = true;
           break;
         }
+        if (didSeek && t < 5) didSeek = false;
+        else if (didSeek && i === retries - 1) landed = true;
       } catch (_) {
       }
     }
@@ -2343,8 +2450,10 @@
     if (songId == null) return;
     const snap0 = get();
     if (snap0.phase === "play_request" || snap0.phase === "preparing") return;
+    if (Number(playEpisodeResumeGuard) === Number(songId)) return;
     if (Number(lastAutoResumeSongId) === Number(songId)) return;
     if (Number(autoResumeInFlight) === Number(songId)) return;
+    if (hostPrevPromoteActive() && Number(hostPrevPromoteFromId) === Number(songId)) return;
     autoResumeInFlight = songId;
     try {
       await new Promise((r) => setTimeout(r, 500));
@@ -2451,6 +2560,11 @@
         hydrateCurrentIdentityFromLists();
         const snap = get();
         const nextId = currentSongId(snap);
+        const nextPos = typeof st.current_time === "number" ? st.current_time : snap.positionSec;
+        if (prevId != null && nextId != null && Number(prevId) === Number(nextId)) {
+          void maybePromoteHostPrevRestart(nextId, prevPos, nextPos, st);
+        }
+        if (nextId != null) void maybeHoldHostPrevPromotion(nextId);
         if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
           skipOutroFiredFor = null;
           void completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur);
@@ -2834,7 +2948,9 @@
       durationSec: ep.durationSec,
       guidSource: ep.guidSource,
       songId: ep.songId,
-      coverUrl: ep.coverUrl || null
+      coverUrl: ep.coverUrl || null,
+      // Keep row/shownote progress so resume seek matches the progress badge.
+      progress: ep.progress || null
     };
   }
   function prepareRequestBody(ep, songId) {
@@ -2853,13 +2969,15 @@
     return !!(ep && (ep.subscriptionId || ep.feedUrl || Number.isFinite(id) && id > 0));
   }
   async function syncPlayStateAfterRequest(songId) {
+    const want = Number(songId);
     for (let i = 0; i < 10; i++) {
       try {
         const st = await getState();
         applyHostState(st);
-        const snap = get();
-        if (["playing", "paused", "ended"].includes(snap.phase)) return true;
-        if (st && st.current_song && st.current_song.id === songId) {
+        const curId = st && st.current_song && st.current_song.id;
+        if (curId != null && Number(curId) === want) {
+          const snap = get();
+          if (["playing", "paused", "ended"].includes(snap.phase)) return true;
           setPhase(st.is_playing ? "playing" : "paused", {
             error: null,
             positionSec: typeof st.current_time === "number" ? st.current_time : 0,
@@ -3086,12 +3204,13 @@
       const playlistId = queueMeta ? queueMeta.playlistId : null;
       const wasMember = queueSongs.some((s) => episodeSongId(s) === Number(songId));
       beginPlayRequest({ ...ctx, songId });
-      lastAutoResumeSongId = songId;
+      playEpisodeResumeGuard = songId;
       try {
         await replaceQueueAndPlay(orderIds, startIndex, {
           sourcePlaylistId: playlistId == null ? void 0 : playlistId
         });
       } catch (e) {
+        playEpisodeResumeGuard = null;
         playFailed(String(e && e.message || e));
         notify(`\u64AD\u653E\u8BF7\u6C42\u5931\u8D25\uFF1A${String(e && e.message || e)}\u3002\u5217\u8868\u987A\u5E8F\u672A\u6539\u3002`, "err");
         return;
@@ -3105,24 +3224,32 @@
       if (!wasMember) void ensureQueueMembershipAfterStart(songId);
       const ok = await syncPlayStateAfterRequest(songId);
       if (!ok) {
+        playEpisodeResumeGuard = null;
         playFailed("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\uFF08\u5BBF\u4E3B\u672A\u56DE\u62A5\u8BE5\u66F2\u72B6\u6001\uFF09");
         notify("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\u3002\u8BF7\u786E\u8BA4\u5728 Songloft \u5BA2\u6237\u7AEF\u5185\u6253\u5F00\u3002", "err");
         return;
       }
       const startAt = opts.startAtSec != null && Number.isFinite(Number(opts.startAtSec)) ? Math.max(0, Number(opts.startAtSec)) : null;
       let resumeSec = null;
-      if (startAt != null) {
-        resumeSec = await seekToExplicitSec(songId, startAt, ctx, {
-          retries: AUTO_RESUME_RETRY,
-          gapMs: AUTO_RESUME_GAP_MS,
-          warnOnFail: true
-        });
-      } else {
-        resumeSec = await seekToResumeBookmark(songId, ep, ctx, {
-          retries: AUTO_RESUME_RETRY,
-          gapMs: AUTO_RESUME_GAP_MS,
-          warnOnFail: true
-        });
+      try {
+        if (startAt != null) {
+          resumeSec = await seekToExplicitSec(songId, startAt, ctx, {
+            retries: AUTO_RESUME_RETRY,
+            gapMs: AUTO_RESUME_GAP_MS,
+            warnOnFail: true
+          });
+        } else {
+          resumeSec = await seekToResumeBookmark(songId, ep, ctx, {
+            retries: AUTO_RESUME_RETRY,
+            gapMs: AUTO_RESUME_GAP_MS,
+            warnOnFail: true
+          });
+        }
+      } finally {
+        if (Number(playEpisodeResumeGuard) === Number(songId)) playEpisodeResumeGuard = null;
+      }
+      if (resumeSec == null && startAt == null) {
+        void maybeResumeAfterTrackChange(songId);
       }
       if (ctx.feedUrl && ctx.guid) {
         rememberMapping(songId, ctx.feedUrl, ctx.guid);
@@ -3654,6 +3781,17 @@
         return;
       }
       const meta = getData().queueMeta;
+      const first = (getData().queueSongs || []).find((s) => episodeSongId(s) === ids[0]) || getData().queueSongs[0];
+      clearResumeHold(null);
+      beginPlayRequest({
+        songId: ids[0],
+        title: first && first.title,
+        showTitle: first && (first.album || first.artist) || void 0,
+        feedUrl: first && first.feedUrl,
+        guid: first && first.guid,
+        durationSec: first && (first.duration || first.durationSec),
+        coverUrl: first && (first.coverUrl || first.cover_url)
+      });
       await replaceQueueAndPlay(ids, plan.startIndex, {
         sourcePlaylistId: meta ? meta.playlistId : void 0
       });
@@ -3661,9 +3799,15 @@
         await setPlayMode("order");
       } catch (_) {
       }
-      const first = (getData().queueSongs || []).find((s) => episodeSongId(s) === ids[0]) || getData().queueSongs[0];
+      const synced = await syncPlayStateAfterRequest(ids[0]);
+      if (!synced) {
+        playFailed("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\uFF08\u5BBF\u4E3B\u672A\u56DE\u62A5\u8BE5\u66F2\u72B6\u6001\uFF09");
+        notify("\u64AD\u653E\u672A\u786E\u8BA4\u6210\u529F\u3002\u8BF7\u786E\u8BA4\u5728 Songloft \u5BA2\u6237\u7AEF\u5185\u6253\u5F00\u3002", "err");
+        return;
+      }
       notify(`\u6B63\u5728\u64AD\u653E\u300C${first && first.title || "\u5F53\u524D\u5355\u96C6"}\u300D`, "ok");
     } catch (e) {
+      playFailed(String(e && e.message || e));
       notify(String(e), "err");
     }
   }
@@ -3721,10 +3865,10 @@
     }
     const r = await reorderQueue(plan.nextIds, { skipLiveRebuild: true, quiet: true });
     if (!r || r.ok === false) {
-      notify(r && r.error || "\u672A\u80FD\u91C7\u7528\u5F53\u524D\u64AD\u653E\u987A\u5E8F", "err");
+      notify(r && r.error || "\u672A\u80FD\u5199\u5165\u6B63\u5728\u64AD\u7684\u987A\u5E8F", "err");
       return r || { ok: false };
     }
-    notify("\u5DF2\u7528\u5F53\u524D\u64AD\u653E\u987A\u5E8F\u66F4\u65B0\u300C\u64AD\u5BA2\u300D\u5217\u8868", "ok");
+    notify("\u5DF2\u628A\u6B63\u5728\u64AD\u7684\u987A\u5E8F\u5199\u5165\u300C\u64AD\u5BA2\u300D\u5217\u8868", "ok");
     return { ok: true };
   }
 
@@ -4065,7 +4209,7 @@
           return;
         }
         paintPlayingRowProgress(snap);
-      }, 500);
+      }, 250);
       return;
     }
     if (rowProgressTick != null) {
@@ -4911,7 +5055,7 @@
   var SHOWNNOTE_FOOT_CLASS = "modal__foot--episode-actions";
   var QUEUE_ADD_SHORT_LABEL = "\u52A0\u5165\u5217\u8868";
   var QUEUE_IN_SHORT_LABEL = "\u5DF2\u5728\u5217\u8868";
-  var PLAY_THROUGH_HINT = "\u4ECE\u8FD9\u4E00\u96C6\u5F00\u59CB\uFF0C\u987A\u5E8F\u64AD\u5B8C\u300C\u64AD\u5BA2\u300D\u5217\u8868";
+  var PLAY_THROUGH_HINT = "\u4ECE\u8FD9\u4E00\u96C6\u63A5\u7740\u542C\uFF0C\u5E76\u6309\u300C\u64AD\u5BA2\u300D\u5217\u8868\u987A\u5E8F\u64AD\u5B8C";
   function shownoteFootActions(ep, opts = {}) {
     const favorited = !!(ep && ep.favorited);
     const playHint = opts.fromWaitlist ? PLAY_THROUGH_HINT : "\u64AD\u653E\u8FD9\u4E00\u96C6";
@@ -5029,6 +5173,8 @@
       episodes: [],
       rendered: 0,
       busy: false,
+      /** True until the first episode payload arrives — avoid flashing「共 0 集」. */
+      loading: false,
       done: false,
       total: 0,
       truncated: false,
@@ -5040,6 +5186,21 @@
       earliestConfirmed: false,
       historyIndexLimit: DEFAULT_HISTORY_INDEX_LIMIT
     };
+  }
+  function prefillChannelFromSubs(subId) {
+    const sub = (getData().subs || []).find((s) => s && s.id === subId);
+    if (!sub) return;
+    state2.title = sub.title || "";
+    state2.author = sub.author || "";
+    state2.description = sub.description || "";
+    state2.url = sub.url || "";
+    state2.coverUrl = sub.coverUrl || null;
+    state2.lastSuccessAt = sub.lastSuccessAt || null;
+    state2.lastError = sub.lastError || null;
+    const known = typeof sub.episodeCount === "number" && sub.episodeCount >= 0 ? sub.episodeCount : Array.isArray(sub.episodes) ? sub.episodes.length : 0;
+    if (known > 0) state2.total = known;
+    state2.skipIntroSec = trimSecondsFor(sub.skipIntroSec, 0);
+    state2.skipOutroSec = trimSecondsFor(sub.skipOutroSec, 0);
   }
   var state2 = emptyChannelState();
   function resetChannelState() {
@@ -5152,7 +5313,10 @@
       author.hidden = !a;
       author.textContent = a;
     }
-    if (count) count.textContent = state2.total ? `\u5171 ${state2.total} \u96C6` : "\u5171 0 \u96C6";
+    if (count) {
+      if (state2.loading && !state2.total) count.textContent = "\u52A0\u8F7D\u4E2D\u2026";
+      else count.textContent = state2.total ? `\u5171 ${state2.total} \u96C6` : "\u5171 0 \u96C6";
+    }
     const text = String(state2.description || "").trim();
     const hasDesc = !!text;
     if (desc) {
@@ -5173,7 +5337,10 @@
       urlEl.title = state2.url || "";
     }
     if (lastEl) {
-      lastEl.textContent = state2.lastSuccessAt ? `\u4E0A\u6B21\u5237\u65B0\u6210\u529F ${fmtTime(state2.lastSuccessAt)}` : "\u8FD8\u6CA1\u6709\u6210\u529F\u5237\u65B0\u8BB0\u5F55";
+      if (state2.loading && !state2.lastSuccessAt) lastEl.textContent = "\u52A0\u8F7D\u4E2D\u2026";
+      else {
+        lastEl.textContent = state2.lastSuccessAt ? `\u4E0A\u6B21\u5237\u65B0\u6210\u529F ${fmtTime(state2.lastSuccessAt)}` : "\u8FD8\u6CA1\u6709\u6210\u529F\u5237\u65B0\u8BB0\u5F55";
+      }
     }
     paintSkipEditor(body);
   }
@@ -5345,19 +5512,24 @@
       data2 = await api.getEpisodes(subId);
     } catch (e) {
       list.innerHTML = `<div class="empty">\u52A0\u8F7D\u5267\u96C6\u5931\u8D25\uFF1A${escapeHtml(String(e))}</div>`;
+      state2.loading = false;
       state2.busy = false;
       state2.done = true;
+      paintHero(body);
       paintPager(body);
       return;
     }
     if (!data2 || !data2.ok) {
       list.innerHTML = `<div class="empty">${escapeHtml(data2 && data2.error || "\u52A0\u8F7D\u5267\u96C6\u5931\u8D25")}</div>`;
+      state2.loading = false;
       state2.busy = false;
       state2.done = true;
+      paintHero(body);
       paintPager(body);
       return;
     }
     applyEpisodePayload(data2, subId);
+    state2.loading = false;
     setModalTitle(state2.title || "");
     paintHero(body);
     paintIndexStatus(body);
@@ -5390,9 +5562,12 @@
     if (!subId) return;
     state2 = emptyChannelState(subId);
     state2.busy = true;
+    state2.loading = true;
+    prefillChannelFromSubs(subId);
     const body = document.createElement("div");
     body.className = "channel-dialog";
-    body.innerHTML = `<div class="channel-dialog__head"><div class="channel-dialog__hero"><div class="channel-dialog__cover-wrap" id="channelHeroCover"></div><div class="channel-dialog__hero-text"><div class="channel-dialog__hero-title" id="channelHeroTitle"></div><div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div><div class="channel-dialog__hero-count muted" id="channelHeroCount">\u5171 0 \u96C6</div></div></div><div class="channel-dialog__about"><div class="channel-dialog__desc" id="channelDesc" hidden></div><button type="button" class="channel-dialog__more" id="channelDescMore" aria-expanded="false" hidden>\u66F4\u591A</button><div class="channel-dialog__about-extra" id="channelAboutExtra" hidden><div class="channel-dialog__url-row"><code class="channel-dialog__url" id="channelUrl"></code><button type="button" class="btn btn--ghost btn--sm" id="channelCopyUrl" title="\u590D\u5236\u6E90\u5730\u5740"><span data-icon="copy" data-size="14"></span><span>\u590D\u5236</span></button></div><div class="channel-dialog__last-success muted" id="channelLastSuccess"></div></div></div><details class="channel-dialog__skip" id="channelSkipPanel"><summary class="channel-dialog__skip-summary"><span>\u8DF3\u8FC7\u7247\u5934\u7247\u5C3E</span><span class="muted channel-dialog__skip-value" data-channel-skip-value></span></summary><p class="muted channel-dialog__skip-hint">\u672C\u673A\u751F\u6548\uFF0C\u4E0D\u5F71\u54CD\u6295\u653E\u97F3\u7BB1\u3002\u6709\u4E2D\u9014\u8FDB\u5EA6\u65F6\u4ECD\u4ECE\u8FDB\u5EA6\u7EED\u64AD\u3002</p><div class="channel-dialog__skip-mount" id="channelSkipMount"></div></details><div class="channel-dialog__actions"><button type="button" class="chip-btn" id="channelRefresh" title="\u5237\u65B0\u8BE5\u9891\u9053\u6700\u8FD1\u8282\u76EE\u7684\u81EA\u52A8\u7D22\u5F15"><span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>\u5237\u65B0</span></button><button type="button" class="chip-btn" id="channelIndexHistory" title="\u6839\u636E\u8BE5\u9891\u9053\u6E90\u4E2D\u73B0\u6709\u6761\u76EE\u8865\u5EFA\u5386\u53F2\u7D22\u5F15\uFF0C\u4E0D\u4F1A\u627E\u56DE\u6E90\u91CC\u6CA1\u6709\u7684\u8282\u76EE"><span data-icon="history" data-size="14"></span><span data-index-label>\u7D22\u5F15\u5386\u53F2</span></button><button type="button" class="chip-btn" id="channelAddAll" title="\u5C06\u5F53\u524D\u5DF2\u7D22\u5F15\u5267\u96C6\u5168\u90E8\u8FFD\u52A0\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E"><span data-icon="listPlus" data-size="14"></span><span>\u5168\u90E8\u52A0\u5165</span></button></div></div><div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div><div class="ep-list channel-dialog__list" id="channelEpList"></div><div class="channel-dialog__foot" hidden><div class="ep-batch-status muted" id="epBatchStatus" hidden></div><div class="channel-index-status muted" id="channelIndexStatus" hidden></div><button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>\u52A0\u8F7D\u66F4\u591A</button></div>`;
+    const initialCount = state2.loading && !state2.total ? "\u52A0\u8F7D\u4E2D\u2026" : state2.total ? `\u5171 ${state2.total} \u96C6` : "\u52A0\u8F7D\u4E2D\u2026";
+    body.innerHTML = `<div class="channel-dialog__head"><div class="channel-dialog__hero"><div class="channel-dialog__cover-wrap" id="channelHeroCover"></div><div class="channel-dialog__hero-text"><div class="channel-dialog__hero-title" id="channelHeroTitle"></div><div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div><div class="channel-dialog__hero-count muted" id="channelHeroCount">${escapeHtml(initialCount)}</div></div></div><div class="channel-dialog__about"><div class="channel-dialog__desc" id="channelDesc" hidden></div><button type="button" class="channel-dialog__more" id="channelDescMore" aria-expanded="false" hidden>\u66F4\u591A</button><div class="channel-dialog__about-extra" id="channelAboutExtra" hidden><div class="channel-dialog__url-row"><code class="channel-dialog__url" id="channelUrl"></code><button type="button" class="btn btn--ghost btn--sm" id="channelCopyUrl" title="\u590D\u5236\u6E90\u5730\u5740"><span data-icon="copy" data-size="14"></span><span>\u590D\u5236</span></button></div><div class="channel-dialog__last-success muted" id="channelLastSuccess"></div></div></div><details class="channel-dialog__skip" id="channelSkipPanel"><summary class="channel-dialog__skip-summary"><span>\u8DF3\u8FC7\u7247\u5934\u7247\u5C3E</span><span class="muted channel-dialog__skip-value" data-channel-skip-value></span></summary><p class="muted channel-dialog__skip-hint">\u672C\u673A\u751F\u6548\uFF0C\u4E0D\u5F71\u54CD\u6295\u653E\u97F3\u7BB1\u3002\u6709\u4E2D\u9014\u8FDB\u5EA6\u65F6\u4ECD\u4ECE\u8FDB\u5EA6\u7EED\u64AD\u3002</p><div class="channel-dialog__skip-mount" id="channelSkipMount"></div></details><div class="channel-dialog__actions"><button type="button" class="chip-btn" id="channelRefresh" title="\u5237\u65B0\u8BE5\u9891\u9053\u6700\u8FD1\u8282\u76EE\u7684\u81EA\u52A8\u7D22\u5F15"><span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>\u5237\u65B0</span></button><button type="button" class="chip-btn" id="channelIndexHistory" title="\u6839\u636E\u8BE5\u9891\u9053\u6E90\u4E2D\u73B0\u6709\u6761\u76EE\u8865\u5EFA\u5386\u53F2\u7D22\u5F15\uFF0C\u4E0D\u4F1A\u627E\u56DE\u6E90\u91CC\u6CA1\u6709\u7684\u8282\u76EE"><span data-icon="history" data-size="14"></span><span data-index-label>\u7D22\u5F15\u5386\u53F2</span></button><button type="button" class="chip-btn" id="channelAddAll" title="\u5C06\u5F53\u524D\u5DF2\u7D22\u5F15\u5267\u96C6\u5168\u90E8\u8FFD\u52A0\u5230\u300C\u64AD\u5BA2\u300D\u5217\u8868\u672B\u5C3E"><span data-icon="listPlus" data-size="14"></span><span>\u5168\u90E8\u52A0\u5165</span></button></div></div><div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div><div class="ep-list channel-dialog__list" id="channelEpList"></div><div class="channel-dialog__foot" hidden><div class="ep-batch-status muted" id="epBatchStatus" hidden></div><div class="channel-index-status muted" id="channelIndexStatus" hidden></div><button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>\u52A0\u8F7D\u66F4\u591A</button></div>`;
     const list = body.querySelector("#channelEpList");
     list.innerHTML = '<div class="empty">\u52A0\u8F7D\u4E2D\u2026</div>';
     hydrateIconSlots(body);
@@ -7694,6 +7869,7 @@
     box.scrollTop = scrollTop;
   }
   function finishQueuePaint(box, songs) {
+    clearDragMarks(box);
     if (selectState2.mode) {
       box.querySelectorAll("[data-row]").forEach((row) => bindSelectRow(row));
       syncSelectUi();
@@ -7883,7 +8059,13 @@
           lastPointer = null;
           if (!(info && info.keepPaint)) clearDragMarks(box);
         },
-        commit: applyOrderIds
+        commit: async (nextIds) => {
+          try {
+            await applyOrderIds(nextIds);
+          } finally {
+            clearDragMarks(box);
+          }
+        }
       });
       bindQueuePointerHandle = (handle) => {
         if (!handle || handle.dataset.pointerBound === "1") return;
@@ -8165,7 +8347,7 @@
       }
       const hint = $("maxEpisodesHint");
       if (hint) {
-        hint.textContent = `\u53EF\u586B 1\u2013${limit}\uFF0C\u9ED8\u8BA4 50\u3002\u8FD9\u662F\u81EA\u52A8\u5237\u65B0\u7A97\u53E3\uFF0C\u4E0D\u662F\u5386\u53F2\u7D22\u5F15\u4E0A\u9650\uFF1B\u8D85\u8FC7 ${limit} \u4F1A\u81EA\u52A8\u6536\u655B\u5230 ${limit}\u3002\u66F4\u65E9\u7684\u8282\u76EE\u8BF7\u5728\u9891\u9053\u9875\u6309\u9700\u7D22\u5F15\uFF08\u6309\u9891\u9053\u9009\u62E9\uFF0C\u4E0D\u53D7\u6B64\u6ED1\u5757\u63A7\u5236\uFF09\u3002`;
+        hint.textContent = `\u53EF\u586B 1\u2013${limit}\uFF0C\u9ED8\u8BA4 50\u3002\u66F4\u65E9\u7684\u8282\u76EE\u8BF7\u5230\u9891\u9053\u9875\u7528\u300C\u7D22\u5F15\u5386\u53F2\u300D\u3002`;
       }
       const meta = $("scheduleMeta");
       if (meta) {

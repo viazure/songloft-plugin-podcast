@@ -202,13 +202,12 @@
             <div class="card__head-main"><h2>订阅索引</h2></div>
           </div>
           <p class="muted">
-            控制每个订阅在本地保留多少集。所有刷新方式（定时、手动、频道弹窗里的「刷新」）都使用这个深度；
-            超出部分只保留<strong>最近</strong>的 N 集，列表里的「已截断」只是提示，不是错误。
+            每个订阅自动保留最近多少集。要听更早的节目，请到该频道页用「索引历史」。
           </p>
           <div class="field">
             <label for="maxEpisodes">索引深度（每订阅保留最近集数）</label>
             <input id="maxEpisodes" type="number" min="1" max="200" value="50" />
-            <div class="field-hint muted" id="maxEpisodesHint">可填 1–200，默认 50。这是自动刷新时每个订阅保留的最近集数，不是历史索引上限。要听更早的节目，请在该频道页使用「索引历史」（按频道选择，本地安全上限 2000 集，且只能收录该 RSS 当前露出的条目）。</div>
+            <div class="field-hint muted" id="maxEpisodesHint">可填 1–200，默认 50。</div>
           </div>
           <div class="row">
             <button type="button" class="btn btn--primary" id="btnSaveIndex">保存索引深度</button>
@@ -221,9 +220,7 @@
           </div>
           <label><input id="scheduleEnabled" type="checkbox" /> 启用定时刷新</label>
           <p class="muted" style="margin:8px 0 0">
-            依赖插件进程内计时。Songloft 空闲卸载后定时器会停；请保持
-            <code>podcast</code> 在宿主「plugin-keep-alive」名单里，或打开插件页时会补跑过期任务。
-            与 AntennaPod（系统按小时唤醒）不同，这里没有独立的系统闹钟。
+            按设定间隔自动检查订阅更新。长时间不打开插件时可能暂停，打开插件页会补跑过期任务。
           </p>
           <div class="field">
             <label for="scheduleInterval">间隔（小时）</label>
@@ -262,7 +259,7 @@
             </div>
           </div>
           <p class="muted">
-            通过「智能音箱」插件（entryPath <code>miot</code>）让小爱音箱播放「播客」歌单。投放时音箱会从这一集在列表里的位置开始按顺序播放，插件不会改动你排好的列表顺序（不在列表里的节目只会追加到末尾）。选择设备本身不会发声，只会向这次明确选中的音箱发送播放。
+            需先安装并登录「智能音箱」插件。投放后音箱从这一集在「播客」列表中的位置起顺序播放，不会改动列表顺序。
           </p>
           <div id="castDeviceList" class="cast-devices">
             <div class="empty">正在读取音箱…</div>
@@ -315,7 +312,7 @@
             <div class="more-menu more-menu--down">
               <button type="button" data-queue-act="replace"><span data-icon="play" data-size="15"></span><span>从列表开头播放</span></button>
               <button type="button" data-queue-act="cast-all"><span data-icon="speaker" data-size="15"></span><span>投放到音箱</span></button>
-              <button type="button" data-queue-act="adopt-host-order"><span data-icon="listMusic" data-size="15"></span><span>采用当前播放顺序</span></button>
+              <button type="button" data-queue-act="adopt-host-order" title="把正在播的队列顺序写回「播客」列表"><span data-icon="listMusic" data-size="15"></span><span>写入正在播的顺序</span></button>
               <button type="button" data-queue-act="select"><span data-icon="listChecks" data-size="15"></span><span>多选</span></button>
               <button type="button" data-queue-act="refresh"><span data-icon="rotateCcw" data-size="15"></span><span>刷新</span></button>
               <div class="sep"></div>

@@ -225,3 +225,37 @@ export async function setPlayMode(mode) {
   return player.setPlayMode(mode);
 }
 
+/** Songloft ≥ 2.26: open the host full-screen now-playing page. */
+export function hasOpenPlayer() {
+  try {
+    return typeof requirePlayer().openPlayer === "function";
+  } catch {
+    return false;
+  }
+}
+
+export async function openPlayer() {
+  const player = requirePlayer();
+  if (typeof player.openPlayer !== "function") {
+    throw new Error("宿主不支持打开全屏播放页（请升级 Songloft ≥ 2.26）");
+  }
+  return player.openPlayer();
+}
+
+/** Songloft ≥ 2.26: open the host live-queue sheet. */
+export function hasOpenQueue() {
+  try {
+    return typeof requirePlayer().openQueue === "function";
+  } catch {
+    return false;
+  }
+}
+
+export async function openQueue() {
+  const player = requirePlayer();
+  if (typeof player.openQueue !== "function") {
+    throw new Error("宿主不支持打开播放队列（请升级 Songloft ≥ 2.26）");
+  }
+  return player.openQueue();
+}
+

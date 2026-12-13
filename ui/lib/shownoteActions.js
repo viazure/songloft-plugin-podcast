@@ -25,7 +25,7 @@ export const EPISODE_ACTION_ORDER = ["play", "queue", "cast", "favorite"];
 export { QUEUE_ADD_LABEL, QUEUE_IN_LABEL };
 export const QUEUE_ADD_SHORT_LABEL = "加入列表";
 export const QUEUE_IN_SHORT_LABEL = "已在列表";
-export const PLAY_THROUGH_HINT = "从这一集开始，顺序播完「播客」列表";
+export const PLAY_THROUGH_HINT = "从这一集接着听，并按「播客」列表顺序播完";
 
 /**
  * @param {{ favorited?: boolean, songId?: number | null, feedUrl?: string, guid?: string } | null | undefined} ep

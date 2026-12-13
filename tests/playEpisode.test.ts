@@ -38,6 +38,7 @@ vi.mock("../ui/lib/api.js", () => ({
 import { getData, patch } from "../ui/lib/store.js";
 import {
   ensureSequentialPlayMode,
+  episodePayload,
   onQueueViewChange,
   playEpisode,
   replaceQueueAndPlay,
@@ -114,7 +115,9 @@ describe("playEpisode starts from the tapped row without reordering「播客」"
   it("seeks to saved mid-track progress after play starts", async () => {
     host.getState
       .mockResolvedValueOnce(idleState({ play_mode: "order" }))
-      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0 }));
+      .mockResolvedValue(
+        playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0, current_time: 900 })
+      );
 
     await playEpisode(
       {
@@ -131,6 +134,60 @@ describe("playEpisode starts from the tapped row without reordering「播客」"
 
     await vi.waitFor(() => expect(host.seek).toHaveBeenCalledWith(900));
     expect(host.replaceQueueAndPlay).toHaveBeenCalled();
+  });
+
+  it("keeps mid-track progress through episodePayload (row/shownote click path)", async () => {
+    host.getState
+      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
+      .mockResolvedValue(playingState(12, { play_mode: "order", queue: [12, 11, 13], current_index: 0, current_time: 900 }));
+
+    const row = {
+      songId: 12,
+      title: "two",
+      feedUrl: "https://ex/2",
+      guid: "g2",
+      showTitle: "Show",
+      durationSec: 1800,
+      progress: { positionSec: 900, durationSec: 1800, completed: false },
+      coverUrl: "https://ex/c.jpg",
+      extraIgnored: true,
+    };
+    const payload = episodePayload(row);
+    expect(payload.progress).toEqual(row.progress);
+    expect(payload).not.toHaveProperty("extraIgnored");
+
+    await playEpisode(payload, { fromWaitlist: true });
+    await vi.waitFor(() => expect(host.seek).toHaveBeenCalledWith(900));
+  });
+
+  it("waits for the new track before resume seek (ignores leftover previous playing state)", async () => {
+    host.getState
+      .mockResolvedValueOnce(idleState({ play_mode: "order" }))
+      // syncPlayStateAfterRequest used to return true on any "playing" phase.
+      .mockResolvedValueOnce(playingState(11, { play_mode: "order", queue: [11, 12, 13], current_index: 0 }))
+      .mockResolvedValue(
+        playingState(12, {
+          play_mode: "order",
+          queue: [12, 11, 13],
+          current_index: 0,
+          current_time: 900,
+        })
+      );
+
+    await playEpisode(
+      {
+        songId: 12,
+        title: "two",
+        feedUrl: "https://ex/2",
+        guid: "g2",
+        showTitle: "Show",
+        durationSec: 1800,
+        progress: { positionSec: 900, durationSec: 1800, completed: false },
+      },
+      { fromWaitlist: true }
+    );
+
+    await vi.waitFor(() => expect(host.seek).toHaveBeenCalledWith(900));
   });
 
   it("appends a row outside the list instead of prepending it", async () => {

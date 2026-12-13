@@ -97,7 +97,7 @@ export async function loadSettings() {
     }
     const hint = $("maxEpisodesHint");
     if (hint) {
-      hint.textContent = `可填 1–${limit}，默认 50。这是自动刷新窗口，不是历史索引上限；超过 ${limit} 会自动收敛到 ${limit}。更早的节目请在频道页按需索引（按频道选择，不受此滑块控制）。`;
+      hint.textContent = `可填 1–${limit}，默认 50。更早的节目请到频道页用「索引历史」。`;
     }
     const meta = $("scheduleMeta");
     if (meta) {

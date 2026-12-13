@@ -117,6 +117,7 @@ describe("waitlist toggle markup", () => {
   it("keeps the settings slider at the auto window, not the history cap", () => {
     expect(html).toMatch(/id="maxEpisodes"[^>]*max="200"/);
     expect(html).not.toMatch(/id="maxEpisodes"[^>]*max="2000"/);
-    expect(html).toMatch(/不是历史索引上限/);
+    expect(html).toMatch(/索引历史/);
+    expect(html).toMatch(/可填 1–200/);
   });
 });

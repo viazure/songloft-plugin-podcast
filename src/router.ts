@@ -42,7 +42,7 @@ import {
   type EpisodeSummary,
 } from "./store";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
-import { isPlayEventsSubscribed } from "./playEvents";
+import { getPlayEventDiag, isPlayEventsSubscribed } from "./playEvents";
 import {
   getQueueMembersRev,
   getQueueSignature,
@@ -299,6 +299,11 @@ router.get("/api/status", async () => {
     refreshTotalCount: refresh.totalCount,
     /** True when onInit successfully subscribed to songloft.events.onPlayEvent. */
     playEventsActive: isPlayEventsSubscribed(),
+    /**
+     * Recent onPlayEvent decisions (skip / same-song restart / prev promote).
+     * Used to tell host mid-track「上一曲」restart from plugin compensation.
+     */
+    playEventDiag: getPlayEventDiag(),
     /** True when onInit subscribed to onPlaylistSongsChange (host ≥ 2.13.10). */
     playlistSongsChangeActive: isPlaylistSongsChangeSubscribed(),
     /** Bumped when elsewhere add/remove hits the current「播客」playlist. */

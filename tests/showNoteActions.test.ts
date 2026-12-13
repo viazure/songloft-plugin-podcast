@@ -64,9 +64,10 @@ describe("shownoteFootActions", () => {
 
   it("uses queue-playback copy when opened from the queue", () => {
     const play = shownoteFootActions({ favorited: false }, { fromWaitlist: true }).find((a) => a.key === "play");
-    expect(play?.ariaLabel).toBe("从这一集开始，顺序播完「播客」列表");
-    expect(play?.title).toBe("从这一集开始，顺序播完「播客」列表");
+    expect(play?.ariaLabel).toBe("从这一集接着听，并按「播客」列表顺序播完");
+    expect(play?.title).toBe("从这一集接着听，并按「播客」列表顺序播完");
     expect(String(play?.ariaLabel)).not.toContain("待听");
+    expect(String(play?.ariaLabel)).toContain("接着听");
   });
 
   it("uses short visible labels and full aria/title, including favorited 已收藏", () => {

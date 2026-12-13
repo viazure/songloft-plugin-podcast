@@ -243,7 +243,7 @@ export function paintPlayingRowProgress(snap) {
   });
 }
 
-/** ~1s tick while playing so the current row's bar moves with the player bar. */
+/** ~250ms tick while playing so the current row's bar keeps up with the host. */
 let rowProgressTick = null;
 function ensureRowProgressTick(phase) {
   if (phase === "playing") {
@@ -256,7 +256,7 @@ function ensureRowProgressTick(phase) {
         return;
       }
       paintPlayingRowProgress(snap);
-    }, 500);
+    }, 250);
     return;
   }
   if (rowProgressTick != null) {

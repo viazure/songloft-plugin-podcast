@@ -236,11 +236,17 @@ export async function resyncProgressFromHost() {
   }
 }
 
-/** Test helper: clear flush dedupe / in-flight coalescing. */
+/** Test helper: clear flush dedupe / in-flight coalescing / auto-resume latches. */
 export function __resetProgressFlushForTests() {
   lastProgressFlush = 0;
   lastProgressDedupeKey = "";
   resyncProgressInFlight = null;
+  lastAutoResumeSongId = null;
+  autoResumeInFlight = null;
+  playEpisodeResumeGuard = null;
+  hostPrevPromoteFromId = null;
+  hostPrevPromoteToId = null;
+  hostPrevPromoteAt = 0;
 }
 
 /** Optimistically mirror a resume position onto the in-memory「播客」row. */
@@ -423,10 +429,120 @@ async function completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) 
 let lastAutoResumeSongId = null;
 /** Prevents overlapping auto-resume attempts for the same songId. */
 let autoResumeInFlight = null;
+/**
+ * While playEpisode is mid flight (setQueue → seek), block track-change auto-resume
+ * for the same song without claiming lastAutoResumeSongId (that claim used to
+ * survive a failed first seek and block the fallback path).
+ */
+let playEpisodeResumeGuard = null;
 const AUTO_RESUME_RETRY = 5;
 const AUTO_RESUME_GAP_MS = 400;
 /** Outro-skip latch: do not re-fire seek-to-tail for the same songId. */
 let skipOutroFiredFor = null;
+/**
+ * Host mid-track「上一曲」restarts the same song (music near-start rule).
+ * When the playhead snaps from mid-track back near 0 on the same songId,
+ * promote to play(previous). Host may still finish its restart and snap back
+ * to the old songId — hold the promotion and re-assert play(previous).
+ */
+const HOST_PREV_RESTART_FROM_SEC = 8;
+const HOST_PREV_RESTART_TO_SEC = 2.5;
+const HOST_PREV_PROMOTE_HOLD_MS = 5000;
+let hostPrevPromoteFromId = null;
+let hostPrevPromoteToId = null;
+let hostPrevPromoteAt = 0;
+
+/** @param {unknown} st */
+export function queueIdsFromHostState(st) {
+  if (!st || typeof st !== "object") return [];
+  const raw = st.queue || st.songs || st.song_ids || st.songIds;
+  if (!Array.isArray(raw)) return [];
+  const ids = [];
+  for (const item of raw) {
+    if (typeof item === "number" && Number.isFinite(item) && item > 0) {
+      ids.push(item);
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const n = Number(item.id != null ? item.id : item.songId);
+      if (Number.isFinite(n) && n > 0) ids.push(n);
+    }
+  }
+  return ids;
+}
+
+/** @param {number[]} queue @param {number} currentId */
+export function previousSongIdInQueue(queue, currentId) {
+  const ids = Array.isArray(queue) ? queue : [];
+  const cur = Number(currentId);
+  if (!Number.isFinite(cur) || cur <= 0) return null;
+  let idx = -1;
+  for (let i = 0; i < ids.length; i++) {
+    if (Number(ids[i]) === cur) idx = i;
+  }
+  if (idx <= 0) return null;
+  const prev = Number(ids[idx - 1]);
+  return Number.isFinite(prev) && prev > 0 ? prev : null;
+}
+
+function hostPrevPromoteActive(now = Date.now()) {
+  return (
+    hostPrevPromoteFromId != null &&
+    hostPrevPromoteToId != null &&
+    now - hostPrevPromoteAt >= 0 &&
+    now - hostPrevPromoteAt < HOST_PREV_PROMOTE_HOLD_MS
+  );
+}
+
+/**
+ * Detect host mid-track prev restart and play the previous queue item.
+ * @returns {Promise<boolean>}
+ */
+async function maybePromoteHostPrevRestart(songId, prevPos, nextPos, st) {
+  if (songId == null) return false;
+  if (!(Number(prevPos) >= HOST_PREV_RESTART_FROM_SEC)) return false;
+  if (!(Number(nextPos) < HOST_PREV_RESTART_TO_SEC)) return false;
+  const now = Date.now();
+  // Already promoting away from this song — don't re-enter.
+  if (hostPrevPromoteActive(now) && Number(hostPrevPromoteFromId) === Number(songId)) {
+    return false;
+  }
+  let prev = previousSongIdInQueue(queueIdsFromHostState(st), songId);
+  if (prev == null) {
+    const fromStore = (getData().queueSongs || [])
+      .map((s) => Number(s && s.id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    prev = previousSongIdInQueue(fromStore, songId);
+  }
+  if (prev == null || Number(prev) === Number(songId)) return false;
+  hostPrevPromoteFromId = Number(songId);
+  hostPrevPromoteToId = Number(prev);
+  hostPrevPromoteAt = now;
+  // Clear auto-resume latch so the previous episode still gets skip-intro,
+  // and so a bounce back to `from` does not re-apply intro on the old track.
+  if (Number(lastAutoResumeSongId) === Number(songId)) lastAutoResumeSongId = null;
+  try {
+    await Host.play(prev);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * While a prev-promotion is held, re-assert play(previous) if the host snaps
+ * back to the restarted song (seen in logs: 13472 → 13471 → 13472 within ~4s).
+ */
+async function maybeHoldHostPrevPromotion(currentId) {
+  if (!hostPrevPromoteActive() || currentId == null) return false;
+  if (Number(currentId) !== Number(hostPrevPromoteFromId)) return false;
+  try {
+    await Host.play(hostPrevPromoteToId);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 /**
  * Seek to an explicit second (chapter jump / startAtSec). Shares the resume
@@ -440,38 +556,55 @@ async function seekToExplicitSec(songId, sec, ctx, opts = {}) {
   const retries = opts.retries != null ? opts.retries : 1;
   const gapMs = opts.gapMs != null ? opts.gapMs : 0;
   let landed = false;
+  let didSeek = false;
   for (let i = 0; i < retries; i++) {
     if (opts.requireCurrent !== false && Number(Playback.currentSongId()) !== Number(songId)) {
-      return null;
+      if (retries === 1) return null;
+      if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+      try {
+        Playback.applyHostState(await Host.getState());
+      } catch (_) {
+        /* retry */
+      }
+      continue;
     }
-    let seekOk = false;
-    try {
-      await Host.seek(resumeSec);
-      seekOk = true;
-    } catch (_) {
-      /* retry */
-    }
-    if (!seekOk && retries === 1) break;
-    Playback.holdResumeProgress(songId, resumeSec);
-    patchQueueSongProgress(songId, resumeSec, (ctx && ctx.durationSec) || null);
-    const snap = Playback.get();
-    Playback.setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
-      positionSec: resumeSec,
-    });
-    if (retries === 1) {
-      landed = seekOk;
-      break;
+    if (!didSeek) {
+      let seekOk = false;
+      try {
+        await Host.seek(resumeSec);
+        seekOk = true;
+      } catch (_) {
+        /* retry later */
+      }
+      if (!seekOk) {
+        if (retries === 1) break;
+        if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+        continue;
+      }
+      didSeek = true;
+      Playback.holdResumeProgress(songId, resumeSec);
+      patchQueueSongProgress(songId, resumeSec, (ctx && ctx.durationSec) || null);
+      const snap = Playback.get();
+      Playback.setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+        positionSec: resumeSec,
+      });
+      if (retries === 1) {
+        landed = true;
+        break;
+      }
     }
     if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
     try {
       const st = await Host.getState();
       const curId = st && st.current_song && st.current_song.id;
-      if (curId != null && Number(curId) !== Number(songId)) return null;
+      if (curId != null && Number(curId) !== Number(songId)) continue;
       const t = st && typeof st.current_time === "number" ? st.current_time : 0;
       if (t >= resumeSec - 3) {
         landed = true;
         break;
       }
+      if (didSeek && t < 5) didSeek = false;
+      else if (didSeek && i === retries - 1) landed = true;
     } catch (_) {
       /* retry */
     }
@@ -508,38 +641,61 @@ async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
   const retries = opts.retries != null ? opts.retries : 1;
   const gapMs = opts.gapMs != null ? opts.gapMs : 0;
   let landed = false;
+  /** After one successful Host.seek, only poll — re-seeking causes a double jump. */
+  let didSeek = false;
   for (let i = 0; i < retries; i++) {
     if (opts.requireCurrent !== false && Number(Playback.currentSongId()) !== Number(songId)) {
-      return null;
+      // Host may still be switching tracks — wait and retry instead of giving up.
+      if (retries === 1) return null;
+      if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+      try {
+        Playback.applyHostState(await Host.getState());
+      } catch (_) {
+        /* retry */
+      }
+      continue;
     }
-    let seekOk = false;
-    try {
-      await Host.seek(resumeSec);
-      seekOk = true;
-    } catch (_) {
-      /* retry */
-    }
-    if (!seekOk && retries === 1) break;
-    Playback.holdResumeProgress(songId, resumeSec);
-    patchQueueSongProgress(songId, resumeSec, (ctx && ctx.durationSec) || null);
-    const snap = Playback.get();
-    Playback.setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
-      positionSec: resumeSec,
-    });
-    if (retries === 1) {
-      landed = seekOk;
-      break;
+    if (!didSeek) {
+      let seekOk = false;
+      try {
+        await Host.seek(resumeSec);
+        seekOk = true;
+      } catch (_) {
+        /* retry later */
+      }
+      if (!seekOk) {
+        if (retries === 1) break;
+        if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+        continue;
+      }
+      didSeek = true;
+      Playback.holdResumeProgress(songId, resumeSec);
+      patchQueueSongProgress(songId, resumeSec, (ctx && ctx.durationSec) || null);
+      const snap = Playback.get();
+      Playback.setPhase(snap.phase === "playing" ? "playing" : snap.phase || "paused", {
+        positionSec: resumeSec,
+      });
+      if (retries === 1) {
+        landed = true;
+        break;
+      }
     }
     if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
     try {
       const st = await Host.getState();
       const curId = st && st.current_song && st.current_song.id;
-      if (curId != null && Number(curId) !== Number(songId)) return null;
+      if (curId != null && Number(curId) !== Number(songId)) {
+        // Wrong track still — keep retrying until exhausted.
+        continue;
+      }
       const t = st && typeof st.current_time === "number" ? st.current_time : 0;
       if (t >= resumeSec - 3) {
         landed = true;
         break;
       }
+      // Host ignored the seek (still near 0) — allow exactly one more seek.
+      if (didSeek && t < 5) didSeek = false;
+      else if (didSeek && i === retries - 1) landed = true;
     } catch (_) {
       /* retry */
     }
@@ -574,8 +730,12 @@ async function maybeResumeAfterTrackChange(songId) {
   const snap0 = Playback.get();
   // playEpisode owns seek while a deliberate play request is in flight.
   if (snap0.phase === "play_request" || snap0.phase === "preparing") return;
+  if (Number(playEpisodeResumeGuard) === Number(songId)) return;
   if (Number(lastAutoResumeSongId) === Number(songId)) return;
   if (Number(autoResumeInFlight) === Number(songId)) return;
+  // Host is still finishing a mid-track prev restart of this song — do not
+  // seek-intro / resume it while we are promoting to the previous episode.
+  if (hostPrevPromoteActive() && Number(hostPrevPromoteFromId) === Number(songId)) return;
   autoResumeInFlight = songId;
 
   try {
@@ -734,6 +894,16 @@ export function startProgressTracking() {
       hydrateCurrentIdentityFromLists();
       const snap = Playback.get();
       const nextId = Playback.currentSongId(snap);
+      const nextPos =
+        typeof st.current_time === "number" ? st.current_time : snap.positionSec;
+
+      // Same song, playhead snapped near 0 from mid-track → host「上一曲」restart.
+      // Promote with play(previous); do not leave the user stuck on a reopened episode.
+      if (prevId != null && nextId != null && Number(prevId) === Number(nextId)) {
+        void maybePromoteHostPrevRestart(nextId, prevPos, nextPos, st);
+      }
+      // Host may finish its restart after we already switched — hold previous.
+      if (nextId != null) void maybeHoldHostPrevPromotion(nextId);
 
       if (prevId != null && nextId != null && Number(prevId) !== Number(nextId)) {
         skipOutroFiredFor = null;
@@ -1273,6 +1443,8 @@ function episodePayload(ep) {
     guidSource: ep.guidSource,
     songId: ep.songId,
     coverUrl: ep.coverUrl || null,
+    // Keep row/shownote progress so resume seek matches the progress badge.
+    progress: ep.progress || null,
   };
 }
 
@@ -1295,13 +1467,17 @@ function canPrepareEpisode(ep, songId) {
 }
 
 async function syncPlayStateAfterRequest(songId) {
+  const want = Number(songId);
   for (let i = 0; i < 10; i++) {
     try {
       const st = await Host.getState();
       Playback.applyHostState(st);
-      const snap = Playback.get();
-      if (["playing", "paused", "ended"].includes(snap.phase)) return true;
-      if (st && st.current_song && st.current_song.id === songId) {
+      const curId = st && st.current_song && st.current_song.id;
+      // Must be the requested track — a leftover "playing" phase from the
+      // previous song used to make us seek too early (and miss the bookmark).
+      if (curId != null && Number(curId) === want) {
+        const snap = Playback.get();
+        if (["playing", "paused", "ended"].includes(snap.phase)) return true;
         Playback.setPhase(st.is_playing ? "playing" : "paused", {
           error: null,
           positionSec: typeof st.current_time === "number" ? st.current_time : 0,
@@ -1614,14 +1790,15 @@ export async function playEpisode(ep, opts = {}) {
     // Play must not force-open the queue panel: keep whatever open/closed
     // state the user already has (same contract as addToQueue).
     Playback.beginPlayRequest({ ...ctx, songId });
-    // Claim auto-resume for this song so onStateChange does not double-seek
-    // while playEpisode still owns the resume path.
-    lastAutoResumeSongId = songId;
+    // Guard track-change auto-resume without claiming lastAutoResumeSongId yet —
+    // only a successful seek should claim, so a failed first seek can still fall back.
+    playEpisodeResumeGuard = songId;
     try {
       await Host.replaceQueueAndPlay(orderIds, startIndex, {
         sourcePlaylistId: playlistId == null ? undefined : playlistId,
       });
     } catch (e) {
+      playEpisodeResumeGuard = null;
       Playback.playFailed(String((e && e.message) || e));
       notify(`播放请求失败：${String((e && e.message) || e)}。列表顺序未改。`, "err");
       return;
@@ -1637,6 +1814,7 @@ export async function playEpisode(ep, opts = {}) {
 
     const ok = await syncPlayStateAfterRequest(songId);
     if (!ok) {
+      playEpisodeResumeGuard = null;
       Playback.playFailed("播放未确认成功（宿主未回报该曲状态）");
       notify("播放未确认成功。请确认在 Songloft 客户端内打开。", "err");
       return;
@@ -1648,21 +1826,29 @@ export async function playEpisode(ep, opts = {}) {
         ? Math.max(0, Number(opts.startAtSec))
         : null;
     let resumeSec = null;
-    if (startAt != null) {
-      resumeSec = await seekToExplicitSec(songId, startAt, ctx, {
-        retries: AUTO_RESUME_RETRY,
-        gapMs: AUTO_RESUME_GAP_MS,
-        warnOnFail: true,
-      });
-    } else {
-      // Resume from saved progress (or skip-intro) so the list bookmark is useful.
-      // setQueue just replaced the host queue; the host often ignores seek until
-      // the new track has buffered, so verify and retry instead of seeking once.
-      resumeSec = await seekToResumeBookmark(songId, ep, ctx, {
-        retries: AUTO_RESUME_RETRY,
-        gapMs: AUTO_RESUME_GAP_MS,
-        warnOnFail: true,
-      });
+    try {
+      if (startAt != null) {
+        resumeSec = await seekToExplicitSec(songId, startAt, ctx, {
+          retries: AUTO_RESUME_RETRY,
+          gapMs: AUTO_RESUME_GAP_MS,
+          warnOnFail: true,
+        });
+      } else {
+        // Resume from saved progress (or skip-intro) so the list bookmark is useful.
+        // setQueue just replaced the host queue; the host often ignores seek until
+        // the new track has buffered, so verify and retry instead of seeking once.
+        resumeSec = await seekToResumeBookmark(songId, ep, ctx, {
+          retries: AUTO_RESUME_RETRY,
+          gapMs: AUTO_RESUME_GAP_MS,
+          warnOnFail: true,
+        });
+      }
+    } finally {
+      if (Number(playEpisodeResumeGuard) === Number(songId)) playEpisodeResumeGuard = null;
+    }
+    // First seek missed (host not ready) — allow track-change path to retry.
+    if (resumeSec == null && startAt == null) {
+      void maybeResumeAfterTrackChange(songId);
     }
 
     if (ctx.feedUrl && ctx.guid) {
@@ -2390,6 +2576,20 @@ export async function replaceQueueAndPlay() {
       return;
     }
     const meta = getData().queueMeta;
+    const first =
+      (getData().queueSongs || []).find((s) => episodeSongId(s) === ids[0]) || getData().queueSongs[0];
+    // From list start: no resume seek. Clear any leftover hold so the row tracks
+    // live ~0 instead of pinning a prior mid-track bookmark.
+    Playback.clearResumeHold(null);
+    Playback.beginPlayRequest({
+      songId: ids[0],
+      title: first && first.title,
+      showTitle: (first && (first.album || first.artist)) || undefined,
+      feedUrl: first && first.feedUrl,
+      guid: first && first.guid,
+      durationSec: first && (first.duration || first.durationSec),
+      coverUrl: first && (first.coverUrl || first.cover_url),
+    });
     await Host.replaceQueueAndPlay(ids, plan.startIndex, {
       sourcePlaylistId: meta ? meta.playlistId : undefined,
     });
@@ -2398,10 +2598,15 @@ export async function replaceQueueAndPlay() {
     } catch (_) {
       /* older hosts may lack setPlayMode */
     }
-    const first =
-      (getData().queueSongs || []).find((s) => episodeSongId(s) === ids[0]) || getData().queueSongs[0];
+    const synced = await syncPlayStateAfterRequest(ids[0]);
+    if (!synced) {
+      Playback.playFailed("播放未确认成功（宿主未回报该曲状态）");
+      notify("播放未确认成功。请确认在 Songloft 客户端内打开。", "err");
+      return;
+    }
     notify(`正在播放「${(first && first.title) || "当前单集"}」`, "ok");
   } catch (e) {
+    Playback.playFailed(String((e && e.message) || e));
     notify(String(e), "err");
   }
 }
@@ -2472,10 +2677,10 @@ export async function adoptHostPlaybackOrder() {
   }
   const r = await reorderQueue(plan.nextIds, { skipLiveRebuild: true, quiet: true });
   if (!r || r.ok === false) {
-    notify((r && r.error) || "未能采用当前播放顺序", "err");
+    notify((r && r.error) || "未能写入正在播的顺序", "err");
     return r || { ok: false };
   }
-  notify("已用当前播放顺序更新「播客」列表", "ok");
+  notify("已把正在播的顺序写入「播客」列表", "ok");
   return { ok: true };
 }
 
