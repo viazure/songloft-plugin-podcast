@@ -272,6 +272,10 @@ function startConditionalFeedRefresh(cache) {
 }
 
 async function init() {
+  // Kick host + settings while binding DOM so open is not three serial round-trips.
+  const capsPromise = Host.getCapabilities();
+  const settingsPromise = loadSettings();
+
   // Bind UI first so a failing host call can never leave a dead page.
   hydrateIconSlots(document);
   bindPopoverDismiss();
@@ -317,12 +321,10 @@ async function init() {
     refreshBackToTopTargets();
   });
 
-
-  const caps = await Host.getCapabilities();
+  const caps = await capsPromise;
   actions.setCapabilities(caps);
-  // Load settings before any playback accounting starts: 「播完后从列表移除」is
-  // read from here, and an empty store would silently fall back to its default.
-  await loadSettings();
+  // Settings must land before progress accounting: 「播完后从列表移除」reads it.
+  await settingsPromise;
   if (caps.available && caps.hasPlayer) {
     actions.startProgressTracking();
     try {
@@ -335,15 +337,17 @@ async function init() {
   }
 
   // Soft re-read of plugin storage (not an RSS refresh). Independent per list.
-  // With a usable cache, keep the painted lists and refresh in the background so
-  // remounts do not flash an empty 「最近更新」 while /api/home is in flight.
-  const loads = [
+  // Visible first paint cares about 更新 +「播客」列表; the rest can trail.
+  const priorityLoads = [
     ["订阅更新", actions.reloadRecent],
+    ["播放列表", actions.reloadQueue],
+  ];
+  const deferredLoads = [
     ["收藏", actions.reloadFavorites],
     ["收听历史", actions.reloadHistory],
     ["订阅列表", actions.reloadSubs],
-    ["播放列表", actions.reloadQueue],
   ];
+  const loads = priorityLoads.concat(deferredLoads);
 
   const snapshotBeforeReload = {
     recent: (getData().recent || []).slice(),
@@ -354,20 +358,24 @@ async function init() {
     queueMeta: getData().queueMeta || null,
   };
 
-  async function finishSoftReload(results) {
+  function clearBootPending() {
+    skeletonGates.forEach((g) => g.stop());
+    for (const id of ["recentList", "historyList", "queueList"]) {
+      const el = $(id);
+      if (el) delete el.dataset.bootPending;
+    }
+  }
+
+  async function finishSoftReload(results, loadLabels) {
     const failed = results
-      .map((r, i) => (r.status === "rejected" ? loads[i][0] : null))
+      .map((r, i) => (r.status === "rejected" ? loadLabels[i][0] : null))
       .filter(Boolean);
     if (failed.length && !hadCache) toast(`未能加载：${failed.join("、")}`, "err");
 
     const retained = retainNonEmptyLists(getData(), snapshotBeforeReload);
     if (retained.changed) patch(retained.patch);
 
-    skeletonGates.forEach((g) => g.stop());
-    for (const id of ["recentList", "historyList", "queueList"]) {
-      const el = $(id);
-      if (el) delete el.dataset.bootPending;
-    }
+    clearBootPending();
     renderAll();
     if (hadCache && cached && cached.scrolls) applyScrolls(cached.scrolls);
     persistUiCache(cached && cached.feedSyncedAt ? { feedSyncedAt: cached.feedSyncedAt } : {});
@@ -375,13 +383,22 @@ async function init() {
 
   if (hadCache) {
     Promise.allSettled(loads.map(([, fn]) => fn()))
-      .then((results) => finishSoftReload(results))
+      .then((results) => finishSoftReload(results, loads))
       .catch(() => {
-        skeletonGates.forEach((g) => g.stop());
+        clearBootPending();
       });
   } else {
-    const results = await Promise.allSettled(loads.map(([, fn]) => fn()));
-    await finishSoftReload(results);
+    // Cold open: unblock the shell once 更新 + queue are in, then fill the rest.
+    const priorityResults = await Promise.allSettled(priorityLoads.map(([, fn]) => fn()));
+    await finishSoftReload(priorityResults, priorityLoads);
+    void Promise.allSettled(deferredLoads.map(([, fn]) => fn())).then((deferredResults) => {
+      const failed = deferredResults
+        .map((r, i) => (r.status === "rejected" ? deferredLoads[i][0] : null))
+        .filter(Boolean);
+      if (failed.length) toast(`未能加载：${failed.join("、")}`, "err");
+      renderAll();
+      persistUiCache(cached && cached.feedSyncedAt ? { feedSyncedAt: cached.feedSyncedAt } : {});
+    });
   }
 
   // RSS refresh only when schedule/local stamp is stale — never on every mount; never blocks first paint.

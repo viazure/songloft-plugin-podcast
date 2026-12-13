@@ -492,14 +492,44 @@ main .card.card--fill,
 .date-group + .date-group { margin-top: 6px; }
 .date-label {
   align-self: flex-start;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  padding: 2px 4px 4px;
+  display: flex;
+  align-items: baseline;
+  gap: 0.4em;
+  padding: 4px 4px 8px;
   border: 0;
   background: transparent;
   color: var(--muted-soft);
   white-space: nowrap;
+  line-height: 1;
+  /* Slash /「月」keep body face; day + month numerals share one display stack. */
+  font-family: inherit;
+  --date-num-font: "Bahnschrift", "Segoe UI Variable Display", "Avenir Next Condensed",
+    "Helvetica Neue", sans-serif;
+}
+.date-label__day {
+  font-family: var(--date-num-font);
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.date-label__sep {
+  font-family: var(--date-num-font);
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--muted-soft);
+}
+.date-label__month {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--muted-soft);
+}
+.date-label__num {
+  font-family: var(--date-num-font);
+  /* Display numerals sit optically smaller than CJK; bump to match「月」. */
+  font-size: 1.12em;
+  font-variant-numeric: tabular-nums;
 }
 
 .ep-row, .q-row, .fav-row {
@@ -1128,7 +1158,11 @@ main .card.card--fill,
   accent-color: var(--play);
 }
 .q-row.dragging { opacity: 0.55; }
-.q-row.drag-over { outline: 2px dashed var(--play); outline-offset: 2px; }
+/* Inset so the dashed ring is not clipped by .queue-sheet / list overflow. */
+.q-row.drag-over {
+  outline: 2px dashed var(--play);
+  outline-offset: -2px;
+}
 .q-row.is-lifted {
   position: relative;
   z-index: 6;
@@ -1233,6 +1267,15 @@ main .card.card--fill,
   white-space: nowrap;
 }
 .sub-card .more-wrap { flex: 0 0 auto; align-self: center; }
+/* Inline row「更多」— same ghost treatment as update/history/queue rows. */
+.sub-card .more-wrap > .icon-btn {
+  background: transparent;
+  color: var(--muted);
+}
+.sub-card .more-wrap > .icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
 .sub-card__meta,
 .sub-card__url,
 .sub-card__actions { display: none; }

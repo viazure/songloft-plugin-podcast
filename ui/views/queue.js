@@ -328,7 +328,8 @@ function patchQueueRowChrome(row, s, idx) {
   const title = s.title || "未命名";
   if (titleBtn && titleBtn.textContent !== title) titleBtn.textContent = title;
   patchQueueCover(row, s);
-  const favLabel = row.querySelector('[data-more-act="fav"] span');
+  // Prefer the text span — `span` alone hits `.ico` first and replaces the star with「收藏」.
+  const favLabel = row.querySelector('[data-more-act="fav"] span:not(.ico)');
   if (favLabel) favLabel.textContent = s.favorited ? "取消收藏" : "收藏";
   const wantPending = !!s.pending;
   const isPending = row.classList.contains("is-pending");

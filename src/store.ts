@@ -960,7 +960,10 @@ export async function loadSubscriptionsDeduped(): Promise<Subscription[]> {
   const list = await loadSubscriptions();
   const { list: kept, removedIds } = dedupeSubscriptionList(list);
   if (!removedIds.length) return kept;
-  await saveSubscriptions(kept);
+  // Persist off the request path so GET /api/subscriptions stays snappy on open.
+  void saveSubscriptions(kept).catch(() => {
+    /* best-effort collapse; next open retries */
+  });
   return kept;
 }
 

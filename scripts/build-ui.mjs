@@ -25,6 +25,7 @@ await build({
   entryPoints: [resolve(root, "ui/main.js")],
   outfile: resolve(root, "static/js/app.js"),
   bundle: true,
+  minify: true,
   platform: "browser",
   format: "iife",
   target: "es2020",

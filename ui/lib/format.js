@@ -23,12 +23,19 @@ export function fmtTime(ms) {
   )}`;
 }
 
-/** Date bucket label used by the「最近更新」list. */
-export function dateGroupKey(ms) {
-  if (!ms || !Number.isFinite(ms) || ms < 86400000) return "未知日期";
+/** Day / month parts for the「最近更新」date rail (Moon FM–style `13 / 12 月`). */
+export function dateGroupParts(ms) {
+  if (!ms || !Number.isFinite(ms) || ms < 86400000) return null;
   const d = new Date(ms);
-  if (!Number.isFinite(d.getTime())) return "未知日期";
-  return `${d.getMonth() + 1}月 ${d.getDate()}日`;
+  if (!Number.isFinite(d.getTime())) return null;
+  return { day: d.getDate(), month: d.getMonth() + 1 };
+}
+
+/** Date bucket key + plain label used by the「最近更新」list. */
+export function dateGroupKey(ms) {
+  const parts = dateGroupParts(ms);
+  if (!parts) return "未知日期";
+  return `${parts.day} / ${parts.month} 月`;
 }
 
 /** Only absolute (or data:) cover urls are usable inside the plugin webview. */

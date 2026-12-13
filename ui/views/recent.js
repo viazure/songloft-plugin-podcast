@@ -1,7 +1,7 @@
 /** 「更新」tab（页内标题「最近更新」）: 订阅频道新上架的单集，不是收听记录. */
 
 import { $, escapeHtml } from "../lib/dom.js";
-import { dateGroupKey, absoluteCoverUrl, fmtTime } from "../lib/format.js";
+import { dateGroupKey, dateGroupParts, absoluteCoverUrl, fmtTime } from "../lib/format.js";
 import { getData } from "../lib/store.js";
 import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
 import { notify, onQueueChange, reloadRecent, reloadSubs } from "../lib/actions.js";
@@ -183,6 +183,24 @@ function rowHtml(ep, idx, queueIndex, qOpts) {
   });
 }
 
+function dateLabelHtmlFromKey(label) {
+  const m = /^(\d+)\s*\/\s*(\d+)\s*月$/.exec(String(label || "").trim());
+  if (!m) return `<div class="date-label">${escapeHtml(label || "未知日期")}</div>`;
+  return (
+    `<div class="date-label">` +
+    `<span class="date-label__day">${escapeHtml(m[1])}</span>` +
+    `<span class="date-label__sep" aria-hidden="true">/</span>` +
+    `<span class="date-label__month"><span class="date-label__num">${escapeHtml(m[2])}</span> 月</span>` +
+    `</div>`
+  );
+}
+
+function dateLabelHtmlFromMs(ms) {
+  const parts = dateGroupParts(ms);
+  if (!parts) return `<div class="date-label">未知日期</div>`;
+  return dateLabelHtmlFromKey(`${parts.day} / ${parts.month} 月`);
+}
+
 /** Group only the provided rows (already a rendered window, not the full feed). */
 function groupedHtml(rows, queueIndex, qOpts) {
   const groups = new Map();
@@ -190,14 +208,15 @@ function groupedHtml(rows, queueIndex, qOpts) {
     const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : 0);
     const key = dateGroupKey(ms);
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ ep, idx });
+    groups.get(key).push({ ep, idx, ms });
   }
   return Array.from(groups.entries())
     .map(([label, groupRows]) => {
       const cards = groupRows.map(({ ep, idx }) => rowHtml(ep, idx, queueIndex, qOpts)).join("");
+      const ms = groupRows[0] && groupRows[0].ms;
       return (
         `<div class="date-group">` +
-        `<div class="date-label">${escapeHtml(label)}</div>` +
+        (ms != null ? dateLabelHtmlFromMs(ms) : dateLabelHtmlFromKey(label)) +
         cards +
         `</div>`
       );
@@ -276,7 +295,7 @@ function appendRecentPage(box, allItems) {
     } else {
       const groupEl = document.createElement("div");
       groupEl.className = "date-group";
-      groupEl.innerHTML = `<div class="date-label">${escapeHtml(label)}</div>${cardsHtml}`;
+      groupEl.innerHTML = `${dateLabelHtmlFromKey(label)}${cardsHtml}`;
       bindRowInteractions(groupEl, items);
       wrapper.appendChild(groupEl);
     }
