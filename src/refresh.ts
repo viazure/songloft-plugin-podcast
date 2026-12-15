@@ -21,6 +21,7 @@ import {
   loadSubscriptions,
   MAX_AUTO_WINDOW,
   MAX_HISTORY_INDEX,
+  normalizeGroupName,
   removeSubscription,
   removeSubscriptions,
   sanitizeReason,
@@ -713,6 +714,7 @@ async function addSubscriptionUnlocked(
     ...defaultHistoryIndexFields(),
     skipIntroSec: 0,
     skipOutroSec: 0,
+    group: null,
     episodes: [],
   };
   await upsertSubscription(stub);
@@ -828,6 +830,31 @@ export async function updateSubscriptionSkip(
   patch: SubscriptionSkipPatch
 ): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
   return runStoreMutation(() => updateSubscriptionSkipUnlocked(id, patch));
+}
+
+/** Persist subscription group label without refetching the feed. Pass null/"" to clear. */
+export async function updateSubscriptionGroup(
+  id: string,
+  group: string | null
+): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
+  return runStoreMutation(async () => {
+    const sub = await getSubscription(id);
+    if (!sub) return { ok: false, reason: "订阅不存在" };
+    const nextGroup = normalizeGroupName(group);
+    const next: Subscription = {
+      ...sub,
+      group: nextGroup,
+      updatedAt: Date.now(),
+    };
+    await upsertSubscription(next);
+    await appendLog(
+      "info",
+      nextGroup
+        ? `已将「${next.title}」分到「${nextGroup}」`
+        : `已清除「${next.title}」的分组`
+    );
+    return { ok: true, subscription: next };
+  });
 }
 
 async function deleteSubscriptionUnlocked(id: string): Promise<{

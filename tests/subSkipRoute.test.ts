@@ -52,6 +52,7 @@ function baseSub(partial: Partial<Subscription> = {}): Subscription {
     ...defaultHistoryIndexFields(),
     skipIntroSec: 0,
     skipOutroSec: 0,
+    group: null,
     episodes: [],
     ...partial,
   };
@@ -76,6 +77,31 @@ function parse(res: { body?: string | Uint8Array; statusCode?: number }) {
 function jsonBytes(payload: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(payload));
 }
+
+describe("PUT /api/subscriptions/:id group-only save", () => {
+  afterEach(() => {
+    delete (globalThis as unknown as { songloft?: unknown }).songloft;
+  });
+
+  it("sets and clears group without requiring url", async () => {
+    installStorage();
+    await upsertSubscription(baseSub());
+
+    const setRes = parse(
+      await handleHTTP(putReq("sub-1", jsonBytes({ group: "  科技  " })))
+    );
+    expect(setRes.status).toBe(200);
+    expect(setRes.json.ok).toBe(true);
+    expect(setRes.json.subscription.group).toBe("科技");
+
+    const list = await loadSubscriptions();
+    expect(list[0].group).toBe("科技");
+
+    const clearRes = parse(await handleHTTP(putReq("sub-1", jsonBytes({ group: null }))));
+    expect(clearRes.json.subscription.group).toBeNull();
+    expect((await loadSubscriptions())[0].group).toBeNull();
+  });
+});
 
 describe("PUT /api/subscriptions/:id skip-only save", () => {
   afterEach(() => {

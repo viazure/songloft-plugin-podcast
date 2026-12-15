@@ -100,6 +100,38 @@ describe("liveProgressFor", () => {
     expect(prog?.positionSec).toBeLessThan(5);
   });
 
+  it("track change without current_time does not inherit previous position", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g7", durationSec: 3600 },
+      hostSongId: 7,
+      positionSec: 900,
+      durationSec: 3600,
+    });
+    Playback.holdResumeProgress(7, 900);
+
+    Playback.applyHostState({
+      is_playing: true,
+      current_song: { id: 8, title: "Next" },
+      // deliberately omit current_time / duration — web host sometimes does
+      duration: 1800,
+    });
+
+    const snap = Playback.get();
+    expect(snap.hostSongId).toBe(8);
+    expect(snap.positionSec).toBe(0);
+    expect(snap.current?.songId).toBe(8);
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 8,
+        duration: 1800,
+        progress: { positionSec: 60, durationSec: 1800, completed: false },
+      },
+      snap
+    );
+    expect(prog?.positionSec).toBeLessThan(5);
+  });
+
   it("drops resume hold when host position diverges after a scrub", () => {
     Playback.setPhase("playing", {
       current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 3600 },

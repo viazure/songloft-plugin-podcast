@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  enrichEpisodeChaptersFromUrls,
+  extractPodcastChaptersUrl,
   extractShowNoteTimestamps,
+  fetchPodcastChaptersJson,
   mergeEpisodeChapters,
+  parsePodcastChaptersJson,
   parsePodloveChapters,
   parseRssXml,
 } from "../src/rss";
@@ -115,5 +119,192 @@ describe("mergeEpisodeChapters + parseRssXml", () => {
       { startSec: 300, title: "Body" },
       { startSec: 600, title: "PSC Later" },
     ]);
+  });
+});
+
+describe("extractPodcastChaptersUrl", () => {
+  it("reads podcast:chapters url", () => {
+    const xml = `<item>
+      <podcast:chapters url="https://cdn.example.com/ep/chapters.json" type="application/json+chapters" />
+      <enclosure url="https://cdn.example.com/a.mp3" type="audio/mpeg"/>
+    </item>`;
+    expect(extractPodcastChaptersUrl(xml)).toBe("https://cdn.example.com/ep/chapters.json");
+  });
+
+  it("ignores Podlove psc:chapters without url", () => {
+    const xml = `<psc:chapters>
+      <psc:chapter start="0" title="A"/>
+    </psc:chapters>`;
+    expect(extractPodcastChaptersUrl(xml)).toBeNull();
+  });
+
+  it("stores chaptersUrl on parsed items", () => {
+    const xml = `<?xml version="1.0"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <title>Feed</title>
+    <item>
+      <title>Ep</title>
+      <enclosure url="https://cdn.example.com/a.mp3" type="audio/mpeg"/>
+      <podcast:chapters url="https://cdn.example.com/chapters.json" type="application/json+chapters" />
+    </item>
+  </channel>
+</rss>`;
+    const parsed = parseRssXml(xml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok || parsed.notModified) return;
+    expect(parsed.channel.episodes[0].chaptersUrl).toBe("https://cdn.example.com/chapters.json");
+  });
+});
+
+describe("parsePodcastChaptersJson", () => {
+  it("reads startTime + title", () => {
+    expect(
+      parsePodcastChaptersJson({
+        version: "1.2.0",
+        chapters: [
+          { startTime: 0, title: "Intro" },
+          { startTime: 90.4, title: "Main" },
+        ],
+      })
+    ).toEqual([
+      { startSec: 0, title: "Intro" },
+      { startSec: 90, title: "Main" },
+    ]);
+  });
+
+  it("accepts string body and clock startTime", () => {
+    expect(
+      parsePodcastChaptersJson(
+        JSON.stringify({
+          chapters: [
+            { startTime: "00:01:00", title: "One" },
+            { startTime: "5:00", title: "Five" },
+          ],
+        })
+      )
+    ).toEqual([
+      { startSec: 60, title: "One" },
+      { startSec: 300, title: "Five" },
+    ]);
+  });
+
+  it("returns undefined for garbage", () => {
+    expect(parsePodcastChaptersJson("not-json")).toBeUndefined();
+    expect(parsePodcastChaptersJson({ chapters: [] })).toBeUndefined();
+  });
+});
+
+describe("fetchPodcastChaptersJson + enrich", () => {
+  it("fetches JSON and merges over inline chapters", async () => {
+    const fetchImpl = async () =>
+      ({
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            chapters: [
+              { startTime: 0, title: "JSON Intro" },
+              { startTime: 120, title: "JSON Two" },
+            ],
+          }),
+      }) as Response;
+
+    const remote = await fetchPodcastChaptersJson("https://cdn.example.com/c.json", {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 1000,
+    });
+    expect(remote).toEqual([
+      { startSec: 0, title: "JSON Intro" },
+      { startSec: 120, title: "JSON Two" },
+    ]);
+
+    const enriched = await enrichEpisodeChaptersFromUrls(
+      [
+        {
+          title: "Ep",
+          guid: "1",
+          pubDate: null,
+          pubDateMs: null,
+          durationSec: null,
+          coverUrl: null,
+          enclosure: { url: "https://cdn.example.com/a.mp3", type: "audio/mpeg" },
+          description: null,
+          chapters: [
+            { startSec: 0, title: "Inline Intro" },
+            { startSec: 60, title: "Inline Only" },
+          ],
+          chaptersUrl: "https://cdn.example.com/c.json",
+        },
+      ],
+      { fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 1000 }
+    );
+    expect(enriched[0].chapters).toEqual([
+      { startSec: 0, title: "JSON Intro" },
+      { startSec: 60, title: "Inline Only" },
+      { startSec: 120, title: "JSON Two" },
+    ]);
+  });
+
+  it("keeps inline chapters when fetch fails", async () => {
+    const fetchImpl = async () => {
+      throw new Error("network");
+    };
+    const enriched = await enrichEpisodeChaptersFromUrls(
+      [
+        {
+          title: "Ep",
+          guid: "1",
+          pubDate: null,
+          pubDateMs: null,
+          durationSec: null,
+          coverUrl: null,
+          enclosure: { url: "https://cdn.example.com/a.mp3", type: "audio/mpeg" },
+          description: null,
+          chapters: [{ startSec: 0, title: "A" }, { startSec: 10, title: "B" }],
+          chaptersUrl: "https://cdn.example.com/missing.json",
+        },
+      ],
+      { fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 100 }
+    );
+    expect(enriched[0].chapters).toEqual([
+      { startSec: 0, title: "A" },
+      { startSec: 10, title: "B" },
+    ]);
+  });
+
+  it("dedupes the same chaptersUrl across episodes", async () => {
+    let hits = 0;
+    const fetchImpl = async () => {
+      hits += 1;
+      return {
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            chapters: [
+              { startTime: 0, title: "Shared" },
+              { startTime: 30, title: "Shared Two" },
+            ],
+          }),
+      } as Response;
+    };
+    const base = {
+      title: "Ep",
+      guid: "1",
+      pubDate: null as string | null,
+      pubDateMs: null as number | null,
+      durationSec: null as number | null,
+      coverUrl: null as string | null,
+      enclosure: { url: "https://cdn.example.com/a.mp3", type: "audio/mpeg" },
+      description: null as string | null,
+      chaptersUrl: "https://cdn.example.com/shared.json",
+    };
+    await enrichEpisodeChaptersFromUrls(
+      [
+        { ...base, guid: "1", enclosure: { url: "https://cdn.example.com/a.mp3", type: "audio/mpeg" } },
+        { ...base, guid: "2", enclosure: { url: "https://cdn.example.com/b.mp3", type: "audio/mpeg" } },
+      ],
+      { fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 1000 }
+    );
+    expect(hits).toBe(1);
   });
 });

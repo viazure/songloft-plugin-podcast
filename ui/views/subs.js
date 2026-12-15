@@ -24,11 +24,140 @@ import {
 import { openModal, uiConfirm, togglePopover, closePopovers } from "../lib/modal.js";
 import { closeAddSubForm, resetOpmlImport } from "../lib/addSubForm.js";
 import { setButtonIcon } from "../lib/icons.js";
+import {
+  UNGROUPED_FILTER,
+  collectGroupNames,
+  filterSubsByGroup,
+  groupFilterChipsHtml,
+} from "../lib/subGroups.js";
 import { openChannelDialog } from "./channel-dialog.js";
 
 let subQuery = "";
+/** "" = all; UNGROUPED_FILTER; or exact group name. */
+let subGroupFilter = "";
+/** compact | large — mirrored from settings. */
+let subsLayout = "compact";
 const pendingState = { opmlText: null };
 const selectState = { mode: false, keys: new Set() };
+
+function syncSubsLayoutUi() {
+  const box = $("subList");
+  if (box) box.classList.toggle("is-large", subsLayout === "large");
+  const btn = $("btnSubsLayout");
+  if (!btn) return;
+  const large = subsLayout === "large";
+  btn.classList.toggle("is-on", large);
+  btn.setAttribute("aria-pressed", large ? "true" : "false");
+  btn.title = large ? "列表布局" : "大图布局";
+  setButtonIcon(btn, large ? "layoutList" : "layoutGrid", 16);
+}
+
+/** Apply layout from /api/settings (or saveSettings response). */
+export function applySubsLayoutSetting(raw) {
+  const next = raw === "large" ? "large" : "compact";
+  if (next === subsLayout) {
+    syncSubsLayoutUi();
+    return;
+  }
+  subsLayout = next;
+  syncSubsLayoutUi();
+}
+
+function paintSubsGroupChips(all) {
+  const mount = $("subsGroupChips");
+  if (!mount) return;
+  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml);
+  if (!html) {
+    mount.hidden = true;
+    mount.innerHTML = "";
+    return;
+  }
+  mount.hidden = false;
+  mount.innerHTML = html;
+  mount.querySelectorAll("[data-group-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.getAttribute("data-group-filter") || "";
+      subGroupFilter = key;
+      renderSubs();
+    });
+  });
+}
+
+async function openSetGroupModal(sub) {
+  const all = getData().subs || [];
+  const known = collectGroupNames(all);
+  const body = document.createElement("div");
+  body.className = "sub-group-form";
+  const hints =
+    known.length > 0
+      ? `<div class="sub-group-form__hints">` +
+        known
+          .map(
+            (g) =>
+              `<button type="button" class="chip-btn sub-group-form__hint" data-pick-group="${escapeHtml(
+                g
+              )}">${escapeHtml(g)}</button>`
+          )
+          .join("") +
+        `</div>`
+      : `<p class="muted">还没有分组。输入新名称即可创建。</p>`;
+  body.innerHTML =
+    `<label class="muted" for="subGroupInput">分组名称（留空清除）</label>` +
+    `<input id="subGroupInput" type="text" maxlength="40" value="${escapeHtml(
+      (sub && sub.group) || ""
+    )}" placeholder="例如：科技 / 闲谈" autocomplete="off" />` +
+    hints;
+
+  const input = body.querySelector("#subGroupInput");
+  body.querySelectorAll("[data-pick-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (input) input.value = btn.getAttribute("data-pick-group") || "";
+      if (input) input.focus();
+    });
+  });
+
+  await openModal({
+    title: `设置分组 · ${sub.title || "频道"}`,
+    body,
+    size: "compact",
+    actions: [
+      { label: "取消", kind: "ghost", value: false, close: true },
+      {
+        label: "清除分组",
+        kind: "ghost",
+        value: "clear",
+        onClick: async () => {
+          const r = await api.updateSubscriptionGroup(sub.id, null);
+          if (!r || !r.ok) {
+            notify((r && r.error) || "清除分组失败", "err");
+            return true;
+          }
+          notify("已清除分组", "muted");
+          await reloadSubs();
+          renderSubs();
+          return false;
+        },
+      },
+      {
+        label: "保存",
+        kind: "primary",
+        value: true,
+        onClick: async () => {
+          const name = input ? String(input.value || "").trim() : "";
+          const r = await api.updateSubscriptionGroup(sub.id, name || null);
+          if (!r || !r.ok) {
+            notify((r && r.error) || "保存分组失败", "err");
+            return true;
+          }
+          notify(name ? `已分到「${name}」` : "已清除分组", "ok");
+          await reloadSubs();
+          renderSubs();
+          return false;
+        },
+      },
+    ],
+  });
+}
 
 function syncSubsSelectUi() {
   const bar = $("subsSelectBar");
@@ -80,6 +209,8 @@ export function renderSubs() {
   const box = $("subList");
   if (!box) return;
   const all = getData().subs || [];
+  syncSubsLayoutUi();
+  paintSubsGroupChips(all);
   if (!all.length) {
     box.innerHTML = '<div class="empty">还没有订阅。点右上角「+」粘贴 RSS URL 或导入 OPML。</div>';
     syncSubClear();
@@ -87,12 +218,20 @@ export function renderSubs() {
     return;
   }
 
+  const grouped = filterSubsByGroup(all, subGroupFilter);
   const list = subQuery.trim()
-    ? all.filter((s) => matchesQuery(s.title, subQuery) || matchesQuery(s.url, subQuery))
-    : all;
+    ? grouped.filter((s) => matchesQuery(s.title, subQuery) || matchesQuery(s.url, subQuery))
+    : grouped;
 
   if (!list.length) {
-    box.innerHTML = `<div class="empty">没有匹配「${escapeHtml(subQuery)}」的频道。</div>`;
+    const emptyMsg = subQuery.trim()
+      ? `没有匹配「${escapeHtml(subQuery)}」的频道。`
+      : subGroupFilter === UNGROUPED_FILTER
+        ? "没有未分组的频道。"
+        : subGroupFilter
+          ? `「${escapeHtml(subGroupFilter)}」里还没有频道。`
+          : "没有匹配的频道。";
+    box.innerHTML = `<div class="empty">${emptyMsg}</div>`;
     syncSubClear();
     syncSubsSelectUi();
     return;
@@ -110,6 +249,10 @@ export function renderSubs() {
       const authorHtml = author
         ? `<div class="sub-card__author">${escapeHtml(author)}</div>`
         : "";
+      const groupName = typeof s.group === "string" ? s.group.trim() : "";
+      const groupHtml = groupName
+        ? `<div class="sub-card__group">${escapeHtml(groupName)}</div>`
+        : "";
       const more = selectState.mode
         ? ""
         : moreMenuHtml(
@@ -119,6 +262,12 @@ export function renderSubs() {
                 label: isChannelRefreshBusy(s.id) ? REFRESH_MENU_BUSY_LABEL : REFRESH_MENU_IDLE_LABEL,
                 iconName: "rotateCcw",
                 attrs: `data-idx="${idx}" data-sub-id="${escapeHtml(s.id)}"`,
+              },
+              {
+                key: "set-group",
+                label: "设置分组",
+                iconName: "folder",
+                attrs: `data-idx="${idx}"`,
               },
               {
                 key: "index-history",
@@ -151,6 +300,7 @@ export function renderSubs() {
         `<div class="sub-card__body">` +
         `<div class="sub-card__title">${escapeHtml(s.title || s.url)}</div>` +
         authorHtml +
+        groupHtml +
         `</div>` +
         more +
         `</div>`
@@ -284,6 +434,8 @@ export function renderSubs() {
           } finally {
             btn.disabled = false;
           }
+        } else if (act === "set-group") {
+          await openSetGroupModal(sub);
         } else if (act === "copy-url") {
           const ok = await copyText(String(sub.url || ""));
           if (ok) notify("已复制源地址", "ok");
@@ -349,6 +501,33 @@ export function bindSubsToolbar() {
       if (input) input.value = "";
       renderSubs();
       if (input) input.focus();
+    });
+  }
+
+  const layoutBtn = $("btnSubsLayout");
+  if (layoutBtn) {
+    layoutBtn.addEventListener("click", async () => {
+      const next = subsLayout === "large" ? "compact" : "large";
+      const prev = subsLayout;
+      subsLayout = next;
+      syncSubsLayoutUi();
+      try {
+        const r = await api.saveSettings({ subsLayout: next });
+        if (!r || r.ok === false) {
+          subsLayout = prev;
+          syncSubsLayoutUi();
+          notify((r && r.error) || "布局保存失败", "err");
+          return;
+        }
+        if (r.subsLayout === "large" || r.subsLayout === "compact") {
+          subsLayout = r.subsLayout;
+          syncSubsLayoutUi();
+        }
+      } catch (e) {
+        subsLayout = prev;
+        syncSubsLayoutUi();
+        notify(String((e && e.message) || e), "err");
+      }
     });
   }
 

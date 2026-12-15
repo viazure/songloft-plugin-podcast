@@ -4,8 +4,19 @@ import { $, escapeHtml } from "../lib/dom.js";
 import { dateGroupKey, dateGroupParts, absoluteCoverUrl, fmtTime } from "../lib/format.js";
 import { getData } from "../lib/store.js";
 import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
-import { notify, onQueueChange, reloadRecent, reloadSubs } from "../lib/actions.js";
+import { addToQueue, notify, onQueueChange, reloadQueue, reloadRecent, reloadSubs } from "../lib/actions.js";
 import { api } from "../lib/api.js";
+import { openModal } from "../lib/modal.js";
+import {
+  bindDateBatchToolbar,
+  checkedBatchIndices,
+  dateGroupBatchBodyHtml,
+  episodesFromDateGroup,
+  formatBatchQueueToast,
+  pickEpisodesByIndices,
+  summarizeBatchQueueResults,
+} from "../lib/dateGroupQueue.js";
+import { isInPodcastQueue } from "../lib/queueMembership.js";
 import {
   REFRESH_BUSY_TOAST,
   REFRESH_STILL_RUNNING_TOAST,
@@ -185,19 +196,30 @@ function rowHtml(ep, idx, queueIndex, qOpts) {
 
 function dateLabelHtmlFromKey(label) {
   const m = /^(\d+)\s*\/\s*(\d+)\s*月$/.exec(String(label || "").trim());
-  if (!m) return `<div class="date-label">${escapeHtml(label || "未知日期")}</div>`;
+  const inner = !m
+    ? escapeHtml(label || "未知日期")
+    : `<span class="date-label__day">${escapeHtml(m[1])}</span>` +
+      `<span class="date-label__sep" aria-hidden="true">/</span>` +
+      `<span class="date-label__month"><span class="date-label__num">${escapeHtml(m[2])}</span> 月</span>`;
+  const aria = !m
+    ? escapeHtml(label || "未知日期")
+    : `${escapeHtml(m[1])} 日 ${escapeHtml(m[2])} 月`;
   return (
-    `<div class="date-label">` +
-    `<span class="date-label__day">${escapeHtml(m[1])}</span>` +
-    `<span class="date-label__sep" aria-hidden="true">/</span>` +
-    `<span class="date-label__month"><span class="date-label__num">${escapeHtml(m[2])}</span> 月</span>` +
-    `</div>`
+    `<button type="button" class="date-label" data-date-batch title="选择这一天的节目加入列表" aria-label="选择 ${aria} 的节目加入「播客」列表">` +
+    inner +
+    `</button>`
   );
 }
 
 function dateLabelHtmlFromMs(ms) {
   const parts = dateGroupParts(ms);
-  if (!parts) return `<div class="date-label">未知日期</div>`;
+  if (!parts) {
+    return (
+      `<button type="button" class="date-label" data-date-batch title="选择这一天的节目加入列表" aria-label="选择未知日期的节目加入「播客」列表">` +
+      `未知日期` +
+      `</button>`
+    );
+  }
   return dateLabelHtmlFromKey(`${parts.day} / ${parts.month} 月`);
 }
 
@@ -252,6 +274,78 @@ function bindRecentLoadMore(box) {
   more.dataset.bound = "1";
   more.addEventListener("click", () => {
     appendRecentPage(box, getData().recent || []);
+  });
+}
+
+async function openDateGroupBatchModal(groupEl) {
+  const items = getData().recent || [];
+  const episodes = episodesFromDateGroup(groupEl, items);
+  if (!episodes.length) {
+    notify("这一天还没有可加入的节目", "warn");
+    return;
+  }
+  const qOpts = membershipOpts();
+  const queueIndex = buildQueueIndex(qOpts.queueSongs);
+  const body = document.createElement("div");
+  body.innerHTML = dateGroupBatchBodyHtml(episodes, {
+    isInQueue: (ep) => isInPodcastQueue(ep, queueIndex),
+  });
+  bindDateBatchToolbar(body);
+
+  const labelEl = groupEl.querySelector(".date-label");
+  const titleText = (labelEl && labelEl.textContent ? labelEl.textContent : "这一天").trim();
+
+  await openModal({
+    title: `加入「播客」列表 · ${titleText}`,
+    body,
+    size: "sheet",
+    actions: [
+      { label: "取消", kind: "ghost", value: false, close: true },
+      {
+        label: "加入「播客」列表",
+        kind: "primary",
+        value: true,
+        onClick: async (btn) => {
+          const picked = pickEpisodesByIndices(episodes, checkedBatchIndices(body));
+          if (!picked.length) {
+            notify("请先勾选要加入的节目", "warn");
+            return true; // keep modal open
+          }
+          const prev = btn.innerHTML;
+          btn.disabled = true;
+          btn.setAttribute("aria-busy", "true");
+          btn.textContent = "正在加入…";
+          try {
+            const results = [];
+            for (const ep of picked) {
+              results.push(await addToQueue(ep, null, { quiet: true }));
+            }
+            await reloadQueue().catch(() => {});
+            const toast = formatBatchQueueToast(summarizeBatchQueueResults(results));
+            notify(toast.message, toast.kind);
+          } finally {
+            btn.disabled = false;
+            btn.removeAttribute("aria-busy");
+            btn.innerHTML = prev;
+          }
+          return false; // close after batch
+        },
+      },
+    ],
+  });
+}
+
+function bindRecentDateBatch(box) {
+  if (!box || box.dataset.dateBatchBound === "1") return;
+  box.dataset.dateBatchBound = "1";
+  box.addEventListener("click", (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("[data-date-batch]") : null;
+    if (!btn || !box.contains(btn)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const group = btn.closest(".date-group");
+    if (!group) return;
+    void openDateGroupBatchModal(group);
   });
 }
 
@@ -472,6 +566,7 @@ export function renderRecent() {
   lastRecentPainted = items.slice();
   bindRowInteractions(box, items);
   bindRecentLoadMore(box);
+  bindRecentDateBatch(box);
 }
 
 /**

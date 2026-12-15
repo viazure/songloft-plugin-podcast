@@ -3,6 +3,7 @@
 import { $, escapeHtml } from "../lib/dom.js";
 import { fmtSec, fmtTime } from "../lib/format.js";
 import { sanitizeShowNote, looksLikeHtml } from "../lib/sanitize.js";
+import { linkifyShowNoteTimestamps } from "../lib/showNoteTimestamps.js";
 import { openModal, closeModal } from "../lib/modal.js";
 import {
   episodePayload,
@@ -11,10 +12,10 @@ import {
   toggleFavorite,
   onQueueChange,
   castToSpeaker,
+  seekCurrentEpisodeTo,
 } from "../lib/actions.js";
 import { api } from "../lib/api.js";
 import { getData } from "../lib/store.js";
-import * as Host from "../lib/host.js";
 import * as Playback from "../lib/playback.js";
 import {
   buildQueueIndex,
@@ -102,9 +103,11 @@ export function hydrateEpisodeFromStore(ep) {
 function renderShowNoteHtml(ep) {
   const note = noteBodyOf(ep);
   if (note.trim() || /<img\b/i.test(note)) {
-    return looksLikeHtml(note)
+    const html = looksLikeHtml(note)
       ? sanitizeShowNote(note)
       : `<p>${escapeHtml(note).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br />")}</p>`;
+    // Make in-body clocks (00:12 / 1:02:03) seekable — same data-sn-chapter path as the panel.
+    return linkifyShowNoteTimestamps(html);
   }
   if (ep && ep.hasShowNote) {
     return `<p class="muted">正在加载 ShowNote…</p>`;
@@ -147,14 +150,20 @@ export function renderChaptersHtml(ep) {
   );
 }
 
+/**
+ * True only when the host is actually on this episode (playing/paused).
+ * Ignore `preparing` / `play_request` — those are in-flight intents and must
+ * not short-circuit chapter jumps into a bare Host.seek (no replace confirm).
+ */
 function isPlayingThisEpisode(ep) {
   if (!ep) return false;
-  const playingId = Playback.currentSongId();
+  const snap = Playback.get();
+  if (!snap || (snap.phase !== "playing" && snap.phase !== "paused")) return false;
+  const playingId = Playback.currentSongId(snap);
   if (playingId == null) return false;
   const sid = ep.songId != null && ep.songId !== "" ? Number(ep.songId) : null;
   if (sid != null && Number.isFinite(sid) && Number(playingId) === sid) return true;
-  const snap = Playback.get();
-  const cur = snap && snap.current;
+  const cur = snap.current;
   if (!cur) return false;
   return !!(
     cur.feedUrl &&
@@ -174,12 +183,24 @@ function bindShownoteChapters(root, ep) {
       const startSec = Number(btn.getAttribute("data-sn-chapter"));
       if (!Number.isFinite(startSec) || startSec < 0) return;
       if (isPlayingThisEpisode(ep)) {
-        Host.seek(startSec).catch(() => {});
+        // A chapter click is an explicit seek: persist it even when it moves
+        // backwards or the episode is paused. A bare Host.seek only produced a
+        // max-mode tick, so the old (higher) bookmark silently won.
+        void seekCurrentEpisodeTo(startSec, {
+          feedUrl: ep.feedUrl,
+          guid: ep.guid,
+          durationSec: ep.durationSec || null,
+        });
         closeShowNote();
         return;
       }
+      // Shared #appModal: close ShowNote so replace-confirm can open. On cancel,
+      // reopen so the user can tap the timeline again (and get the dialog again).
       closeShowNote();
-      void playEpisode(episodePayload(ep), { startAtSec: startSec });
+      void (async () => {
+        const ok = await playEpisode(episodePayload(ep), { startAtSec: startSec });
+        if (ok === false) openShowNote(ep);
+      })();
     });
   });
 }
@@ -188,6 +209,35 @@ function paintShownoteBody(root, ep) {
   const snBody = root && root.querySelector ? root.querySelector("#snBody") : null;
   if (!snBody) return;
   snBody.innerHTML = renderShowNoteHtml(ep);
+  // Re-bind: body paint replaces nodes (incl. after enrich / linkify).
+  bindShownoteChapters(snBody, ep);
+}
+
+/** Swap / insert the chapters panel when enrich later discovers chapters. */
+function paintShownoteChapters(root, ep) {
+  if (!root || !root.querySelector) return;
+  const next = renderChaptersHtml(ep);
+  const existing = root.querySelector(".sn-chapters");
+  if (!next) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) {
+    existing.outerHTML = next;
+  } else {
+    const snBody = root.querySelector("#snBody");
+    if (snBody) snBody.insertAdjacentHTML("beforebegin", next);
+    else root.insertAdjacentHTML("beforeend", next);
+  }
+  bindShownoteChapters(root, ep);
+}
+
+function mergeChaptersFromFound(ep, found) {
+  if (!ep || !found) return false;
+  if (!Array.isArray(found.chapters) || found.chapters.length < 2) return false;
+  if (Array.isArray(ep.chapters) && ep.chapters.length >= 2) return false;
+  ep.chapters = found.chapters;
+  return true;
 }
 
 function resolveShownoteSubscriptionId(ep) {
@@ -319,6 +369,7 @@ async function enrichShownoteBody(ep, body, gen) {
   if (noteBodyOf(ep).trim() || /<img\b/i.test(noteBodyOf(ep))) {
     if (gen !== shownoteGen || context !== ep) return;
     paintShownoteBody(body, ep);
+    if (chaptersForShowNote(ep).length) paintShownoteChapters(body, ep);
     return;
   }
 
@@ -366,12 +417,18 @@ async function enrichShownoteBody(ep, body, gen) {
       ep.showNote = found.showNote || found.description;
       ep.hasShowNote = true;
       if (found.durationSec != null && ep.durationSec == null) ep.durationSec = found.durationSec;
+      const chaptersAdded = mergeChaptersFromFound(ep, found);
       paintShownoteBody(body, ep);
+      if (chaptersAdded) paintShownoteChapters(body, ep);
     } else {
       // Only claim「暂无」when we finished the index (or failed); partial scans
       // must not clear hasShowNote and lie about a slim-cache hit.
       if (exhausted || found) ep.hasShowNote = false;
       paintShownoteBody(body, { ...ep, hasShowNote: false });
+      if (found) {
+        const chaptersAdded = mergeChaptersFromFound(ep, found);
+        if (chaptersAdded) paintShownoteChapters(body, ep);
+      }
     }
     paintShownoteMeta(body, ep);
   } catch (_) {

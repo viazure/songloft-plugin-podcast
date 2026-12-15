@@ -34,8 +34,9 @@ export function episodeSongId(ep) {
   return Number.isFinite(n) ? n : null;
 }
 
-export function playButtonLabel({ isCurrent, phase, pending, fromWaitlist } = {}) {
+export function playButtonLabel({ isCurrent, phase, pending, fromWaitlist, buffering } = {}) {
   if (pending) return "正在加入…";
+  if (isCurrent && buffering) return "正在缓冲…";
   if (isCurrent && phase === "playing") return "暂停";
   if (isCurrent) return "继续";
   return fromWaitlist ? PLAY_THROUGH_LABEL : PLAY_ONE_LABEL;

@@ -221,6 +221,14 @@ let lastSongId: number | null = null;
 /** songId from the most recent skip event (host prev/next leaving a track). */
 let recentSkipSongId: number | null = null;
 let recentSkipAt = 0;
+/**
+ * When host mid-track「上一曲」restarts the same song but the plugin backend
+ * cannot `player.play(prev)` (common: player APIs are UI-only), ask the open
+ * plugin page to promote. Scrubs never set this — only skip→same-play does.
+ */
+let uiPrevPromoteSongId: number | null = null;
+let uiPrevPromoteAt = 0;
+const UI_PREV_PROMOTE_MS = 5000;
 let subscribed = false;
 
 let outroTimer: ReturnType<typeof setInterval> | null = null;
@@ -257,6 +265,46 @@ function pushDiag(
 /** Test/status helper: recent skip/play/prev-promotion decisions. */
 export function getPlayEventDiag(): PlayEventDiag[] {
   return playEventDiag.slice();
+}
+
+/** UI should Host.play(previous) for this songId after a failed backend promote. */
+export function peekUiPrevPromoteNeed(now = Date.now()): {
+  songId: number;
+  ageMs: number;
+} | null {
+  if (uiPrevPromoteSongId == null) return null;
+  const ageMs = now - uiPrevPromoteAt;
+  if (ageMs < 0 || ageMs > UI_PREV_PROMOTE_MS) return null;
+  return { songId: Number(uiPrevPromoteSongId), ageMs };
+}
+
+export function clearUiPrevPromoteNeed(songId?: number): void {
+  if (
+    songId != null &&
+    uiPrevPromoteSongId != null &&
+    Number(uiPrevPromoteSongId) !== Number(songId)
+  ) {
+    return;
+  }
+  uiPrevPromoteSongId = null;
+  uiPrevPromoteAt = 0;
+}
+
+/** UI ack after Host.play(previous) so a later scrub-to-0 cannot reuse the flag. */
+export function ackUiPrevPromoteNeed(songId: number): boolean {
+  if (uiPrevPromoteSongId == null) return false;
+  if (Number(uiPrevPromoteSongId) !== Number(songId)) return false;
+  clearUiPrevPromoteNeed(songId);
+  pushDiag("prev-promote", songId, "ui_acked");
+  return true;
+}
+
+function markUiPrevPromoteNeed(songId: number): void {
+  uiPrevPromoteSongId = Number(songId);
+  uiPrevPromoteAt = Date.now();
+  pushDiag("prev-promote", songId, "needs_ui_play", {
+    reason: "backend_player_unavailable_or_no_previous",
+  });
 }
 
 function probePlayerCaps(): {
@@ -677,9 +725,30 @@ export async function pollOutroWatch(): Promise<boolean> {
 
 async function applyPlay(songId: number, at: number): Promise<void> {
   const prevId = lastSongId;
+
+  // Host「上一曲」mid-track: skip → play same songId. Promote before identity /
+  // history work so a missing mapping cannot swallow the one-press prev path.
+  const sameSongRestart = consumeSameSongRestart(songId, at);
+  if (sameSongRestart) {
+    pushDiag("play", songId, "same_song_restart_after_skip", { at });
+    lastSongId = songId;
+    const moved = await playPreviousInLiveQueue(songId);
+    if (moved) {
+      clearUiPrevPromoteNeed(songId);
+      // play(prev) will emit its own play event → resume/intro for that episode.
+      return;
+    }
+    // Backend often has no player — hand off to the open plugin page.
+    markUiPrevPromoteNeed(songId);
+    pushDiag("play", songId, "restart_left_at_zero");
+    await startOutroWatch(songId);
+    return;
+  }
+
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) {
     songloft.log.info(`[podcast] play event songId=${songId}: no feedUrl+guid — skip write`);
+    lastSongId = songId;
     return;
   }
 
@@ -714,22 +783,6 @@ async function applyPlay(songId: number, at: number): Promise<void> {
   }
 
   lastSongId = songId;
-
-  // Host「上一曲」mid-track restarts the same songId (music near-start rule).
-  // Promote to a normal play(previousId) so one press changes episodes.
-  const sameSongRestart = consumeSameSongRestart(songId, at);
-  if (sameSongRestart) {
-    pushDiag("play", songId, "same_song_restart_after_skip", { at });
-    const moved = await playPreviousInLiveQueue(songId);
-    if (moved) {
-      // play(prev) will emit its own play event → resume/intro for that episode.
-      return;
-    }
-    // Already first / no player: stay at 0, do not pull back to skip-intro.
-    pushDiag("play", songId, "restart_left_at_zero");
-    await startOutroWatch(songId);
-    return;
-  }
 
   // New track (or first play this session): restore bookmark / skip-intro.
   // Same-song pause/play keeps prevId === songId and must not jump back.
@@ -814,8 +867,40 @@ async function applySkip(songId: number, at: number): Promise<void> {
   recentSkipSongId = songId;
   recentSkipAt = at;
   pushDiag("skip", songId, "host_skip", { at });
+
+  // Snapshot playhead before host prev-restart settles at 0 (best-effort).
+  let leavePos: number | null = null;
+  const player = hostPlayer();
+  if (player && typeof player.getState === "function") {
+    try {
+      const st = await player.getState();
+      const snap = readHostPlaybackSnapshot(st);
+      if (
+        snap.currentId != null &&
+        Number(snap.currentId) === Number(songId) &&
+        snap.currentTime != null &&
+        Number(snap.currentTime) >= 3
+      ) {
+        leavePos = Number(snap.currentTime);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) return;
+  if (leavePos != null) {
+    await upsertProgress({
+      feedUrl: id.feedUrl,
+      guid: id.guid,
+      positionSec: leavePos,
+      durationSec: id.durationSec ?? undefined,
+      lastSongId: songId,
+      lastPlayedAt: at,
+    }).catch(() => {});
+    pushDiag("skip", songId, "leave_pos_saved", { leavePos, at });
+  }
   await recordHistory({
     feedUrl: id.feedUrl,
     guid: id.guid,
@@ -893,6 +978,8 @@ export function unsubscribePlayEvents(): void {
   lastSongId = null;
   recentSkipSongId = null;
   recentSkipAt = 0;
+  uiPrevPromoteSongId = null;
+  uiPrevPromoteAt = 0;
   stopOutroWatch();
   outroFiredSongId = null;
 }
@@ -907,6 +994,8 @@ export function __resetPlayEventStateForTests(): void {
   lastSongId = null;
   recentSkipSongId = null;
   recentSkipAt = 0;
+  uiPrevPromoteSongId = null;
+  uiPrevPromoteAt = 0;
   subscribed = false;
   finishLedgerWriteOverride = null;
   stopOutroWatch();

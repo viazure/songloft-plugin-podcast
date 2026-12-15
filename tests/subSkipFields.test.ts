@@ -47,6 +47,7 @@ function baseSub(partial: Partial<Subscription> = {}): Subscription {
     ...defaultHistoryIndexFields(),
     skipIntroSec: 0,
     skipOutroSec: 0,
+    group: null,
     episodes: [],
     ...partial,
   };

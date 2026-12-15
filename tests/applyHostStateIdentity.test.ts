@@ -104,4 +104,77 @@ describe("applyHostState identity", () => {
     expect(landed.current?.guid).toBe("ep-b");
     expect(landed.hostSongId).toBe(2);
   });
+
+  it("ignores the previous track's clock when the requested track first lands", () => {
+    Playback.beginPlayRequest({
+      songId: 2,
+      feedUrl: "https://b.example/feed.xml",
+      guid: "ep-b",
+      title: "B",
+      durationSec: 4007,
+    });
+
+    // The host can swap current_song to the target before resetting current_time.
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 7502.285,
+      duration: 9216,
+      current_song: { id: 2, title: "B" },
+    });
+    expect(Playback.get().positionSec).toBe(0);
+
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 7502.6,
+      duration: 4007,
+      current_song: { id: 2, title: "B" },
+    });
+    expect(Playback.get().positionSec).toBeLessThan(2);
+
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 0,
+      duration: 4007,
+      current_song: { id: 2, title: "B" },
+    });
+    expect(Playback.get().positionSec).toBe(0);
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 12,
+      duration: 4007,
+      current_song: { id: 2, title: "B" },
+    });
+    expect(Playback.get().positionSec).toBe(12);
+  });
+
+  it("ignores a stale clock on a host-driven track change, but accepts a normal page-open clock", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 1, feedUrl: "https://a.example/feed.xml", guid: "ep-a", title: "A" },
+      hostSongId: 1,
+      positionSec: 7502,
+      durationSec: 9216,
+    });
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 7502.285,
+      duration: 4007,
+      current_song: { id: 2, title: "B" },
+    });
+    expect(Playback.currentSongId()).toBe(2);
+    expect(Playback.get().positionSec).toBe(0);
+
+    Playback.setPhase("idle", {
+      current: null,
+      hostSongId: null,
+      positionSec: 0,
+      durationSec: null,
+    });
+    Playback.applyHostState({
+      is_playing: true,
+      current_time: 900,
+      duration: 3600,
+      current_song: { id: 5, title: "Opened mid-play" },
+    });
+    expect(Playback.get().positionSec).toBe(900);
+  });
 });

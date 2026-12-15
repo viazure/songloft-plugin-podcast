@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { planQueueRowPatch, queueListSignature } from "../ui/views/queue.js";
+import { describe, expect, it, vi } from "vitest";
+import { planQueueRowPatch, queueListSignature, syncQueueProgressFromMemory } from "../ui/views/queue.js";
+import { patch } from "../ui/lib/store.js";
+import * as Playback from "../ui/lib/playback.js";
 
 const song = (id: number, over: Record<string, unknown> = {}) => ({
   id,
@@ -39,6 +41,66 @@ describe("queueListSignature", () => {
       })
     ).not.toBe(base);
     expect(queueListSignature([song(1), song(2)], { selectMode: true })).not.toBe(base);
+  });
+});
+
+describe("syncQueueProgressFromMemory", () => {
+  it("writes memory progress onto non-current DOM rows when signature is stable", () => {
+    Playback.setPhase("playing", {
+      current: { songId: 2 },
+      hostSongId: 2,
+      positionSec: 10,
+      durationSec: 600,
+    });
+    patch({
+      queueSongs: [
+        song(1, {
+          duration: 600,
+          progress: { positionSec: 180, durationSec: 600, completed: false },
+        }),
+        song(2, {
+          duration: 600,
+          progress: { positionSec: 10, durationSec: 600, completed: false },
+        }),
+      ],
+    });
+
+    const row1 = {
+      getAttribute: (name: string) =>
+        name === "data-song-id" ? "1" : name === "data-duration" ? "600" : null,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      querySelector: (q: string) => (q === "[data-prog-slot]" ? { innerHTML: "" } : null),
+    };
+    const row2 = {
+      getAttribute: (name: string) =>
+        name === "data-song-id" ? "2" : name === "data-duration" ? "600" : null,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      querySelector: (q: string) => (q === "[data-prog-slot]" ? { innerHTML: "live" } : null),
+    };
+    const box = {
+      querySelectorAll(sel: string) {
+        if (sel !== "[data-row]") return [];
+        return [row1, row2];
+      },
+    };
+
+    const songs = [
+      song(1, {
+        duration: 600,
+        progress: { positionSec: 180, durationSec: 600, completed: false },
+      }),
+      song(2, {
+        duration: 600,
+        progress: { positionSec: 10, durationSec: 600, completed: false },
+      }),
+    ];
+    syncQueueProgressFromMemory(box as unknown as HTMLElement, songs);
+
+    expect(row1.setAttribute).toHaveBeenCalled();
+    // Current playing row must not be overwritten by the memory sync.
+    expect(row2.setAttribute).not.toHaveBeenCalled();
   });
 });
 

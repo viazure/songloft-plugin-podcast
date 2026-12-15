@@ -307,7 +307,11 @@ describe("history sticky completed (P1-2 / P2)", () => {
 
   it("max-mode completed:false does not clear sticky completed when duration is unknown", async () => {
     await recordHistory({ ...entry(1), positionSec: 931, durationSec: null, completed: true });
-    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 931, completed: false });
+    await touchHistoryProgress(feedUrl, "guid-1", {
+      positionSec: 931,
+      completed: false,
+      mode: "max",
+    });
     const [h] = await loadHistory();
     expect(h.durationSec).toBeNull();
     expect(h.completed).toBe(true);
@@ -315,7 +319,7 @@ describe("history sticky completed (P1-2 / P2)", () => {
 
   it("max-mode mid-track flush without a flag keeps sticky completed (unknown duration)", async () => {
     await recordHistory({ ...entry(1), positionSec: 931, durationSec: null, completed: true });
-    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 400 });
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 400, mode: "max" });
     const [h] = await loadHistory();
     expect(h.completed).toBe(true);
   });
@@ -349,10 +353,41 @@ describe("history sticky completed (P1-2 / P2)", () => {
     expect(h.completed).toBe(true);
   });
 
-  it("completed:true still marks the history row done in max mode", async () => {
+  it("completed:true still marks the history row done", async () => {
     await recordHistory({ ...entry(1), positionSec: 10, durationSec: null });
     await touchHistoryProgress(feedUrl, "guid-1", { completed: true });
     const [h] = await loadHistory();
     expect(h.completed).toBe(true);
+  });
+
+  it("latest lower position clears a completed history row even without duration", async () => {
+    await recordHistory({ ...entry(1), positionSec: 931, durationSec: null, completed: true });
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 3 });
+    const [h] = await loadHistory();
+    expect(h.positionSec).toBe(3);
+    expect(h.completed).toBe(false);
+  });
+
+  it("metadata-only history writes keep completed while a new position still clears it", async () => {
+    await recordHistory({
+      ...entry(1),
+      positionSec: 120,
+      durationSec: null,
+      completed: true,
+    });
+
+    await touchHistoryProgress(feedUrl, "guid-1", { durationSec: 600 });
+    let [h] = await loadHistory();
+    expect(h.durationSec).toBe(600);
+    expect(h.completed).toBe(true);
+
+    await recordHistory({ feedUrl: entry(1).feedUrl, guid: "guid-1", durationSec: 600 });
+    [h] = await loadHistory();
+    expect(h.completed).toBe(true);
+
+    await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 3 });
+    [h] = await loadHistory();
+    expect(h.positionSec).toBe(3);
+    expect(h.completed).toBe(false);
   });
 });

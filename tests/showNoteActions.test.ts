@@ -138,10 +138,27 @@ describe("shownote chapters panel", () => {
     expect(html).toContain("章节（2）");
     expect(html).toContain('data-sn-chapter="90"');
   });
+
+  it("wires in-body timestamp linkify into ShowNote HTML", () => {
+    const src = readFileSync(resolve(process.cwd(), "ui/views/show-note.js"), "utf8");
+    expect(src).toMatch(/linkifyShowNoteTimestamps/);
+    expect(src).toMatch(/from ["']\.\.\/lib\/showNoteTimestamps\.js["']/);
+    expect(src).toMatch(/bindShownoteChapters\(snBody,\s*ep\)/);
+  });
+
+  it("only seeks in-place when phase is playing/paused; cancel reopens ShowNote", () => {
+    const src = readFileSync(resolve(process.cwd(), "ui/views/show-note.js"), "utf8");
+    expect(src).toMatch(/snap\.phase !== "playing" && snap\.phase !== "paused"/);
+    expect(src).toMatch(/ok === false\)\s*openShowNote\(ep\)/);
+  });
 });
 
 describe("shownote CSS contract", () => {
   const css = readFileSync(resolve(process.cwd(), "static/css/app.css"), "utf8");
+
+  it("styles in-body .sn-time seek links", () => {
+    expect(css).toMatch(/\.sn-body\s+\.sn-time\s*\{/);
+  });
 
   it("scopes 44x44 / 8px / safe-area / 2x2 wrap to the episode-action foot at 480px", () => {
     expect(css).toContain(`#appModalFoot.${SHOWNNOTE_FOOT_CLASS}`);

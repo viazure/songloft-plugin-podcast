@@ -20,11 +20,10 @@ import {
   toggleFavorite,
   castToSpeaker,
   episodePayload,
-  flushProgress,
+  pauseAndPersistProgress,
 } from "../lib/actions.js";
 import * as Playback from "../lib/playback.js";
 import { episodeSongId } from "../lib/playThrough.js";
-import * as Host from "../lib/host.js";
 import { openShowNote } from "./show-note.js";
 import { openChannelDialog } from "./channel-dialog.js";
 import { bindCoverFallbacks } from "../lib/rows.js";
@@ -33,11 +32,16 @@ async function defaultPlayToggle(ep, row, items, opts = {}) {
   const snap = Playback.get();
   const songId = episodeSongId(ep);
   const isCurrent = songId != null && snap.current && snap.current.songId === songId;
+  if (
+    isCurrent &&
+    (snap.buffering === true || snap.phase === "play_request" || snap.phase === "preparing")
+  ) {
+    return;
+  }
   const playOpts = { fromWaitlist: !!opts.fromWaitlist };
   if (isCurrent && snap.phase === "playing") {
     try {
-      await Host.pause();
-      await flushProgress();
+      await pauseAndPersistProgress();
     } catch (e) {
       notify(String(e), "err");
     }

@@ -11,6 +11,7 @@ describe("subscription directory cards", () => {
     expect(subs).toMatch(/sub-card__title/);
     expect(subs).toMatch(/sub-card__author/);
     expect(subs).toMatch(/moreMenuHtml\(/);
+    expect(subs).toMatch(/设置分组/);
     expect(subs).toMatch(/索引历史/);
     expect(subs).toMatch(/复制源地址/);
     expect(subs).toMatch(/取消订阅/);
@@ -28,6 +29,15 @@ describe("subscription directory cards", () => {
     expect(subs).toMatch(/openEpisodes\(sub\.id\)/);
     expect(subs).toMatch(/card\.addEventListener\("click"/);
     expect(subs).toMatch(/ev\.target\.closest\("\.more-wrap, input"\)/);
+  });
+
+  it("supports group filter chips and large cover layout", () => {
+    expect(subs).toMatch(/groupFilterChipsHtml/);
+    expect(subs).toMatch(/filterSubsByGroup/);
+    expect(subs).toMatch(/btnSubsLayout/);
+    expect(subs).toMatch(/subsLayout/);
+    expect(css).toMatch(/\.sub-grid\.is-large/);
+    expect(css).toMatch(/\.sub-group-chip/);
   });
 
   it("uses a compact one-row card layout on desktop and single column on phones", () => {
