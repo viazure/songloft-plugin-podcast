@@ -223,6 +223,8 @@ export interface PluginSettings {
   subsLayout: SubsLayout;
   /** Optional subtle border around each row card; default off. */
   listCardBorders: boolean;
+  /** Show the collapsible chapters panel in the episode detail view. */
+  showChapters: boolean;
 }
 
 export function normalizeSubsLayout(raw: unknown, fallback: SubsLayout = "compact"): SubsLayout {
@@ -418,6 +420,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   removeFinishedFromQueue: true,
   subsLayout: "compact",
   listCardBorders: false,
+  showChapters: true,
 };
 
 function asObject(raw: unknown): Record<string, unknown> {
@@ -1114,6 +1117,7 @@ export async function loadSettings(): Promise<PluginSettings> {
         typeof data.listCardBorders === "boolean"
           ? data.listCardBorders === true
           : data.listDividers === true,
+      showChapters: data.showChapters !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -1150,6 +1154,8 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
       partial.listCardBorders !== undefined
         ? partial.listCardBorders === true
         : cur.listCardBorders,
+    showChapters:
+      partial.showChapters !== undefined ? partial.showChapters === true : cur.showChapters,
   };
   await songloft.storage.set(SETTINGS_KEY, next);
   return next;

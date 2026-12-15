@@ -150,4 +150,3 @@ describe("listCardBorders setting", () => {
     expect(css).not.toContain(".ep-row + .ep-row::before");
   });
 });
-

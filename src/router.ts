@@ -11,6 +11,7 @@ import {
   updateSubscriptionUrl,
   updateSubscriptionSkip,
   updateSubscriptionGroup,
+  updateSubscriptionGroups,
 } from "./refresh";
 import { pageEpisodes, parseStaleHistoryIndex, uniqueEpisodes } from "./episodeIndex";
 import { runOpmlImport, runOpmlPreview } from "./opmlImport";
@@ -386,6 +387,7 @@ router.get("/api/settings", async () => {
     removeFinishedFromQueue: settings.removeFinishedFromQueue,
     subsLayout: settings.subsLayout,
     listCardBorders: settings.listCardBorders,
+    showChapters: settings.showChapters,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -408,6 +410,7 @@ router.post("/api/settings", async (req) => {
     removeFinishedFromQueue?: boolean;
     subsLayout?: "compact" | "large";
     listCardBorders?: boolean;
+    showChapters?: boolean;
     /** Legacy name kept for an already-open page during the rename. */
     listDividers?: boolean;
   } = {};
@@ -428,6 +431,9 @@ router.post("/api/settings", async (req) => {
     patch.listCardBorders = body.listCardBorders;
   } else if (typeof body.listDividers === "boolean") {
     patch.listCardBorders = body.listDividers;
+  }
+  if (typeof body.showChapters === "boolean") {
+    patch.showChapters = body.showChapters;
   }
   const settings = Object.keys(patch).length ? await saveSettings(patch) : await loadSettings();
 
@@ -455,6 +461,7 @@ router.post("/api/settings", async (req) => {
     removeFinishedFromQueue: settings.removeFinishedFromQueue,
     subsLayout: settings.subsLayout,
     listCardBorders: settings.listCardBorders,
+    showChapters: settings.showChapters,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -668,6 +675,27 @@ router.post("/api/subscriptions/batch-delete", async (req) => {
     removedCount: result.removedCount || (result.removed ? result.removed.length : 0),
     removed: (result.removed || []).map(publicSubscription),
     tip: result.tip,
+  });
+});
+router.post("/api/subscriptions/group-move", async (req) => {
+  const body = readJson(req);
+  const raw = Array.isArray(body.ids) ? body.ids : [];
+  const ids = raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+  if (!ids.length) return jsonResponse({ ok: false, error: "需要 ids" }, 400);
+  const groupRaw =
+    body.group == null || body.group === ""
+      ? null
+      : typeof body.group === "string"
+        ? body.group
+        : String(body.group);
+  const result = await updateSubscriptionGroups(ids, groupRaw);
+  if (!result.ok) {
+    return jsonResponse({ ok: false, error: result.reason || "分组保存失败" }, 400);
+  }
+  return jsonResponse({
+    ok: true,
+    updatedCount: result.updated,
+    group: result.group,
   });
 });
 router.post("/api/subscriptions/:id/index-history", async (_req, params) => {

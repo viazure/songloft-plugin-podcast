@@ -87,6 +87,8 @@ export const api = {
   deleteSubscription: (id) => del(`/api/subscriptions/${enc(id)}`),
   batchDeleteSubscriptions: (ids) =>
     post("/api/subscriptions/batch-delete", { ids }),
+  moveSubscriptionsToGroup: (ids, group) =>
+    post("/api/subscriptions/group-move", { ids, group }),
   updateSubscriptionUrl: (id, url) => put(`/api/subscriptions/${enc(id)}`, { url }),
   /** Persist skip-intro / skip-outro without refetching the feed. */
   updateSubscriptionSkip: (id, body) => put(`/api/subscriptions/${enc(id)}`, body),
@@ -137,4 +139,3 @@ export const api = {
   castMiotPlaylist: (opts = {}) => post("/api/cast/miot-playlist", buildCastMiotPlaylistBody(opts)),
   castStatus: () => get("/api/cast/status"),
 };
-

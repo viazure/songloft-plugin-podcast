@@ -10,7 +10,16 @@ import {
   SHOWNNOTE_FOOT_CLASS,
 } from "../ui/lib/shownoteActions.js";
 import { buildQueueIndex, QUEUE_ADD_LABEL, QUEUE_IN_LABEL } from "../ui/lib/queueMembership.js";
-import { chaptersForShowNote, renderChaptersHtml } from "../ui/views/show-note.js";
+import {
+  CHAPTERS_AUTO_OPEN_MAX,
+  chapterEntriesForShowNote,
+  chapterPlaybackState,
+  chaptersForShowNote,
+  currentChapterIndex,
+  formatChapterMinutes,
+  renderChaptersHtml,
+} from "../ui/views/show-note.js";
+import { getData, patch } from "../ui/lib/store.js";
 
 describe("shownoteFootActions", () => {
   it("keeps play / queue / cast / favorite order; favorite stays open to flip in place", () => {
@@ -139,6 +148,96 @@ describe("shownote chapters panel", () => {
     expect(html).toContain('data-sn-chapter="90"');
   });
 
+  it("hides only the chapters panel when the display setting is off", () => {
+    const ep = {
+      chapters: [
+        { startSec: 0, title: "Intro" },
+        { startSec: 90, title: "Main" },
+      ],
+    };
+    const original = getData().settings;
+    try {
+      patch({ settings: { ...(original || {}), showChapters: false } });
+      expect(renderChaptersHtml(ep)).toBe("");
+      patch({ settings: { ...(original || {}), showChapters: true } });
+      expect(renderChaptersHtml(ep)).toContain('class="sn-chapters"');
+    } finally {
+      patch({ settings: original });
+    }
+  });
+
+  it("renders start time / title / duration rows without delete controls and auto-opens short lists", () => {
+    const ep = {
+      durationSec: 300,
+      chapters: [
+        { startSec: 0, title: "Intro" },
+        { startSec: 90, title: "Main" },
+        { startSec: 150, title: "Outro" },
+      ],
+    };
+    const rows = chapterEntriesForShowNote(ep);
+    expect(rows.map((r) => r.durationSec)).toEqual([90, 60, 150]);
+
+    const html = renderChaptersHtml(ep);
+    expect(html).toContain('class="sn-chapters" open');
+    expect(html).toContain('class="sn-chapters__time">0:00</span>');
+    expect(html).toContain('class="sn-chapters__duration" data-chapter-duration>2 分钟</span>');
+    expect(html).toContain('class="sn-chapters__duration" data-chapter-duration>1 分钟</span>');
+    expect(html).toContain('class="sn-chapters__duration" data-chapter-duration>3 分钟</span>');
+    expect(html).not.toContain("sn-chapters__index");
+    expect(html).not.toContain("sn-chapters__ordinal");
+    expect(html).not.toContain("trash");
+    expect(html).not.toContain("删除");
+
+    const many = {
+      durationSec: 1000,
+      chapters: Array.from({ length: CHAPTERS_AUTO_OPEN_MAX + 1 }, (_, i) => ({
+        startSec: i * 60,
+        title: `Chapter ${i + 1}`,
+      })),
+    };
+    expect(renderChaptersHtml(many)).not.toMatch(/class="sn-chapters" open/);
+  });
+
+  it("formats non-current durations as minutes, with a sub-minute label and blank unknown", () => {
+    expect(formatChapterMinutes(46)).toBe("不到 1 分钟");
+    expect(formatChapterMinutes(59)).toBe("不到 1 分钟");
+    expect(formatChapterMinutes(60)).toBe("1 分钟");
+    expect(formatChapterMinutes(706)).toBe("12 分钟");
+    expect(formatChapterMinutes(null)).toBe("");
+    expect(formatChapterMinutes(0)).toBe("");
+    // Current chapter still renders -mm:ss through paintShownoteChaptersState.
+    const src = readFileSync(resolve(process.cwd(), "ui/views/show-note.js"), "utf8");
+    expect(src).toMatch(/text = `-\$\{fmtSec\(state\.remainingSec\)\}`/);
+  });
+
+  it("computes the current chapter and its remaining time for the live highlight", () => {
+    const ep = {
+      durationSec: 300,
+      chapters: [
+        { startSec: 0, title: "Intro" },
+        { startSec: 90, title: "Main" },
+        { startSec: 150, title: "Outro" },
+      ],
+    };
+    const rows = chapterEntriesForShowNote(ep);
+    expect(currentChapterIndex(rows, 89)).toBe(0);
+    expect(currentChapterIndex(rows, 100)).toBe(1);
+    expect(chapterPlaybackState(ep, 100, true)).toMatchObject({
+      currentIndex: 1,
+      remainingSec: 50,
+    });
+    expect(chapterPlaybackState(ep, 299, true).remainingSec).toBe(1);
+    expect(chapterPlaybackState(ep, 100, false).currentIndex).toBe(-1);
+  });
+
+  it("binds playback changes to the current chapter highlight and remaining countdown", () => {
+    const src = readFileSync(resolve(process.cwd(), "ui/views/show-note.js"), "utf8");
+    expect(src).toMatch(/item\.classList\.toggle\("is-current", isCurrent\)/);
+    expect(src).toMatch(/paintShownoteChaptersState\(body, ep\)/);
+    expect(src).toMatch(/text = `-\$\{fmtSec\(state\.remainingSec\)\}`/);
+  });
+
   it("wires in-body timestamp linkify into ShowNote HTML", () => {
     const src = readFileSync(resolve(process.cwd(), "ui/views/show-note.js"), "utf8");
     expect(src).toMatch(/linkifyShowNoteTimestamps/);
@@ -158,6 +257,51 @@ describe("shownote CSS contract", () => {
 
   it("styles in-body .sn-time seek links", () => {
     expect(css).toMatch(/\.sn-body\s+\.sn-time\s*\{/);
+  });
+
+  it("keeps chapters unsquashed, shows all rows, and never nests a scrollbar", () => {
+    const panel = /^\.sn-chapters\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(panel).toMatch(/flex:\s*0 0 auto/);
+    expect(panel).toMatch(/background:\s*transparent/);
+    expect(panel).not.toMatch(/surface-2/);
+    expect(panel).toMatch(/overflow:\s*visible/);
+    expect(panel).toMatch(/border:\s*0/);
+    const list = /^\.sn-chapters__list\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(list).not.toMatch(/max-height/);
+    expect(list).not.toMatch(/overflow/);
+    expect(list).not.toMatch(/overscroll-behavior/);
+    expect(list).not.toMatch(/border/);
+  });
+
+  it("uses a pale current-row background, purple only for current time/remaining, and one faint separator", () => {
+    expect(css).toMatch(
+      /\.sn-chapters__item:nth-child\(odd\),\s*\.sn-chapters__item:nth-child\(even\)\s*\{\s*background:\s*transparent;/
+    );
+    const current = /^\.sn-chapters__item\.is-current\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(current).toMatch(/background:\s*color-mix\(in srgb, var\(--brand\) 10%, transparent\)/);
+    expect(current).not.toMatch(/(^|;)\s*color:|font-weight/);
+    expect(css).toMatch(
+      /\.sn-chapters__item\.is-current \.sn-chapters__time,\s*\.sn-chapters__item\.is-current \.sn-chapters__duration\s*\{\s*color:\s*var\(--brand-strong\);/
+    );
+    expect(css).not.toMatch(/\.sn-chapters__item\.is-current \.sn-chapters__title/);
+    const time = /^\.sn-chapters__time\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(time).toMatch(/color:\s*var\(--muted-soft\)/);
+    const item = /^\.sn-chapters__item\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(item).toMatch(/grid-template-columns:\s*54px minmax\(0, 1fr\) auto/);
+    expect(item).toMatch(/border-radius:\s*0/);
+    expect(item).toMatch(/border-bottom:\s*1px solid color-mix\(in srgb, var\(--border\) 30%, transparent\)/);
+  });
+
+  it("leaves the duration cell blank when the last chapter has no calculable length", () => {
+    const html = renderChaptersHtml({
+      chapters: [
+        { startSec: 0, title: "Intro" },
+        { startSec: 90, title: "Main" },
+        { startSec: 150, title: "Outro" },
+      ],
+    });
+    expect(html).toContain('class="sn-chapters__duration" data-chapter-duration></span>');
+    expect(html).not.toContain('data-chapter-duration>—</span>');
   });
 
   it("scopes 44x44 / 8px / safe-area / 2x2 wrap to the episode-action foot at 480px", () => {

@@ -636,8 +636,9 @@ main .card.card--fill,
 .date-label__num {
   /* Match the「播客」count numeral: body/UI face, not the condensed date face. */
   font-family: inherit;
-  /* Display numerals sit optically smaller than CJK; bump to match「月」. */
-  font-size: 1.12em;
+  /* Slightly smaller than「月」, with a subtle CSS gap instead of a text space. */
+  font-size: 0.95em;
+  margin-right: 0.08em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1402,35 +1403,146 @@ html.list-card-borders .fav-row {
   background: color-mix(in srgb, var(--accent, #4c8bf5) 18%, var(--surface-2, var(--card)));
   color: var(--text);
 }
+.sub-group-manage {
+  width: 34px;
+  height: 34px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+}
+.sub-group-manage:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.sub-group-overflow { position: relative; }
+.sub-group-overflow__toggle {
+  list-style: none;
+  gap: 4px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+.sub-group-overflow__toggle::-webkit-details-marker { display: none; }
+.sub-group-overflow__toggle::after {
+  content: "▾";
+  font-size: 0.7em;
+  line-height: 1;
+}
+.sub-group-overflow[open] > .sub-group-overflow__toggle::after {
+  transform: rotate(180deg);
+}
+.sub-group-overflow__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  min-width: 140px;
+  max-width: min(260px, 72vw);
+  max-height: min(300px, 50vh);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-2);
+}
+.sub-group-overflow__menu .chip-btn {
+  width: 100%;
+  height: 32px;
+  justify-content: flex-start;
+  border-color: transparent;
+}
+.sub-group-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sub-group-manager__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+}
+.sub-group-manager__row:last-child { border-bottom: 0; }
+.sub-group-manager__label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sub-group-manager__name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.sub-group-manager__count { font-size: 0.74rem; }
+.sub-group-manager__actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.sub-group-manager__actions .btn {
+  min-height: 30px;
+  padding: 4px 10px;
+}
 .sub-grid.is-large {
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   gap: 12px;
 }
 .sub-grid.is-large .sub-card {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding: 10px;
-  min-height: 0;
-}
-.sub-grid.is-large .sub-card__cover {
+  display: block;
+  position: relative;
   width: 100%;
   height: auto;
-  aspect-ratio: 1 / 1;
-  border-radius: 12px;
+  /* Square box that also gives CSS Grid a definite row height. */
+  padding: 0;
+  padding-top: 100%;
+  min-height: 0;
+  background: transparent;
+  border-radius: var(--cover-radius);
 }
-.sub-grid.is-large .sub-card__body {
-  gap: 4px;
+.sub-grid.is-large .sub-card__cover {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--cover-radius);
 }
-.sub-grid.is-large .sub-card__title {
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  white-space: normal;
-}
+.sub-grid.is-large .sub-card__body { display: none; }
 .sub-grid.is-large .sub-card .more-wrap {
-  align-self: flex-end;
-  margin-top: -28px;
-  margin-right: 2px;
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  margin: 0;
+  z-index: 2;
+}
+.sub-grid.is-large .sub-card .more-wrap > .icon-btn {
+  background: color-mix(in srgb, var(--canvas) 72%, transparent);
+  color: var(--text);
+  backdrop-filter: blur(4px);
+}
+@media (hover: hover) and (pointer: fine) {
+  .sub-grid.is-large .sub-card .more-wrap {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+  }
+  .sub-grid.is-large .sub-card:hover .more-wrap,
+  .sub-grid.is-large .sub-card:focus-within .more-wrap,
+  .sub-grid.is-large .sub-card .more-wrap.open,
+  .sub-grid.is-large .sub-card .more-wrap.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .sub-grid.is-large .sub-card.select-mode .sel-box {
   position: absolute;
@@ -1631,7 +1743,7 @@ html.list-card-borders .fav-row {
   transform: translateX(14px);
 }
 .switch:focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid color-mix(in srgb, var(--brand) 50%, transparent);
   outline-offset: 2px;
 }
 .switch-field:has(.switch:checked) .switch-field__label {
@@ -2294,7 +2406,7 @@ html.list-card-borders .fav-row {
 /* ---------- show note ---------- */
 .sn-frame { display: flex; flex-direction: column; min-height: 0; max-height: inherit; }
 /* No rule under the title: the skip/chapters cards already frame themselves. */
-.sn-head { padding: 16px 18px 8px; }
+.sn-head { flex: 0 0 auto; padding: 16px 18px 8px; }
 .sn-meta {
   display: flex;
   flex-wrap: wrap;
@@ -2316,16 +2428,18 @@ html.list-card-borders .fav-row {
 }
 .sn-title { font-size: 1.1rem; font-weight: 700; line-height: 1.35; }
 .sn-chapters {
+  /* A flex child must not be squeezed by the long note body next to it. */
+  flex: 0 0 auto;
   margin: 0 18px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2, var(--card));
-  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 .sn-chapters__summary {
   cursor: pointer;
   list-style: none;
-  padding: 10px 12px;
+  padding: 10px 0;
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--text);
@@ -2345,24 +2459,36 @@ html.list-card-borders .fav-row {
 .sn-chapters__list {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--border);
-  max-height: 240px;
-  overflow: auto;
 }
 .sn-chapters__item {
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
   gap: 10px;
-  align-items: baseline;
+  align-items: center;
   width: 100%;
   text-align: left;
-  padding: 9px 12px;
+  padding: 9px 4px;
   border: 0;
-  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 30%, transparent);
   background: transparent;
   color: var(--text);
   font: inherit;
   cursor: pointer;
+}
+/* The chapter list is a read-only directory: never show injected action/icon slots. */
+.sn-chapters__item::before,
+.sn-chapters__item::after {
+  content: none !important;
+}
+.sn-chapters__item .ico,
+.sn-chapters__item [data-icon],
+.sn-chapters__item svg {
+  display: none !important;
+}
+.sn-chapters__item:nth-child(odd),
+.sn-chapters__item:nth-child(even) {
+  background: transparent;
 }
 .sn-chapters__item:last-child { border-bottom: 0; }
 .sn-chapters__item:hover,
@@ -2370,15 +2496,40 @@ html.list-card-borders .fav-row {
   background: var(--hover, rgba(127, 127, 127, 0.08));
   outline: none;
 }
+.sn-chapters__item.is-current {
+  background: color-mix(in srgb, var(--brand) 10%, transparent);
+}
+.sn-chapters__item.is-current .sn-chapters__time,
+.sn-chapters__item.is-current .sn-chapters__duration {
+  color: var(--brand-strong);
+}
 .sn-chapters__time {
   font-variant-numeric: tabular-nums;
-  font-size: 0.78rem;
-  color: var(--play, var(--accent));
+  font-size: 0.74rem;
+  line-height: 1.2;
+  color: var(--muted-soft);
   font-weight: 600;
+  white-space: nowrap;
 }
 .sn-chapters__title {
   font-size: 0.86rem;
   line-height: 1.35;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.sn-chapters__duration {
+  min-width: 38px;
+  text-align: right;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--muted-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 /* In-body timeline clocks (linkified after sanitize). */
 .sn-body .sn-time {

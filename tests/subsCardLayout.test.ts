@@ -40,6 +40,31 @@ describe("subscription directory cards", () => {
     expect(css).toMatch(/\.sub-group-chip/);
   });
 
+  it("shows only square covers in large layout with the compact-card cover radius", () => {
+    const largeCard = /\.sub-grid\.is-large \.sub-card\s*\{([^}]*)\}/.exec(css)?.[1] || "";
+    expect(largeCard).toMatch(/padding:\s*0/);
+    expect(largeCard).toMatch(/background:\s*transparent/);
+    expect(largeCard).toMatch(/display:\s*block/);
+    expect(largeCard).toMatch(/padding-top:\s*100%/);
+    const largeCover = /\.sub-grid\.is-large \.sub-card__cover\s*\{([^}]*)\}/.exec(css)?.[1] || "";
+    expect(largeCover).toMatch(/position:\s*absolute/);
+    expect(largeCover).toMatch(/inset:\s*0/);
+    expect(largeCover).toMatch(/height:\s*100%/);
+    expect(largeCover).toMatch(/border-radius:\s*var\(--cover-radius\)/);
+    const largeBody = /\.sub-grid\.is-large \.sub-card__body\s*\{([^}]*)\}/.exec(css)?.[1] || "";
+    expect(largeBody).toMatch(/display:\s*none/);
+    const largeMore = /\.sub-grid\.is-large \.sub-card \.more-wrap\s*\{([^}]*)\}/.exec(css)?.[1] || "";
+    expect(largeMore).toMatch(/position:\s*absolute/);
+    expect(largeMore).toMatch(/right:\s*4px/);
+    expect(largeMore).toMatch(/bottom:\s*4px/);
+    expect(css).toMatch(/@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/);
+    expect(css).toMatch(
+      /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*\{[\s\S]*\.sub-grid\.is-large \.sub-card \.more-wrap\s*\{[^}]*opacity:\s*0/s
+    );
+    expect(css).toMatch(/\.sub-grid\.is-large \.sub-card:hover \.more-wrap/);
+    expect(css).toMatch(/\.sub-grid\.is-large \.sub-card:focus-within \.more-wrap/);
+  });
+
   it("uses a compact one-row card layout on desktop and single column on phones", () => {
     expect(css).toMatch(/\.sub-card\s*\{[^}]*align-items:\s*center/s);
     expect(css).toMatch(/\.sub-card__title\s*\{[^}]*-webkit-line-clamp:\s*1/s);

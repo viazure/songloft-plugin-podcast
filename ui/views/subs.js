@@ -2,7 +2,7 @@
 
 import { $, escapeHtml, setHidden } from "../lib/dom.js";
 import { matchesQuery, colorFromString, absoluteCoverUrl } from "../lib/format.js";
-import { getData } from "../lib/store.js";
+import { getData, patch } from "../lib/store.js";
 import { moreMenuHtml, bindCoverFallbacks } from "../lib/rows.js";
 import { reloadSubs, notify } from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
@@ -23,10 +23,11 @@ import {
 } from "../lib/feedRefresh.js";
 import { openModal, uiConfirm, togglePopover, closePopovers } from "../lib/modal.js";
 import { closeAddSubForm, resetOpmlImport } from "../lib/addSubForm.js";
-import { setButtonIcon } from "../lib/icons.js";
+import { icon, setButtonIcon } from "../lib/icons.js";
 import {
   UNGROUPED_FILTER,
   collectGroupNames,
+  countUngrouped,
   filterSubsByGroup,
   groupFilterChipsHtml,
 } from "../lib/subGroups.js";
@@ -66,7 +67,26 @@ export function applySubsLayoutSetting(raw) {
 function paintSubsGroupChips(all) {
   const mount = $("subsGroupChips");
   if (!mount) return;
-  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml);
+  const groups = collectGroupNames(all);
+  if (!groups.length) {
+    subGroupFilter = "";
+    mount.hidden = true;
+    mount.innerHTML = "";
+    return;
+  }
+  if (
+    subGroupFilter &&
+    subGroupFilter !== UNGROUPED_FILTER &&
+    !groups.includes(subGroupFilter)
+  ) {
+    subGroupFilter = "";
+  }
+  if (subGroupFilter === UNGROUPED_FILTER && !countUngrouped(all)) {
+    subGroupFilter = "";
+  }
+  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml, {
+    manageIconHtml: icon("folder", 15),
+  });
   if (!html) {
     mount.hidden = true;
     mount.innerHTML = "";
@@ -81,6 +101,12 @@ function paintSubsGroupChips(all) {
       renderSubs();
     });
   });
+  const manage = mount.querySelector("[data-group-manage]");
+  if (manage) {
+    manage.addEventListener("click", () => {
+      void openManageGroupsSheet();
+    });
+  }
 }
 
 async function openSetGroupModal(sub) {
@@ -159,13 +185,239 @@ async function openSetGroupModal(sub) {
   });
 }
 
+function subscriptionIdsInGroup(name) {
+  return (getData().subs || [])
+    .filter((s) => s && typeof s.group === "string" && s.group.trim() === name)
+    .map((s) => s.id);
+}
+
+async function openRenameGroupDialog(oldName) {
+  const body = document.createElement("div");
+  body.className = "sub-group-form";
+  body.innerHTML =
+    `<label class="muted" for="subGroupRenameInput">新的分组名称</label>` +
+    `<input id="subGroupRenameInput" type="text" maxlength="40" value="${escapeHtml(
+      oldName
+    )}" autocomplete="off" />`;
+  const input = body.querySelector("#subGroupRenameInput");
+  await openModal({
+    title: `重命名分组 · ${oldName}`,
+    body,
+    size: "compact",
+    actions: [
+      { label: "取消", kind: "ghost", value: false, close: true },
+      {
+        label: "保存",
+        kind: "primary",
+        value: true,
+        onClick: async () => {
+          const name = String((input && input.value) || "").trim();
+          if (!name) {
+            notify("分组名称不能为空", "warn");
+            return true;
+          }
+          if (name === oldName) return false;
+          const ids = subscriptionIdsInGroup(oldName);
+          if (!ids.length) {
+            notify("这个分组已经没有频道", "muted");
+            return false;
+          }
+          try {
+            const r = await api.moveSubscriptionsToGroup(ids, name);
+            if (!r || !r.ok) {
+              notify((r && r.error) || "重命名失败", "err");
+              return true;
+            }
+            const saved =
+              typeof r.group === "string" && r.group.trim() ? r.group.trim() : name;
+            if (subGroupFilter === oldName) subGroupFilter = saved;
+            notify(
+              saved === oldName
+                ? `分组名称未变化`
+                : `已重命名为「${saved}」`,
+              "ok"
+            );
+            await reloadSubs();
+            renderSubs();
+            return false;
+          } catch (e) {
+            notify(String((e && e.message) || e), "err");
+            return true;
+          }
+        },
+      },
+    ],
+  });
+  await openManageGroupsSheet();
+}
+
+async function openDeleteGroupConfirm(name) {
+  const ids = subscriptionIdsInGroup(name);
+  if (!ids.length) {
+    await reloadSubs();
+    renderSubs();
+    if (collectGroupNames(getData().subs || []).length) await openManageGroupsSheet();
+    return;
+  }
+  const ok = await uiConfirm({
+    title: "删除分组",
+    message: `删除分组「${name}」？组内 ${ids.length} 个频道会变为未分组，订阅不会被取消。`,
+    okText: "删除分组",
+    danger: true,
+  });
+  if (ok) {
+    try {
+      const r = await api.moveSubscriptionsToGroup(ids, null);
+      if (!r || !r.ok) {
+        notify((r && r.error) || "删除分组失败", "err");
+      } else {
+        if (subGroupFilter === name) subGroupFilter = "";
+        notify(`已删除分组「${name}」，频道保留为未分组`, "ok");
+        await reloadSubs();
+        renderSubs();
+      }
+    } catch (e) {
+      notify(String((e && e.message) || e), "err");
+    }
+  }
+  if (collectGroupNames(getData().subs || []).length) await openManageGroupsSheet();
+}
+
+/** Bottom sheet: rename or delete existing groups. Groups are just labels on channels. */
+async function openManageGroupsSheet() {
+  const subs = getData().subs || [];
+  const groups = collectGroupNames(subs);
+  const body = document.createElement("div");
+  body.className = "sub-group-manager";
+  if (!groups.length) {
+    body.innerHTML =
+      '<p class="muted">还没有分组。可以在频道的「更多」里用「设置分组」创建。</p>';
+  } else {
+    body.innerHTML = groups
+      .map((name) => {
+        const count = subs.filter(
+          (s) => s && typeof s.group === "string" && s.group.trim() === name
+        ).length;
+        return (
+          `<div class="sub-group-manager__row">` +
+          `<div class="sub-group-manager__label">` +
+          `<span class="sub-group-manager__name">${escapeHtml(name)}</span>` +
+          `<span class="sub-group-manager__count muted">${count} 个频道</span>` +
+          `</div>` +
+          `<div class="sub-group-manager__actions">` +
+          `<button type="button" class="btn btn--ghost btn--sm" data-group-rename="${escapeHtml(
+            name
+          )}">重命名</button>` +
+          `<button type="button" class="btn btn--ghost btn--sm danger-text" data-group-delete="${escapeHtml(
+            name
+          )}">删除</button>` +
+          `</div>` +
+          `</div>`
+        );
+      })
+      .join("");
+  }
+  body.querySelectorAll("[data-group-rename]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.getAttribute("data-group-rename") || "";
+      if (name) void openRenameGroupDialog(name);
+    });
+  });
+  body.querySelectorAll("[data-group-delete]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.getAttribute("data-group-delete") || "";
+      if (name) void openDeleteGroupConfirm(name);
+    });
+  });
+  await openModal({
+    title: "管理分组",
+    body,
+    size: "wide",
+    actions: [{ label: "关闭", kind: "ghost", close: true }],
+  });
+}
+
+async function openMoveSelectedToGroupModal() {
+  const ids = Array.from(selectState.keys);
+  if (!ids.length) return;
+  const all = getData().subs || [];
+  const known = collectGroupNames(all);
+  const body = document.createElement("div");
+  body.className = "sub-group-form";
+  const hints =
+    known.length > 0
+      ? `<div class="sub-group-form__hints">` +
+        known
+          .map(
+            (g) =>
+              `<button type="button" class="chip-btn sub-group-form__hint" data-pick-group="${escapeHtml(
+                g
+              )}">${escapeHtml(g)}</button>`
+          )
+          .join("") +
+        `</div>`
+      : `<p class="muted">还没有分组。输入新名称即可创建。</p>`;
+  body.innerHTML =
+    `<label class="muted" for="subGroupMoveInput">分组名称（留空移到未分组）</label>` +
+    `<input id="subGroupMoveInput" type="text" maxlength="40" placeholder="例如：科技 / 闲谈" autocomplete="off" />` +
+    hints;
+  const input = body.querySelector("#subGroupMoveInput");
+  body.querySelectorAll("[data-pick-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (input) input.value = btn.getAttribute("data-pick-group") || "";
+      if (input) input.focus();
+    });
+  });
+  await openModal({
+    title: `移到分组 · ${ids.length} 个频道`,
+    body,
+    size: "compact",
+    actions: [
+      { label: "取消", kind: "ghost", value: false, close: true },
+      {
+        label: "移动",
+        kind: "primary",
+        value: true,
+        onClick: async () => {
+          const name = String((input && input.value) || "").trim();
+          try {
+            const r = await api.moveSubscriptionsToGroup(ids, name || null);
+            if (!r || !r.ok) {
+              notify((r && r.error) || "移到分组失败", "err");
+              return true;
+            }
+            const saved =
+              typeof r.group === "string" && r.group.trim() ? r.group.trim() : null;
+            notify(
+              saved
+                ? `已将 ${ids.length} 个频道移到「${saved}」`
+                : `已清除 ${ids.length} 个频道的分组`,
+              "ok"
+            );
+            selectState.keys.clear();
+            setSubsSelectMode(false);
+            await reloadSubs();
+            renderSubs();
+            return false;
+          } catch (e) {
+            notify(String((e && e.message) || e), "err");
+            return true;
+          }
+        },
+      },
+    ],
+  });
+}
+
 function syncSubsSelectUi() {
   const bar = $("subsSelectBar");
   const del = $("btnSubsDeleteSelected");
+  const move = $("btnSubsMoveGroup");
   const count = $("subsSelectCount");
   const toggle = $("btnSubsSelect");
   setHidden(bar, !selectState.mode);
   if (del) del.disabled = selectState.keys.size === 0;
+  if (move) move.disabled = selectState.keys.size === 0;
   if (count) {
     count.textContent = selectState.mode
       ? selectState.keys.size
@@ -523,6 +775,7 @@ export function bindSubsToolbar() {
           subsLayout = r.subsLayout;
           syncSubsLayoutUi();
         }
+        patch({ settings: { ...(getData().settings || {}), subsLayout } });
       } catch (e) {
         subsLayout = prev;
         syncSubsLayoutUi();
@@ -568,6 +821,13 @@ export function bindSubsToolbar() {
       } finally {
         syncSubsSelectUi();
       }
+    });
+  }
+  const moveSelected = $("btnSubsMoveGroup");
+  if (moveSelected) {
+    moveSelected.addEventListener("click", () => {
+      if (!selectState.keys.size) return;
+      void openMoveSelectedToGroupModal();
     });
   }
 

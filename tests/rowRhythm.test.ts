@@ -54,11 +54,15 @@ describe("uniform fixed-height centered cards", () => {
   });
 
   it("uses the body/UI font for the month numeral in date headers", () => {
+    const recentSrc = fs.readFileSync(path.join(process.cwd(), "ui/views/recent.js"), "utf8");
     const month = rule(".date-label__month");
     expect(month).toMatch(/font-family:\s*inherit/);
     const num = rule(".date-label__num");
     expect(num).toMatch(/font-family:\s*inherit/);
+    expect(num).toMatch(/font-size:\s*0\.95em/);
+    expect(num).toMatch(/margin-right:\s*0\.08em/);
     expect(num).not.toMatch(/var\(--date-num-font\)/);
+    expect(recentSrc).toContain("</span>月</span>");
     // The day numeral keeps the condensed display face.
     expect(rule(".date-label__day")).toMatch(/font-family:\s*var\(--date-num-font\)/);
   });

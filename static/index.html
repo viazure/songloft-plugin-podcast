@@ -159,6 +159,7 @@
           <div id="subsGroupChips" class="sub-group-chips-mount" hidden></div>
           <div id="subsSelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnSubsDeleteSelected" disabled>删除所选</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="btnSubsMoveGroup" disabled>移到分组</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btnSubsSelectCancel">取消</button>
             <span id="subsSelectCount" class="muted"></span>
           </div>
@@ -242,7 +243,7 @@
 
         <div class="card settings-card">
           <div class="card__head">
-            <div class="card__head-main"><h2>「播客」列表</h2></div>
+            <div class="card__head-main"><h2>「播客」列表行为</h2></div>
           </div>
           <label class="switch-card" for="removeFinishedFromQueue">
             <input id="removeFinishedFromQueue" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
@@ -262,6 +263,13 @@
             <span class="switch-card__text">
               <span class="switch-card__label">卡片边框</span>
               <span class="switch-card__hint muted">给单集、队列和收藏的每张卡片加一圈淡边框，不加分隔线。默认关闭。</span>
+            </span>
+          </label>
+          <label class="switch-card" for="showChapters">
+            <input id="showChapters" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
+            <span class="switch-card__text">
+              <span class="switch-card__label">显示章节列表</span>
+              <span class="switch-card__hint muted">在单集详情里显示可折叠的章节列表；关闭后隐藏这个列表。</span>
             </span>
           </label>
         </div>

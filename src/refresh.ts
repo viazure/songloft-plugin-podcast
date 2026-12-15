@@ -857,6 +857,48 @@ export async function updateSubscriptionGroup(
   });
 }
 
+/**
+ * Move several subscriptions to one group in a single store mutation.
+ * `null` clears their group labels. Unknown ids are ignored.
+ */
+export async function updateSubscriptionGroups(
+  ids: string[],
+  group: string | null
+): Promise<
+  | { ok: true; updated: number; group: string | null }
+  | { ok: false; reason: string }
+> {
+  return runStoreMutation(async () => {
+    const unique = Array.from(
+      new Set(
+        (Array.isArray(ids) ? ids : [])
+          .map((id) => String(id == null ? "" : id).trim())
+          .filter(Boolean)
+      )
+    );
+    if (!unique.length) return { ok: false, reason: "需要频道" };
+    const nextGroup = normalizeGroupName(group);
+    let updated = 0;
+    for (const id of unique) {
+      const sub = await getSubscription(id);
+      if (!sub) continue;
+      if ((sub.group || null) === nextGroup) continue;
+      await upsertSubscription({
+        ...sub,
+        group: nextGroup,
+        updatedAt: Date.now(),
+      });
+      updated += 1;
+    }
+    if (nextGroup) {
+      await appendLog("info", `已将 ${updated} 个频道移到「${nextGroup}」`);
+    } else if (updated > 0) {
+      await appendLog("info", `已清除 ${updated} 个频道的分组`);
+    }
+    return { ok: true, updated, group: nextGroup };
+  });
+}
+
 async function deleteSubscriptionUnlocked(id: string): Promise<{
   ok: boolean;
   reason?: string;

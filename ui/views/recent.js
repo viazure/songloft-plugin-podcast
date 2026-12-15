@@ -200,7 +200,7 @@ function dateLabelHtmlFromKey(label) {
     ? escapeHtml(label || "未知日期")
     : `<span class="date-label__day">${escapeHtml(m[1])}</span>` +
       `<span class="date-label__sep" aria-hidden="true">/</span>` +
-      `<span class="date-label__month"><span class="date-label__num">${escapeHtml(m[2])}</span> 月</span>`;
+      `<span class="date-label__month"><span class="date-label__num">${escapeHtml(m[2])}</span>月</span>`;
   const aria = !m
     ? escapeHtml(label || "未知日期")
     : `${escapeHtml(m[1])} 日 ${escapeHtml(m[2])} 月`;
@@ -298,7 +298,7 @@ async function openDateGroupBatchModal(groupEl) {
   await openModal({
     title: `加入「播客」列表 · ${titleText}`,
     body,
-    size: "sheet",
+    size: "wide",
     actions: [
       { label: "取消", kind: "ghost", value: false, close: true },
       {
