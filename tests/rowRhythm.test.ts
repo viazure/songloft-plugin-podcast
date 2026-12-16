@@ -53,6 +53,22 @@ describe("uniform fixed-height centered cards", () => {
     );
   });
 
+  it("pulls the next borderless row up only while the desktop playlist is collapsed", () => {
+    const pull =
+      /html:not\(\.list-card-borders\) \.layout\.queue-hidden #tab-recent \.ep-row \+ \.ep-row,\s*html:not\(\.list-card-borders\) \.layout\.queue-hidden #tab-history \.ep-row \+ \.ep-row\s*\{([^}]*)\}/.exec(
+        css
+      );
+    expect(pull?.[1]).toMatch(/margin-top:\s*-36px/);
+    expect(css).not.toMatch(
+      /html\.list-card-borders[^{]*\.ep-row \+ \.ep-row\s*\{[^}]*margin-top:\s*-/
+    );
+    expect(css).not.toMatch(/#tab-favorites[^{]*\.ep-row \+ \.ep-row\s*\{[^}]*margin-top:\s*-36px/);
+
+    const card = rule(".ep-row:not(.q-row)");
+    expect(card).toMatch(/height:\s*calc\(/);
+    expect(rule(".ep-list, .q-list, .fav-list")).toMatch(/gap:\s*var\(--row-gap\)/);
+  });
+
   it("uses the body/UI font for the month numeral in date headers", () => {
     const recentSrc = fs.readFileSync(path.join(process.cwd(), "ui/views/recent.js"), "utf8");
     const month = rule(".date-label__month");

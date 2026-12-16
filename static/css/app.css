@@ -1131,6 +1131,14 @@ html.list-card-borders .fav-row {
   align-self: center;
 }
 
+/* Borderless + desktop playlist collapsed: pull the next episode closer.
+   Flex gap stays. Bordered cards, expanded playlist, and mobile stay unchanged.
+   Same date-group siblings only: a date label sits between groups. */
+html:not(.list-card-borders) .layout.queue-hidden #tab-recent .ep-row + .ep-row,
+html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row {
+  margin-top: -36px;
+}
+
 /* ---------- more menu (popover) ---------- */
 .more-wrap { position: relative; display: inline-block; }
 .more-menu {
