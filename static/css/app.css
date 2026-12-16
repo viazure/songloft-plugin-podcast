@@ -75,7 +75,7 @@
   --cover-radius: var(--radius-xs);
   --action-radius: var(--radius-sm);
 
-  --row-pad: 15px;
+  --row-pad: 12px;
   --row-gap: 9px;
   --cover-size: 58px;
   --action-size: 33px;
@@ -2723,7 +2723,7 @@ input.skip-edit__field {
   :root {
     --cover-size: 48px;
     --cover-radius: var(--radius-xs);
-    --row-pad: 12px;
+    --row-pad: 10px;
     --row-gap: 8px;
     --action-size: 34px;
   }
