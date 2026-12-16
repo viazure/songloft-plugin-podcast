@@ -84,6 +84,9 @@ function preferEpisode<T extends EpisodeSummary>(incoming: T, existing: T | unde
     description: incoming.description || existing.description,
     // Keep previously parsed chapters when this refresh has none.
     chapters: incomingChapters || existingChapters || undefined,
+    // Keep a previously persisted chapters JSON URL so a later pass can still
+    // backfill remote chapters (same spirit as keeping old chapters).
+    chaptersUrl: incoming.chaptersUrl || existing.chaptersUrl || undefined,
   };
 }
 

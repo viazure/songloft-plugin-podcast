@@ -8,7 +8,16 @@ import { mergeEpisodeIndex } from "./episodeIndex";
 import { episodeAliasKeys, episodeKey, retainedRangeText } from "./historyCap";
 import { enrichEpisodeDurations } from "./audioDuration";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
-import { fetchRss, type RssEpisode, type RssChannel } from "./rss";
+import {
+  CHAPTERS_JSON_TIMEOUT_MS,
+  enrichEpisodeChaptersFromUrls,
+  extractShowNoteTimestamps,
+  fetchRss,
+  mergeEpisodeChapters,
+  type RssChapter,
+  type RssEpisode,
+  type RssChannel,
+} from "./rss";
 import {
   appendLog,
   clampMaxEpisodes,
@@ -241,6 +250,13 @@ function toSummaries(feedId: string, feedUrl: string, eps: RssEpisode[]): Episod
     if (Array.isArray(ep.chapters) && ep.chapters.length) {
       summary.chapters = ep.chapters;
     }
+    // Persist the Podcasting 2.0 chapters JSON URL so later passes (including
+    // a 304 backfill) can still fetch remote chapters for chapter-less episodes.
+    const chaptersUrl =
+      typeof ep.chaptersUrl === "string" ? ep.chaptersUrl.trim() : "";
+    if (chaptersUrl && /^https?:\/\//i.test(chaptersUrl)) {
+      summary.chaptersUrl = chaptersUrl;
+    }
     return summary;
   });
 }
@@ -399,6 +415,115 @@ function rssFetchOpts(deps: RefreshDeps): { timeoutMs?: number; delay?: (ms: num
   return opts;
 }
 
+/* ---------- 304 chapter backfill (local index heal, no feed XML) ---------- */
+
+/**
+ * Same display threshold as the UI chapter panel (`chaptersForShowNote`):
+ * fewer than 2 usable entries reads as「没有章节」.
+ */
+function hasUsableChapters(ep: EpisodeSummary): boolean {
+  return Array.isArray(ep.chapters) && ep.chapters.length >= 2;
+}
+
+/** Remote chapters JSON fetches per 304 backfill pass (best-effort, bounded). */
+export const CHAPTERS_BACKFILL_REMOTE_LIMIT = 20;
+/** Parallel remote chapters fetches during a 304 backfill. */
+export const CHAPTERS_BACKFILL_CONCURRENCY = 2;
+
+/** View a stored EpisodeSummary as an RssEpisode so chapter helpers accept it. */
+function toRssEpisodeLike(ep: EpisodeSummary): RssEpisode {
+  return {
+    title: ep.title,
+    guid: ep.guid,
+    pubDate: ep.pubDate,
+    pubDateMs: ep.pubDateMs,
+    durationSec: ep.durationSec,
+    coverUrl: ep.coverUrl,
+    enclosure: { url: ep.enclosureUrl || "", type: "audio/mpeg" },
+    description: ep.description ?? null,
+    ...(Array.isArray(ep.chapters) && ep.chapters.length ? { chapters: ep.chapters } : {}),
+    ...(ep.chaptersUrl ? { chaptersUrl: ep.chaptersUrl } : {}),
+  };
+}
+
+/**
+ * Backfill chapters into the stored episode index without feed XML.
+ *
+ * When the source keeps answering 304, previously-stored episodes that never
+ * got chapters (older installs, enrich-limit truncation, sparse shownotes)
+ * would stay chapter-less forever. Two sources, both offline-first / bounded:
+ *
+ *  1. Show-note timestamps re-derived from the already-stored description
+ *     (pure local parse, no network, respects the 6000-char truncation).
+ *  2. Podcasting 2.0 chapters JSON via the persisted `chaptersUrl`, bounded by
+ *     {@link CHAPTERS_BACKFILL_REMOTE_LIMIT} / concurrency / the per-URL wait
+ *     budget so a dead chapters host cannot stall the refresh. Failures keep
+ *     existing data and are retried on a later pass.
+ *
+ * Episodes that already have ≥2 chapters are never touched (merge keeps the
+ * old list when nothing better parses, same rule as the normal merge path).
+ * Returns null when nothing changed.
+ */
+async function backfillLocalEpisodeChapters(
+  sub: Subscription,
+  deps: RefreshDeps
+): Promise<{ episodes: EpisodeSummary[]; filled: number } | null> {
+  const episodes = Array.isArray(sub.episodes) ? sub.episodes : [];
+  if (!episodes.length || !episodes.some((ep) => !hasUsableChapters(ep))) return null;
+
+  let changed = false;
+  let next = episodes.map((ep) => {
+    if (hasUsableChapters(ep)) return ep;
+    const note = typeof ep.description === "string" ? ep.description : "";
+    if (!note.trim()) return ep;
+    const extracted = extractShowNoteTimestamps(note);
+    if (!extracted || extracted.length < 2) return ep;
+    const merged = mergeEpisodeChapters(extracted, ep.chapters);
+    if (!merged || merged.length < 2) return ep;
+    changed = true;
+    return { ...ep, chapters: merged };
+  });
+
+  const remoteTargets = next.filter((ep) => !hasUsableChapters(ep) && !!ep.chaptersUrl);
+  if (remoteTargets.length) {
+    const enriched = await enrichEpisodeChaptersFromUrls(
+      remoteTargets.map(toRssEpisodeLike),
+      {
+        fetchImpl: deps.fetchImpl || fetch,
+        delay: deps.fetchDelay,
+        limit: CHAPTERS_BACKFILL_REMOTE_LIMIT,
+        concurrency: CHAPTERS_BACKFILL_CONCURRENCY,
+        timeoutMs: Math.min(
+          typeof deps.fetchTimeoutMs === "number" && deps.fetchTimeoutMs > 0
+            ? deps.fetchTimeoutMs
+            : CHAPTERS_JSON_TIMEOUT_MS,
+          CHAPTERS_JSON_TIMEOUT_MS
+        ),
+      }
+    );
+    const remoteChapters = new Map<EpisodeSummary, RssChapter[]>();
+    enriched.forEach((candidate, i) => {
+      const chapters = candidate.chapters;
+      if (Array.isArray(chapters) && chapters.length >= 2) {
+        remoteChapters.set(remoteTargets[i], chapters);
+      }
+    });
+    if (remoteChapters.size) {
+      next = next.map((ep) => {
+        const chapters = remoteChapters.get(ep);
+        if (!chapters) return ep;
+        changed = true;
+        return { ...ep, chapters };
+      });
+    }
+  }
+
+  if (!changed) return null;
+  const filled = next.filter((ep) => hasUsableChapters(ep)).length -
+    episodes.filter((ep) => hasUsableChapters(ep)).length;
+  return { episodes: next, filled };
+}
+
 export async function refreshSubscription(
   subId: string,
   deps: RefreshDeps = {}
@@ -431,8 +556,14 @@ export async function refreshSubscription(
   }
 
   if (parsed.notModified) {
+    // 304 means the wire copy is unchanged — the only way a stored episode can
+    // still gain chapters is from data we already have locally (description
+    // timestamps) or its persisted chaptersUrl. Best-effort; nothing happens
+    // when every episode already has chapters.
+    const backfilled = await backfillLocalEpisodeChapters(sub, deps);
     const next: Subscription = {
       ...sub,
+      ...(backfilled ? { episodes: backfilled.episodes, episodeCount: backfilled.episodes.length } : {}),
       updatedAt: now,
       lastSuccessAt: now,
       lastError: null,
@@ -440,7 +571,12 @@ export async function refreshSubscription(
       rssLastModified: parsed.lastModified || sub.rssLastModified || null,
     };
     await upsertSubscription(next);
-    await appendLog("info", `「${sub.title}」无更新`);
+    await appendLog(
+      "info",
+      backfilled
+        ? `「${sub.title}」无更新；已补齐 ${backfilled.filled} 集章节`
+        : `「${sub.title}」无更新`
+    );
     return {
       ok: true,
       subscription: next,

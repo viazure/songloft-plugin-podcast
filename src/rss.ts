@@ -555,6 +555,8 @@ export type EnrichChaptersOptions = FetchChaptersJsonOptions & {
 /**
  * For episodes with `chaptersUrl`, fetch remote JSON and merge
  * (remote > existing inline). Same URL is fetched once per call.
+ * When unique URLs exceed `limit`, episodes without usable inline chapters
+ * (fewer than 2 entries) are served first; the rest keeps feed order.
  * Failures leave inline chapters untouched.
  */
 export async function enrichEpisodeChaptersFromUrls(
@@ -574,15 +576,20 @@ export async function enrichEpisodeChaptersFromUrls(
     )
   );
 
-  const urls: string[] = [];
   const seenUrl = new Set<string>();
+  // Chapter-less episodes benefit most from a remote fetch, so their URLs jump
+  // the queue: with more unique URLs than `limit`, feed-order slicing would let
+  // early episodes that already have inline chapters starve the tail.
+  const priorityUrls: string[] = [];
+  const otherUrls: string[] = [];
   for (const ep of episodes) {
     const u = ep && ep.chaptersUrl ? String(ep.chaptersUrl).trim() : "";
     if (!u || seenUrl.has(u)) continue;
     seenUrl.add(u);
-    urls.push(u);
-    if (urls.length >= limit) break;
+    const hasInline = !!(ep.chapters && ep.chapters.length >= 2);
+    (hasInline ? otherUrls : priorityUrls).push(u);
   }
+  const urls = [...priorityUrls, ...otherUrls].slice(0, limit);
   if (!urls.length) return episodes;
 
   const cache = new Map<string, RssChapter[] | undefined>();

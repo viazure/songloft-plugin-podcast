@@ -112,6 +112,12 @@ export interface EpisodeSummary {
   songId?: number;
   /** Inline chapters from Podlove / shownote timestamps (optional). */
   chapters?: EpisodeChapter[];
+  /**
+   * Podcasting 2.0 chapters JSON URL from the feed (optional).
+   * Persisted so a later refresh (incl. a 304 backfill pass) can fetch remote
+   * chapters for episodes whose inline list is missing/too short.
+   */
+  chaptersUrl?: string;
 }
 
 export interface FavoriteEpisode {
@@ -502,6 +508,9 @@ function normalizeEpisode(raw: unknown): EpisodeSummary | null {
   if (typeof o.songId === "number" && Number.isFinite(o.songId)) ep.songId = o.songId;
   const chapters = normalizeChapters(o.chapters);
   if (chapters && chapters.length) ep.chapters = chapters;
+  if (typeof o.chaptersUrl === "string" && /^https?:\/\//i.test(o.chaptersUrl.trim())) {
+    ep.chaptersUrl = o.chaptersUrl.trim();
+  }
   return ep;
 }
 
