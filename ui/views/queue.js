@@ -9,8 +9,9 @@
 import { $, setHidden } from "../lib/dom.js";
 import { icon, setButtonIcon } from "../lib/icons.js";
 import { getData, patch } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml, coverHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
 import { absoluteCoverUrl } from "../lib/format.js";
+import { currentSongId } from "../lib/playback.js";
 import {
   adoptHostPlaybackOrder,
   castQueueToSpeaker,
@@ -100,6 +101,48 @@ function setSelectMode(on) {
   if (!on) selectState.ids.clear();
   syncSelectUi();
   renderQueue();
+}
+
+/**
+ * Push in-memory progress onto already-painted rows without rebuilding them.
+ * `queueListSignature` intentionally ignores progress (avoid cover flash), so
+ * leave/flush writes would otherwise leave the DOM badge stuck on the old value.
+ */
+export function syncQueueProgressFromMemory(box, songs) {
+  if (!box || typeof box.querySelectorAll !== "function") return;
+  const list = Array.isArray(songs) ? songs : [];
+  const byId = new Map();
+  for (const s of list) {
+    if (!s || s.id == null) continue;
+    byId.set(String(s.id), s);
+  }
+  const playingId = currentSongId();
+  box.querySelectorAll("[data-row]").forEach((row) => {
+    const id = row.getAttribute("data-song-id");
+    if (id == null || id === "") return;
+    // Current row: paintRows / live clock own the badge.
+    if (playingId != null && Number(id) === Number(playingId)) return;
+    const s = byId.get(String(id));
+    if (!s) return;
+    const prog = s.progress || null;
+    if (prog) {
+      try {
+        row.setAttribute("data-progress", JSON.stringify(prog));
+      } catch (_) {
+        /* ignore */
+      }
+    } else {
+      row.removeAttribute("data-progress");
+    }
+    const slot = row.querySelector("[data-prog-slot]");
+    if (!slot) return;
+    const dur =
+      (typeof s.duration === "number" && s.duration > 0 ? s.duration : null) ||
+      (typeof s.durationSec === "number" && s.durationSec > 0 ? s.durationSec : null) ||
+      Number(row.getAttribute("data-duration")) ||
+      null;
+    slot.innerHTML = progressBadgeHtml(prog, dur, { showPosition: true });
+  });
 }
 
 /**
@@ -412,6 +455,8 @@ export function renderQueue() {
 
   const sig = queueListSignature(songs, { selectMode: selectState.mode });
   if (box.dataset.renderSig === sig) {
+    // Order/membership unchanged — still refresh progress badges from memory.
+    syncQueueProgressFromMemory(box, songs);
     syncSelectUi();
     return;
   }
@@ -453,6 +498,7 @@ export function renderQueue() {
     applyQueueDom(box, songs);
   }
   box.dataset.renderSig = sig;
+  syncQueueProgressFromMemory(box, songs);
   finishQueuePaint(box, songs);
 }
 

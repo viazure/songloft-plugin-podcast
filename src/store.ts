@@ -112,6 +112,12 @@ export interface EpisodeSummary {
   songId?: number;
   /** Inline chapters from Podlove / shownote timestamps (optional). */
   chapters?: EpisodeChapter[];
+  /**
+   * Podcasting 2.0 chapters JSON URL from the feed (optional).
+   * Persisted so a later refresh (incl. a 304 backfill pass) can fetch remote
+   * chapters for episodes whose inline list is missing/too short.
+   */
+  chaptersUrl?: string;
 }
 
 export interface FavoriteEpisode {
@@ -161,8 +167,23 @@ export interface Subscription {
   skipIntroSec: number;
   /** Treat remaining ≤ this many seconds as finished and seek to the tail. 0 = off. */
   skipOutroSec: number;
+  /** Optional user group label for filtering; null/empty = ungrouped. */
+  group: string | null;
   /** Episode index (window channels <= MAX_AUTO_WINDOW; deep index <= MAX_HISTORY_INDEX). */
   episodes: EpisodeSummary[];
+}
+
+/** Max characters kept for a subscription group label. */
+export const MAX_GROUP_NAME_CHARS = 40;
+
+/** Normalize a group label: trim, collapse spaces, cap length; empty → null. */
+export function normalizeGroupName(raw: unknown): string | null {
+  if (raw == null) return null;
+  const s = String(raw)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return null;
+  return s.length > MAX_GROUP_NAME_CHARS ? s.slice(0, MAX_GROUP_NAME_CHARS) : s;
 }
 
 export function defaultHistoryIndexFields(): {
@@ -187,6 +208,8 @@ export function defaultHistoryIndexFields(): {
   };
 }
 
+export type SubsLayout = "compact" | "large";
+
 export interface PluginSettings {
   maxEpisodes: number;
   /** Persisted id of the fixed host playlist「播客」. */
@@ -202,6 +225,16 @@ export interface PluginSettings {
    * Turning it off means the list only ever shrinks through「移除已听完」.
    */
   removeFinishedFromQueue: boolean;
+  /** Subscription directory layout: compact rows vs large covers. */
+  subsLayout: SubsLayout;
+  /** Optional subtle border around each row card; default off. */
+  listCardBorders: boolean;
+  /** Show the collapsible chapters panel in the episode detail view. */
+  showChapters: boolean;
+}
+
+export function normalizeSubsLayout(raw: unknown, fallback: SubsLayout = "compact"): SubsLayout {
+  return raw === "large" ? "large" : raw === "compact" ? "compact" : fallback;
 }
 
 export interface EpisodeProgress {
@@ -266,6 +299,7 @@ export {
 } from "./progressMath";
 import {
   COMPLETED_NEAR_END_SEC,
+  RESUME_MIN_SEC,
   isEpisodeCompleted,
   effectiveProgress,
 } from "./progressMath";
@@ -273,8 +307,18 @@ export const DEFAULT_PODCAST_PLAYLIST_NAME = "播客";
 
 export const DEFAULT_CAST_ACTION = "play";
 
-/** How incoming positionSec merges with the stored value. */
-export type ProgressWriteMode = "max" | "seek";
+/**
+ * How incoming positionSec merges with the stored value.
+ *
+ * `"latest"` / `"seek"` — accept the newest reported position and let
+ * `completed` follow it (plus an explicit completed flag); this is the default.
+ * A genuine move to a lower position replaces the older bookmark, so replay can
+ * recover from a stale high-water/completed record.
+ *
+ * `"max"` — legacy conservative merge kept for explicit callers. Near-zero
+ * samples never wipe a real bookmark and the old completed flag is sticky.
+ */
+export type ProgressWriteMode = "latest" | "seek" | "max";
 
 export interface SongEpisodeRef {
   feedUrl: string;
@@ -380,6 +424,9 @@ const DEFAULT_SETTINGS: PluginSettings = {
   podcastPlaylistName: DEFAULT_PODCAST_PLAYLIST_NAME,
   castAction: DEFAULT_CAST_ACTION,
   removeFinishedFromQueue: true,
+  subsLayout: "compact",
+  listCardBorders: false,
+  showChapters: true,
 };
 
 function asObject(raw: unknown): Record<string, unknown> {
@@ -461,6 +508,9 @@ function normalizeEpisode(raw: unknown): EpisodeSummary | null {
   if (typeof o.songId === "number" && Number.isFinite(o.songId)) ep.songId = o.songId;
   const chapters = normalizeChapters(o.chapters);
   if (chapters && chapters.length) ep.chapters = chapters;
+  if (typeof o.chaptersUrl === "string" && /^https?:\/\//i.test(o.chaptersUrl.trim())) {
+    ep.chaptersUrl = o.chaptersUrl.trim();
+  }
   return ep;
 }
 
@@ -679,7 +729,7 @@ async function saveHistoryUnlocked(list: HistoryEntry[]): Promise<HistoryEntry[]
  *
  * Repeated plays move the existing entry to the top instead of duplicating it —
  * the list reads as "recently listened", not as a raw event log.
- * positionSec merges with Math.max so a play-start of 0 cannot rewind progress.
+ * positionSec stores the newest reported playhead (may rewind).
  */
 export async function recordHistory(
   input: Partial<HistoryEntry> & { feedUrl: string; guid: string }
@@ -695,16 +745,19 @@ export async function recordHistory(
     const now = Date.now();
     const incomingPos =
       input.positionSec !== undefined ? Math.max(0, Number(input.positionSec) || 0) : null;
-    const positionSec =
-      incomingPos == null
-        ? (existing && existing.positionSec) || 0
-        : Math.max((existing && existing.positionSec) || 0, incomingPos);
+    const existingPos = (existing && existing.positionSec) || 0;
+    const positionSec = incomingPos == null ? existingPos : incomingPos;
     const durationSec =
       input.durationSec !== undefined
         ? input.durationSec
         : (existing && existing.durationSec) || null;
     const completedFlag =
-      input.completed !== undefined ? !!input.completed : (existing && existing.completed) || false;
+      input.completed !== undefined
+        ? !!input.completed
+        : incomingPos != null
+          ? false
+          : (existing && existing.completed) || false;
+    const metadataOnly = input.positionSec === undefined && input.completed === undefined;
 
     let title = preferRealTitle(input.title, existing && existing.title);
     let showTitle = preferShowTitle(input.showTitle, existing && existing.showTitle);
@@ -760,7 +813,9 @@ export async function recordHistory(
       dedupKey,
       playedAt: input.playedAt !== undefined ? input.playedAt : now,
       positionSec,
-      completed: isEpisodeCompleted(positionSec, durationSec, completedFlag),
+      completed: metadataOnly
+        ? existing?.completed === true
+        : isEpisodeCompleted(positionSec, durationSec, completedFlag),
     };
 
     const rest = list.filter((h) => episodeStorageKey(h.feedUrl, h.guid) !== key);
@@ -784,31 +839,46 @@ export async function touchHistoryProgress(
     const list = await loadHistoryUnlocked();
     const key = episodeStorageKey(feedUrl, guid);
     let changed = false;
-    const mode: ProgressWriteMode = patch.mode === "seek" ? "seek" : "max";
+    const mode: ProgressWriteMode =
+      patch.mode === "max" ? "max" : patch.mode === "seek" ? "seek" : "latest";
     const next = list.map((h) => {
       if (episodeStorageKey(h.feedUrl, h.guid) !== key) return h;
       changed = true;
       let positionSec = h.positionSec;
       if (patch.positionSec !== undefined) {
         const incoming = Math.max(0, Number(patch.positionSec) || 0);
-        positionSec = mode === "seek" ? incoming : Math.max(h.positionSec, incoming);
+        if (mode === "max") {
+          if (incoming < RESUME_MIN_SEC && h.positionSec >= RESUME_MIN_SEC) {
+            // Legacy max mode: track-start noise must not wipe a bookmark.
+            positionSec = h.positionSec;
+          } else {
+            positionSec = Math.max(h.positionSec || 0, incoming);
+          }
+        } else {
+          positionSec = incoming;
+        }
       }
       const durationSec = patch.durationSec !== undefined ? patch.durationSec : h.durationSec;
-      // Same rule as upsertProgress: completed:true always wins; an explicit seek /
-      // replay (mode "seek") clears completed unless the new position is near the
-      // end; a max-mode completed:false is ignored, so mid-track flushes cannot
-      // undo「已听完」(including when the duration is unknown).
+      // Same rule as upsertProgress: latest/seek let completed follow the new
+      // position (plus explicit completed:true); only legacy max keeps stickiness.
+      const metadataOnly =
+        mode !== "max" && patch.positionSec === undefined && patch.completed === undefined;
       let completedFlag = h.completed === true;
       if (patch.completed === true) {
         completedFlag = true;
-      } else if (mode === "seek") {
-        completedFlag = patch.completed !== undefined ? !!patch.completed : false;
+      } else if (
+        mode !== "max" &&
+        (patch.positionSec !== undefined || patch.completed === false)
+      ) {
+        completedFlag = false;
       }
       return {
         ...h,
         positionSec,
         durationSec,
-        completed: isEpisodeCompleted(positionSec, durationSec, completedFlag),
+        completed: metadataOnly
+          ? h.completed === true
+          : isEpisodeCompleted(positionSec, durationSec, completedFlag),
       };
     });
     if (changed) await saveHistoryUnlocked(next);
@@ -940,6 +1010,7 @@ function normalizeSub(raw: unknown): Subscription | null {
     historyEarliestConfirmed,
     skipIntroSec: clampSkipSec(o.skipIntroSec, 0),
     skipOutroSec: clampSkipSec(o.skipOutroSec, 0),
+    group: normalizeGroupName(o.group),
     episodes,
   };
 }
@@ -1049,6 +1120,13 @@ export async function loadSettings(): Promise<PluginSettings> {
       castAction,
       // Absent (older installs) keeps the previous behaviour — remove on finish.
       removeFinishedFromQueue: data.removeFinishedFromQueue !== false,
+      subsLayout: normalizeSubsLayout(data.subsLayout, DEFAULT_SETTINGS.subsLayout),
+      // Migrate the short-lived listDividers field without losing a user's choice.
+      listCardBorders:
+        typeof data.listCardBorders === "boolean"
+          ? data.listCardBorders === true
+          : data.listDividers === true,
+      showChapters: data.showChapters !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -1077,6 +1155,16 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
       partial.removeFinishedFromQueue !== undefined
         ? partial.removeFinishedFromQueue === true
         : cur.removeFinishedFromQueue,
+    subsLayout:
+      partial.subsLayout !== undefined
+        ? normalizeSubsLayout(partial.subsLayout, cur.subsLayout)
+        : cur.subsLayout,
+    listCardBorders:
+      partial.listCardBorders !== undefined
+        ? partial.listCardBorders === true
+        : cur.listCardBorders,
+    showChapters:
+      partial.showChapters !== undefined ? partial.showChapters === true : cur.showChapters,
   };
   await songloft.storage.set(SETTINGS_KEY, next);
   return next;
@@ -1232,17 +1320,18 @@ export async function getProgress(
 /**
  * Upsert episode progress keyed by feedUrl+guid.
  *
- * Default mode `"max"` only advances positionSec (short-time duplicate events
- * keep the highest position). Pass `mode: "seek"` after an explicit user seek
- * or an explicit replay from the beginning: position may rewind, and a stored
- * `completed` is cleared unless the new position is itself near the end.
- * Mid-track max-mode flushes never clear `completed`.
+ * Default mode `"latest"` accepts the newest reported `positionSec` and derives
+ * `completed` from it (plus an explicit completed flag). A lower trusted point
+ * can therefore replace a stale completed/high bookmark during replay.
+ * `"seek"` is the explicit-intent alias with the same merge. Legacy `"max"`
+ * still applies the old conservative near-zero guard and sticky completed.
  */
 export async function upsertProgress(
   partial: Partial<EpisodeProgress> & { feedUrl: string; guid: string },
   opts?: { mode?: ProgressWriteMode }
 ): Promise<EpisodeProgress> {
-  const mode: ProgressWriteMode = opts?.mode === "seek" ? "seek" : "max";
+  const mode: ProgressWriteMode =
+    opts?.mode === "max" ? "max" : opts?.mode === "seek" ? "seek" : "latest";
   return withStorageLock(PROGRESS_KEY, async () => {
     const map = await loadProgressMapUnlocked();
     const key = episodeStorageKey(partial.feedUrl, partial.guid);
@@ -1267,34 +1356,31 @@ export async function upsertProgress(
     let positionSec = cur?.positionSec ?? 0;
     if (partial.positionSec !== undefined) {
       const incoming = Math.max(0, Number(partial.positionSec) || 0);
-      if (mode === "seek") {
-        positionSec = incoming;
+      const existing = cur?.positionSec ?? 0;
+      if (mode === "max") {
+        if (incoming < RESUME_MIN_SEC && existing >= RESUME_MIN_SEC) {
+          positionSec = existing;
+        } else {
+          positionSec = Math.max(existing, incoming);
+        }
       } else {
-        // Max-merge only. Do NOT treat a mid-track flush as re-listen after
-        // finish — that let foreground timers undo a trusted finish mark.
-        // Intentional restart/scrub must pass mode "seek".
-        positionSec = Math.max(positionSec, incoming);
+        positionSec = incoming;
       }
     }
 
-    // Sticky completed: finish / manual complete stays until an explicit seek
-    // (or completed:true). Max-mode flush must not send completed:false and
-    // rewind the ledger to a half-progress row.
+    // A metadata-only write must not clear an existing completed flag. latest/seek
+    // change completion only when a position or explicit completed flag is supplied;
+    // legacy max keeps its previous sticky behavior.
+    const metadataOnly =
+      mode !== "max" && partial.positionSec === undefined && partial.completed === undefined;
     let completedFlag = cur?.completed === true;
     if (partial.completed === true) {
       completedFlag = true;
-    } else if (mode === "seek") {
-      if (partial.completed !== undefined) {
-        completedFlag = !!partial.completed;
-      } else {
-        // Explicit seek / replay without a flag: drop the stored completed mark.
-        // isEpisodeCompleted below still reports done if the new position is near
-        // the end.
-        completedFlag = false;
-      }
-    } else if (partial.completed === false) {
-      // Ignore max-mode completed:false — keep sticky true when already done.
-      completedFlag = cur?.completed === true;
+    } else if (
+      mode !== "max" &&
+      (partial.positionSec !== undefined || partial.completed === false)
+    ) {
+      completedFlag = false;
     }
 
     const next: EpisodeProgress = {
@@ -1302,7 +1388,9 @@ export async function upsertProgress(
       guid: partial.guid,
       positionSec,
       durationSec,
-      completed: isEpisodeCompleted(positionSec, durationSec, completedFlag),
+      completed: metadataOnly
+        ? cur?.completed === true
+        : isEpisodeCompleted(positionSec, durationSec, completedFlag),
       updatedAt: Date.now(),
       lastSongId:
         partial.lastSongId !== undefined ? partial.lastSongId : (cur?.lastSongId ?? null),
@@ -1428,6 +1516,7 @@ export function publicSubscription(s: Subscription) {
     historyIndexLimit: MAX_HISTORY_INDEX,
     skipIntroSec: clampSkipSec(s.skipIntroSec, 0),
     skipOutroSec: clampSkipSec(s.skipOutroSec, 0),
+    group: s.group || null,
   };
 }
 

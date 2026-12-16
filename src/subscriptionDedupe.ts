@@ -37,10 +37,15 @@ export function preferSubscription(a: Subscription, b: Subscription): Subscripti
 function mergeSkip(keeper: Subscription, loser: Subscription): Subscription {
   const intro = Math.max(Number(keeper.skipIntroSec) || 0, Number(loser.skipIntroSec) || 0);
   const outro = Math.max(Number(keeper.skipOutroSec) || 0, Number(loser.skipOutroSec) || 0);
-  if (intro === (Number(keeper.skipIntroSec) || 0) && outro === (Number(keeper.skipOutroSec) || 0)) {
+  const group = keeper.group || loser.group || null;
+  if (
+    intro === (Number(keeper.skipIntroSec) || 0) &&
+    outro === (Number(keeper.skipOutroSec) || 0) &&
+    group === (keeper.group || null)
+  ) {
     return keeper;
   }
-  return { ...keeper, skipIntroSec: intro, skipOutroSec: outro };
+  return { ...keeper, skipIntroSec: intro, skipOutroSec: outro, group };
 }
 
 function foldInto(

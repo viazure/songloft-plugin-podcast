@@ -35,6 +35,7 @@ vi.mock("../ui/lib/api.js", () => ({
   },
 }));
 
+import * as Playback from "../ui/lib/playback.js";
 import { getData, patch } from "../ui/lib/store.js";
 import {
   ensureSequentialPlayMode,
@@ -243,12 +244,46 @@ describe("playEpisode starts from the tapped row without reordering「播客」"
       playingState(11, { queue: [11], current_index: 0, source_playlist_id: 55 })
     );
 
-    await playEpisode({ songId: 12, title: "two" });
+    const cancelled = await playEpisode({ songId: 12, title: "two" });
 
+    expect(cancelled).toBe(false);
     expect(uiConfirm).toHaveBeenCalled();
     expect(queuePlayFront).not.toHaveBeenCalled();
     expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
     expect(host.play).not.toHaveBeenCalled();
+  });
+
+  it("asks replace-confirm before prepare, and asks again after a cancel", async () => {
+    const { api } = await import("../ui/lib/api.js");
+    uiConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    host.getState.mockResolvedValue(
+      playingState(11, {
+        queue: [11],
+        current_index: 0,
+        source_playlist_id: 55,
+        current_song: { id: 11, title: "other show" },
+      })
+    );
+
+    const first = await playEpisode({
+      title: "need prepare",
+      feedUrl: "https://ex/new",
+      guid: "g-new",
+      subscriptionId: "sub1",
+    });
+    expect(first).toBe(false);
+    expect(uiConfirm).toHaveBeenCalledTimes(1);
+    expect(api.prepare).not.toHaveBeenCalled();
+
+    const second = await playEpisode({
+      title: "need prepare",
+      feedUrl: "https://ex/new",
+      guid: "g-new",
+      subscriptionId: "sub1",
+    });
+    expect(second).toBe(false);
+    expect(uiConfirm).toHaveBeenCalledTimes(2);
+    expect(api.prepare).not.toHaveBeenCalled();
   });
 
   it("resumes a paused episode that is already first without rebuilding the queue", async () => {
@@ -266,6 +301,73 @@ describe("playEpisode starts from the tapped row without reordering「播客」"
     expect(host.play).toHaveBeenCalled();
     expect(queuePlayFront).not.toHaveBeenCalled();
     expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
+  });
+
+  it("does not seek again when the resumed track is already at the saved bookmark", async () => {
+    host.getState
+      .mockResolvedValueOnce({
+        is_playing: false,
+        current_song: { id: 12 },
+        current_time: 30.4,
+        duration: 1800,
+        queue: [12, 11, 13],
+        current_index: 0,
+        source_playlist_id: 8,
+        play_mode: "order",
+      })
+      .mockResolvedValue({
+        is_playing: true,
+        current_song: { id: 12 },
+        current_time: 31,
+        duration: 1800,
+        queue: [12, 11, 13],
+        current_index: 0,
+        source_playlist_id: 8,
+        play_mode: "order",
+      });
+    Playback.setPhase("paused", {
+      current: {
+        songId: 12,
+        title: "two",
+        feedUrl: "https://ex/2",
+        guid: "g2",
+        durationSec: 1800,
+      },
+      hostSongId: 12,
+      positionSec: 30,
+      durationSec: 1800,
+    });
+
+    await playEpisode({
+      songId: 12,
+      title: "two",
+      feedUrl: "https://ex/2",
+      guid: "g2",
+      durationSec: 1800,
+      progress: { positionSec: 30, durationSec: 1800, completed: false },
+    });
+
+    expect(host.play).toHaveBeenCalled();
+    expect(host.seek).not.toHaveBeenCalled();
+    expect(host.replaceQueueAndPlay).not.toHaveBeenCalled();
+  });
+
+  it("ignores a duplicate play request while the first play request is still in flight", async () => {
+    let release: ((state: Record<string, unknown>) => void) | null = null;
+    const gate = new Promise<Record<string, unknown>>((resolve) => {
+      release = resolve;
+    });
+    host.getState
+      .mockReturnValueOnce(gate)
+      .mockResolvedValue(playingState(12, { queue: [11, 12, 13], source_playlist_id: 8 }));
+
+    const first = playEpisode({ songId: 12, title: "two" });
+    const duplicate = await playEpisode({ songId: 12, title: "two" });
+    expect(duplicate).toBe(false);
+
+    release!(idleState({ play_mode: "order" }));
+    await first;
+    expect(host.replaceQueueAndPlay).toHaveBeenCalledTimes(1);
   });
 
   it("seeks to bookmark when resuming a paused front episode stuck near 0", async () => {

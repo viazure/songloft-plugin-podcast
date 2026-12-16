@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { progressBadgeHtml } from "../ui/lib/rows.js";
 
@@ -31,6 +33,22 @@ describe("progressBadgeHtml", () => {
     const html = progressBadgeHtml({ positionSec: 120, durationSec: 120, completed: true }, 120);
     expect(html).toContain("done");
     expect(html).toContain("2:00");
+  });
+
+  it("fits the completed 15px check icon without clipping its lower arc", () => {
+    const html = progressBadgeHtml({ positionSec: 120, durationSec: 120, completed: true }, 120);
+    expect(html).toContain('class="prog-check"');
+    expect(html).toContain('style="width:15px;height:15px"');
+
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    const checkRule = /^\.prog-badge \.prog-check\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(checkRule).toMatch(/display:\s*inline-flex/);
+    expect(checkRule).toMatch(/width:\s*15px/);
+    expect(checkRule).toMatch(/height:\s*15px/);
+    expect(checkRule).toMatch(/line-height:\s*0/);
+
+    const doneRule = /^\.prog-badge\.done\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(doneRule).toMatch(/overflow:\s*visible/);
   });
 
   it("prefers episode duration over poisoned progress.durationSec", () => {

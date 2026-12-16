@@ -1,9 +1,10 @@
 /**
  * Casting to a speaker plays the persistent「播客」playlist itself.
  *
- * 「播客」is the real playback queue, so a cast moves the chosen episode to the
- * front of that same playlist and then asks MIoT to play it from index 0 in
- * order. No separate「播客投放」snapshot table is created or refilled: failures
+ * 「播客」is the real playback queue, so a cast plays that same playlist on the
+ * speaker, starting at the chosen episode's own row and continuing in the saved
+ * order. The saved order is not rewritten; an episode that is not in the list
+ * is appended to the end. No separate「播客投放」snapshot table is created or refilled: failures
  * and concurrency never create a spare table either.
  *
  * The playlist is identified only by the id this plugin saved
@@ -90,7 +91,7 @@ export type CastExecResult = {
   playlistName?: string;
   songIds?: number[];
   count?: number;
-  /** True when the playlist order was changed (target moved to the front). */
+  /** Always false: a cast never rewrites the saved「播客」order (kept for API compatibility). */
   orderChanged?: boolean;
   /** True when the episode had to be appended to the list before playing. */
   added?: boolean;

@@ -9,6 +9,10 @@ import * as Playback from "../lib/playback.js";
 import { escapeHtml } from "../lib/dom.js";
 import { copyText } from "../lib/clipboard.js";
 import { FEEDBACK_URL, REPO_URL, versionLabel } from "../lib/about.js";
+import {
+  applyListCardBordersSetting,
+  normalizeListCardBorders,
+} from "../lib/displaySettings.js";
 
 let selectedDeviceId = "";
 
@@ -111,6 +115,26 @@ export async function loadSettings() {
       const on = r.removeFinishedFromQueue !== false;
       removeFinished.checked = on;
       removeFinished.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    const listCardBorders = $("listCardBorders");
+    if (listCardBorders) {
+      const on = normalizeListCardBorders(r.listCardBorders);
+      listCardBorders.checked = on;
+      listCardBorders.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    applyListCardBordersSetting(r.listCardBorders);
+    const showChapters = $("showChapters");
+    if (showChapters) {
+      const on = r.showChapters !== false;
+      showChapters.checked = on;
+      showChapters.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    // Lazy import avoids a cycle: settings ↔ subs both touch boot wiring.
+    try {
+      const { applySubsLayoutSetting } = await import("./subs.js");
+      applySubsLayoutSetting(r.subsLayout);
+    } catch (_) {
+      /* layout sync is best-effort */
     }
   } catch (_) {
     /* settings are non-critical on boot */
@@ -233,6 +257,58 @@ export function bindSettings() {
         // Never leave the switch showing a state the server did not take.
         removeFinished.checked = !next;
         removeFinished.setAttribute("aria-checked", !next ? "true" : "false");
+        notify(`保存失败：${String((e && e.message) || e)}`, "err");
+      }
+    });
+  }
+
+  const listCardBorders = $("listCardBorders");
+  if (listCardBorders && listCardBorders.dataset.bound !== "1") {
+    listCardBorders.dataset.bound = "1";
+    listCardBorders.addEventListener("change", async () => {
+      const next = !!listCardBorders.checked;
+      listCardBorders.setAttribute("aria-checked", next ? "true" : "false");
+      // Apply immediately; a rejected save must put the switch and page back.
+      applyListCardBordersSetting(next);
+      try {
+        const r = await api.saveSettings({ listCardBorders: next });
+        if (!r || r.ok === false) {
+          throw new Error((r && r.error) || "保存失败");
+        }
+        const saved = typeof r.listCardBorders === "boolean" ? r.listCardBorders === true : next;
+        listCardBorders.checked = saved;
+        listCardBorders.setAttribute("aria-checked", saved ? "true" : "false");
+        applyListCardBordersSetting(saved);
+        patch({ settings: { ...(getData().settings || {}), listCardBorders: saved } });
+        notify(saved ? "列表卡片边框已开启" : "列表卡片边框已关闭", "ok");
+      } catch (e) {
+        listCardBorders.checked = !next;
+        listCardBorders.setAttribute("aria-checked", !next ? "true" : "false");
+        applyListCardBordersSetting(!next);
+        notify(`保存失败：${String((e && e.message) || e)}`, "err");
+      }
+    });
+  }
+
+  const showChapters = $("showChapters");
+  if (showChapters && showChapters.dataset.bound !== "1") {
+    showChapters.dataset.bound = "1";
+    showChapters.addEventListener("change", async () => {
+      const next = !!showChapters.checked;
+      showChapters.setAttribute("aria-checked", next ? "true" : "false");
+      try {
+        const r = await api.saveSettings({ showChapters: next });
+        if (!r || r.ok === false) {
+          throw new Error((r && r.error) || "保存失败");
+        }
+        const saved = typeof r.showChapters === "boolean" ? r.showChapters === true : next;
+        showChapters.checked = saved;
+        showChapters.setAttribute("aria-checked", saved ? "true" : "false");
+        patch({ settings: { ...(getData().settings || {}), showChapters: saved } });
+        notify(saved ? "章节列表已显示" : "章节列表已隐藏", "ok");
+      } catch (e) {
+        showChapters.checked = !next;
+        showChapters.setAttribute("aria-checked", !next ? "true" : "false");
         notify(`保存失败：${String((e && e.message) || e)}`, "err");
       }
     });

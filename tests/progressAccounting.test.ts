@@ -59,7 +59,7 @@ function installStorage() {
 describe("progress accounting (P0)", () => {
   beforeEach(() => installStorage());
 
-  it("advances position with max merge and never rewinds by default", async () => {
+  it("stores the latest position by default so a replay can replace an older bookmark", async () => {
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -72,7 +72,54 @@ describe("progress accounting (P0)", () => {
       positionSec: 40,
     });
     const p = await getProgress("https://ex.com/f.xml", "g1");
-    expect(p?.positionSec).toBe(100);
+    expect(p?.positionSec).toBe(40);
+  });
+
+  it("legacy max mode still ignores near-zero track-start noise over a real bookmark", async () => {
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 180,
+      durationSec: 600,
+    }, { mode: "max" });
+    await upsertProgress(
+      {
+        feedUrl: "https://ex.com/f.xml",
+        guid: "g1",
+        positionSec: 0,
+      },
+      { mode: "max" }
+    );
+    await upsertProgress(
+      {
+        feedUrl: "https://ex.com/f.xml",
+        guid: "g1",
+        positionSec: 1.2,
+      },
+      { mode: "max" }
+    );
+    const p = await getProgress("https://ex.com/f.xml", "g1");
+    expect(p?.positionSec).toBe(180);
+  });
+
+  it("seek mode may write near-zero to clear a bookmark", async () => {
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 180,
+      durationSec: 600,
+    });
+    await upsertProgress(
+      {
+        feedUrl: "https://ex.com/f.xml",
+        guid: "g1",
+        positionSec: 0,
+        completed: false,
+      },
+      { mode: "seek" }
+    );
+    const p = await getProgress("https://ex.com/f.xml", "g1");
+    expect(p?.positionSec).toBe(0);
   });
 
   it("seek mode allows rewind and clears sticky completed away from tail", async () => {
@@ -118,7 +165,7 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(true);
   });
 
-  it("max mode flush must not clear sticky completed after finish", async () => {
+  it("latest replaces an older completed high bookmark with a replay position", async () => {
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -126,8 +173,6 @@ describe("progress accounting (P0)", () => {
       durationSec: 1919,
       completed: true,
     });
-    // Host is mid-track again (e.g. resume / re-play). Must not keep completed
-    // via max-merge at the tail — that made「移除已听完」delete in-progress rows.
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -136,7 +181,27 @@ describe("progress accounting (P0)", () => {
       completed: false,
     });
     const p = await getProgress("https://ex.com/f.xml", "g1");
-    expect(p?.positionSec).toBe(1919);
+    expect(p?.positionSec).toBe(432);
+    expect(p?.completed).toBe(false);
+  });
+
+  it("latest keeps completed when the new position is still near the end", async () => {
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 1919,
+      durationSec: 1919,
+      completed: true,
+    });
+    await upsertProgress({
+      feedUrl: "https://ex.com/f.xml",
+      guid: "g1",
+      positionSec: 1917,
+      durationSec: 1919,
+      completed: false,
+    });
+    const p = await getProgress("https://ex.com/f.xml", "g1");
+    expect(p?.positionSec).toBe(1917);
     expect(p?.completed).toBe(true);
   });
 
@@ -163,16 +228,77 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(false);
   });
 
-  it("serialises concurrent upserts so the highest position wins", async () => {
+  it("metadata-only latest writes keep completed when duration is unknown", async () => {
+    const feedUrl = "https://ex.com/f.xml";
+    const guid = "meta-only-unknown";
+    await upsertProgress({
+      feedUrl,
+      guid,
+      positionSec: 120,
+      durationSec: null,
+      completed: true,
+    });
+    expect((await getProgress(feedUrl, guid))?.completed).toBe(true);
+
+    const saved = await upsertProgress({
+      feedUrl,
+      guid,
+      lastSongId: 99,
+      lastPlayedAt: 123,
+    });
+    expect(saved.completed).toBe(true);
+    const p = await getProgress(feedUrl, guid);
+    expect(p?.positionSec).toBe(120);
+    expect(p?.completed).toBe(true);
+  });
+
+  it("metadata-only latest writes keep completed when the position is not in the tail", async () => {
+    const feedUrl = "https://ex.com/f.xml";
+    const guid = "meta-only-zero";
+    await upsertProgress({
+      feedUrl,
+      guid,
+      positionSec: 0,
+      durationSec: 600,
+      completed: true,
+    });
+    expect((await getProgress(feedUrl, guid))?.completed).toBe(true);
+
+    await upsertProgress({ feedUrl, guid, lastSongId: 99, lastPlayedAt: 123 });
+    const p = await getProgress(feedUrl, guid);
+    expect(p?.positionSec).toBe(0);
+    expect(p?.completed).toBe(true);
+  });
+
+  it("a latest write with a new earlier position still clears completed", async () => {
+    const feedUrl = "https://ex.com/f.xml";
+    const guid = "latest-position-only";
+    await upsertProgress({
+      feedUrl,
+      guid,
+      positionSec: 1919,
+      durationSec: 1919,
+      completed: true,
+    });
+    await upsertProgress({
+      feedUrl,
+      guid,
+      positionSec: 432,
+      durationSec: 1919,
+    });
+    const p = await getProgress(feedUrl, guid);
+    expect(p?.positionSec).toBe(432);
+    expect(p?.completed).toBe(false);
+  });
+
+  it("serialises upserts; latest keeps the last applied position", async () => {
     const feedUrl = "https://ex.com/f.xml";
     const guid = "race";
-    await Promise.all([
-      upsertProgress({ feedUrl, guid, positionSec: 10 }),
-      upsertProgress({ feedUrl, guid, positionSec: 55 }),
-      upsertProgress({ feedUrl, guid, positionSec: 22 }),
-    ]);
+    await upsertProgress({ feedUrl, guid, positionSec: 10 });
+    await upsertProgress({ feedUrl, guid, positionSec: 55 });
+    await upsertProgress({ feedUrl, guid, positionSec: 22 });
     const p = await getProgress(feedUrl, guid);
-    expect(p?.positionSec).toBe(55);
+    expect(p?.positionSec).toBe(22);
   });
 
   it("withStorageLock runs critical sections one at a time", async () => {
@@ -335,6 +461,29 @@ describe("play events (P1)", () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ guid: "ep-99", title: "Ep" });
     expect((await lookupSongMapping(99))?.guid).toBe("ep-99");
+  });
+
+  it("play-start metadata write preserves completed when duration is unknown", async () => {
+    const feedUrl = "https://pod.example/feed.xml";
+    const guid = "ep-99";
+    await upsertProgress({
+      feedUrl,
+      guid,
+      positionSec: 120,
+      durationSec: null,
+      completed: true,
+    });
+
+    await handlePlayEvent({
+      type: "play",
+      song: { id: 99, title: "Ep", artist: "Show" },
+      source: "songloft-player",
+      timestamp: 2000,
+    });
+
+    const p = await getProgress(feedUrl, guid);
+    expect(p?.positionSec).toBe(120);
+    expect(p?.completed).toBe(true);
   });
 
   it("marks completed on finish and removes from「播客」by default", async () => {

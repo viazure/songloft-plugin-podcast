@@ -87,9 +87,13 @@ export const api = {
   deleteSubscription: (id) => del(`/api/subscriptions/${enc(id)}`),
   batchDeleteSubscriptions: (ids) =>
     post("/api/subscriptions/batch-delete", { ids }),
+  moveSubscriptionsToGroup: (ids, group) =>
+    post("/api/subscriptions/group-move", { ids, group }),
   updateSubscriptionUrl: (id, url) => put(`/api/subscriptions/${enc(id)}`, { url }),
   /** Persist skip-intro / skip-outro without refetching the feed. */
   updateSubscriptionSkip: (id, body) => put(`/api/subscriptions/${enc(id)}`, body),
+  /** Persist / clear subscription group without refetching the feed. */
+  updateSubscriptionGroup: (id, group) => put(`/api/subscriptions/${enc(id)}`, { group }),
 
   prepare: (body) => post("/api/episodes/prepare", body),
 
@@ -116,6 +120,10 @@ export const api = {
   saveProgress: (body) => post("/api/progress", body),
   getProgressOne: (feedUrl, guid) =>
     get(`/api/progress/one?feedUrl=${enc(feedUrl)}&guid=${enc(guid)}`),
+  /** Drop one-shot prev-promote flag after UI Host.play(previous). */
+  ackUiPrevPromote: (songId) => post("/api/ui-prev-promote/ack", { songId }),
+  /** UI → plugin storage log (prev-promote / cancel_next diagnostics). */
+  clientLog: (message) => post("/api/client-log", { message: String(message || "") }),
   rememberSongMapping: (songId, feedUrl, guid) =>
     post("/api/song-mapping", { songId, feedUrl, guid }),
 
@@ -131,4 +139,3 @@ export const api = {
   castMiotPlaylist: (opts = {}) => post("/api/cast/miot-playlist", buildCastMiotPlaylistBody(opts)),
   castStatus: () => get("/api/cast/status"),
 };
-

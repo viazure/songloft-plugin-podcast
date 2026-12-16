@@ -10,6 +10,8 @@ import {
   getRefreshJobSnapshot,
   updateSubscriptionUrl,
   updateSubscriptionSkip,
+  updateSubscriptionGroup,
+  updateSubscriptionGroups,
 } from "./refresh";
 import { pageEpisodes, parseStaleHistoryIndex, uniqueEpisodes } from "./episodeIndex";
 import { runOpmlImport, runOpmlPreview } from "./opmlImport";
@@ -43,7 +45,12 @@ import {
   type EpisodeSummary,
 } from "./store";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
-import { getPlayEventDiag, isPlayEventsSubscribed } from "./playEvents";
+import {
+  ackUiPrevPromoteNeed,
+  getPlayEventDiag,
+  isPlayEventsSubscribed,
+  peekUiPrevPromoteNeed,
+} from "./playEvents";
 import {
   getQueueMembersRev,
   getQueueSignature,
@@ -201,23 +208,9 @@ async function recentEpisodes(limit: number) {
       }
     }
     const pub = publicEpisode(r.feedUrl, episode, prog);
-    if (
-      prog &&
-      pub.progress &&
-      (pub.progress.durationSec !== prog.durationSec || pub.progress.completed !== prog.completed)
-    ) {
-      void upsertProgress(
-        {
-          feedUrl: r.feedUrl,
-          guid: id.guid,
-          positionSec: pub.progress.positionSec,
-          durationSec: pub.progress.durationSec ?? undefined,
-          completed: pub.progress.completed,
-          lastSongId: prog.lastSongId ?? episode.songId ?? undefined,
-        },
-        { mode: "seek" }
-      ).catch(() => {});
-    }
+    // Display healing is read-only. Opening another endpoint must never change
+    // the shared bookmark, duration or completed flag; those fields persist
+    // only through an explicit progress write.
     out.push({
       subscriptionId: r.subscriptionId,
       showTitle: r.showTitle,
@@ -281,6 +274,8 @@ router.get("/api/status", async () => {
   const titleById = new Map(subs.map((s) => [s.id, s.title]));
   return jsonResponse({
     ok: true,
+    /** Manifest version — distinguish stale hot-reload from unfixed bugs. */
+    version: "0.8.0",
     subscriptionCount: subs.length,
     maxEpisodes: settings.maxEpisodes,
     podcastPlaylistId: settings.podcastPlaylistId,
@@ -305,6 +300,11 @@ router.get("/api/status", async () => {
      * Used to tell host mid-track「上一曲」restart from plugin compensation.
      */
     playEventDiag: getPlayEventDiag(),
+    /**
+     * Backend saw skip→same-play but could not player.play(prev). Plugin UI
+     * should promote; scrub-to-0 never sets this.
+     */
+    uiPrevPromoteNeed: peekUiPrevPromoteNeed(),
     /** True when onInit subscribed to onPlaylistSongsChange (host ≥ 2.13.10). */
     playlistSongsChangeActive: isPlaylistSongsChangeSubscribed(),
     /** Bumped when elsewhere add/remove hits the current「播客」playlist. */
@@ -320,6 +320,26 @@ router.get("/api/status", async () => {
       nextDueAt: schedule.nextDueAt,
     },
   });
+});
+
+/** UI consumed uiPrevPromoteNeed via Host.play(previous) — drop the one-shot flag. */
+router.post("/api/ui-prev-promote/ack", async (req) => {
+  const body = readJson(req);
+  const songId = typeof body.songId === "number" ? body.songId : Number(body.songId);
+  if (!Number.isFinite(songId) || songId <= 0) {
+    return jsonResponse({ ok: false, error: "需要 songId" }, 400);
+  }
+  const cleared = ackUiPrevPromoteNeed(songId);
+  return jsonResponse({ ok: true, cleared });
+});
+
+/** Short UI diagnostic lines (prev-promote / cancel_next) into plugin storage log. */
+router.post("/api/client-log", async (req) => {
+  const body = readJson(req);
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (!message) return jsonResponse({ ok: false, error: "需要 message" }, 400);
+  await appendLog("info", `[ui] ${message.slice(0, 400)}`);
+  return jsonResponse({ ok: true });
 });
 
 router.get("/api/home", async () => {
@@ -365,6 +385,9 @@ router.get("/api/settings", async () => {
     castAction: settings.castAction,
     /** Remove an episode from the host「播客」playlist once it finishes. */
     removeFinishedFromQueue: settings.removeFinishedFromQueue,
+    subsLayout: settings.subsLayout,
+    listCardBorders: settings.listCardBorders,
+    showChapters: settings.showChapters,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -385,6 +408,11 @@ router.post("/api/settings", async (req) => {
     maxEpisodes?: number;
     castAction?: string;
     removeFinishedFromQueue?: boolean;
+    subsLayout?: "compact" | "large";
+    listCardBorders?: boolean;
+    showChapters?: boolean;
+    /** Legacy name kept for an already-open page during the rename. */
+    listDividers?: boolean;
   } = {};
   if (typeof body.maxEpisodes === "number" || typeof body.maxEpisodes === "string") {
     const n = Number(body.maxEpisodes);
@@ -395,6 +423,17 @@ router.post("/api/settings", async (req) => {
   }
   if (typeof body.removeFinishedFromQueue === "boolean") {
     patch.removeFinishedFromQueue = body.removeFinishedFromQueue;
+  }
+  if (body.subsLayout === "compact" || body.subsLayout === "large") {
+    patch.subsLayout = body.subsLayout;
+  }
+  if (typeof body.listCardBorders === "boolean") {
+    patch.listCardBorders = body.listCardBorders;
+  } else if (typeof body.listDividers === "boolean") {
+    patch.listCardBorders = body.listDividers;
+  }
+  if (typeof body.showChapters === "boolean") {
+    patch.showChapters = body.showChapters;
   }
   const settings = Object.keys(patch).length ? await saveSettings(patch) : await loadSettings();
 
@@ -420,6 +459,9 @@ router.post("/api/settings", async (req) => {
     podcastPlaylistName: settings.podcastPlaylistName,
     castAction: settings.castAction,
     removeFinishedFromQueue: settings.removeFinishedFromQueue,
+    subsLayout: settings.subsLayout,
+    listCardBorders: settings.listCardBorders,
+    showChapters: settings.showChapters,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -531,19 +573,37 @@ router.put("/api/subscriptions/:id", async (req, params) => {
   const url = typeof body.url === "string" ? body.url.trim() : "";
   const hasSkipIntro = body.skipIntroSec !== undefined;
   const hasSkipOutro = body.skipOutroSec !== undefined;
-  const skipOnly = !url && (hasSkipIntro || hasSkipOutro);
+  const hasGroup = Object.prototype.hasOwnProperty.call(body, "group");
+  const metaOnly = !url && (hasSkipIntro || hasSkipOutro || hasGroup);
 
-  if (skipOnly) {
-    const result = await updateSubscriptionSkip(id, {
-      skipIntroSec: hasSkipIntro ? Number(body.skipIntroSec) : undefined,
-      skipOutroSec: hasSkipOutro ? Number(body.skipOutroSec) : undefined,
-    });
-    if (!result.ok) {
-      return jsonResponse({ ok: false, error: result.reason }, 404);
+  if (metaOnly) {
+    let subscription = null as ReturnType<typeof publicSubscription> | null;
+    if (hasSkipIntro || hasSkipOutro) {
+      const result = await updateSubscriptionSkip(id, {
+        skipIntroSec: hasSkipIntro ? Number(body.skipIntroSec) : undefined,
+        skipOutroSec: hasSkipOutro ? Number(body.skipOutroSec) : undefined,
+      });
+      if (!result.ok) {
+        return jsonResponse({ ok: false, error: result.reason }, 404);
+      }
+      subscription = publicSubscription(result.subscription);
+    }
+    if (hasGroup) {
+      const groupRaw =
+        body.group == null || body.group === ""
+          ? null
+          : typeof body.group === "string"
+            ? body.group
+            : String(body.group);
+      const result = await updateSubscriptionGroup(id, groupRaw);
+      if (!result.ok) {
+        return jsonResponse({ ok: false, error: result.reason }, 404);
+      }
+      subscription = publicSubscription(result.subscription);
     }
     return jsonResponse({
       ok: true,
-      subscription: publicSubscription(result.subscription),
+      subscription,
     });
   }
 
@@ -615,6 +675,27 @@ router.post("/api/subscriptions/batch-delete", async (req) => {
     removedCount: result.removedCount || (result.removed ? result.removed.length : 0),
     removed: (result.removed || []).map(publicSubscription),
     tip: result.tip,
+  });
+});
+router.post("/api/subscriptions/group-move", async (req) => {
+  const body = readJson(req);
+  const raw = Array.isArray(body.ids) ? body.ids : [];
+  const ids = raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+  if (!ids.length) return jsonResponse({ ok: false, error: "需要 ids" }, 400);
+  const groupRaw =
+    body.group == null || body.group === ""
+      ? null
+      : typeof body.group === "string"
+        ? body.group
+        : String(body.group);
+  const result = await updateSubscriptionGroups(ids, groupRaw);
+  if (!result.ok) {
+    return jsonResponse({ ok: false, error: result.reason || "分组保存失败" }, 400);
+  }
+  return jsonResponse({
+    ok: true,
+    updatedCount: result.updated,
+    group: result.group,
   });
 });
 router.post("/api/subscriptions/:id/index-history", async (_req, params) => {
@@ -896,26 +977,7 @@ async function buildQueueListing() {
     const songDuration = durationSec ?? (typeof s.duration === "number" && s.duration > 0 ? s.duration : null);
     const prog = feedUrl && guid ? findProgress(progressList, feedUrl, guid) : null;
     const healed = effectiveProgress(prog, songDuration);
-    // Persist a heal so「最近更新」and「移除已听完」see the corrected duration.
-    if (
-      prog &&
-      healed &&
-      feedUrl &&
-      guid &&
-      (healed.durationSec !== prog.durationSec || healed.completed !== prog.completed)
-    ) {
-      void upsertProgress(
-        {
-          feedUrl,
-          guid,
-          positionSec: healed.positionSec,
-          durationSec: healed.durationSec ?? undefined,
-          completed: healed.completed,
-          lastSongId: prog.lastSongId ?? s.id,
-        },
-        { mode: "seek" }
-      ).catch(() => {});
-    }
+    // Read-only heal for this listing; never rewrite shared progress here.
     const chapters =
       matchedEp && Array.isArray(matchedEp.chapters) && matchedEp.chapters.length
         ? matchedEp.chapters
@@ -1179,7 +1241,12 @@ router.post("/api/progress", async (req) => {
   const feedUrl = typeof body.feedUrl === "string" ? body.feedUrl : "";
   const guid = typeof body.guid === "string" ? body.guid : "";
   if (!feedUrl || !guid) return jsonResponse({ ok: false, error: "需要 feedUrl 与 guid" }, 400);
-  const mode = body.seek === true || body.mode === "seek" ? ("seek" as const) : ("max" as const);
+  const mode: "latest" | "seek" | "max" =
+    body.seek === true || body.mode === "seek"
+      ? "seek"
+      : body.mode === "max"
+        ? "max"
+        : "latest";
   const saved = await upsertProgress(
     {
       feedUrl,
@@ -1206,9 +1273,21 @@ router.post("/api/progress", async (req) => {
 });
 
 router.get("/api/progress/one", async (req) => {
-  const q = String(req.url || req.path || "");
-  const feedUrl = decodeURIComponent((/feedUrl=([^&]+)/.exec(q) || [])[1] || "");
-  const guid = decodeURIComponent((/guid=([^&]+)/.exec(q) || [])[1] || "");
+  // Host passes query in req.query (path/url are often query-less). Fall back to
+  // url/path so unit tests that embed ?feedUrl=… still work.
+  const rawQuery = String((req && (req as { query?: string }).query) || "");
+  const fromQuery = new URLSearchParams(
+    rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery
+  );
+  const embedded = String((req && (req.url || req.path)) || "");
+  const feedUrl =
+    fromQuery.get("feedUrl") ||
+    decodeURIComponent((/feedUrl=([^&]+)/.exec(embedded) || [])[1] || "") ||
+    "";
+  const guid =
+    fromQuery.get("guid") ||
+    decodeURIComponent((/guid=([^&]+)/.exec(embedded) || [])[1] || "") ||
+    "";
   if (!feedUrl || !guid) return jsonResponse({ ok: false, error: "需要 feedUrl 与 guid" }, 400);
   const p = await getProgress(feedUrl, guid);
   return jsonResponse({ ok: true, progress: p });
@@ -1372,8 +1451,9 @@ router.get("/api/opml/export", async () => {
  * Hand one episode to the MIoT speaker.
  *
  * Only songs created by this plugin are accepted so the button can never push an
- * unrelated library track to a speaker. The episode is moved to the front of the
- * persistent「播客」playlist and that same playlist is played on the speaker.
+ * unrelated library track to a speaker. That same persistent「播客」playlist is
+ * played on the speaker, starting at the episode's own row; the saved order is
+ * not changed, and an episode missing from the list is appended to the end.
  */
 router.post("/api/cast/miot", async (req) => {
   const body = readJson(req);

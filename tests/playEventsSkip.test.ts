@@ -3,6 +3,7 @@ import {
   __resetPlayEventStateForTests,
   computePlaySeekTarget,
   handlePlayEvent,
+  peekUiPrevPromoteNeed,
   pollOutroWatch,
   previousSongIdInQueue,
   resolveSkipPairForFeed,
@@ -252,6 +253,45 @@ describe("playEvents skip intro/outro", () => {
     });
     expect(seek.mock.calls.some((c) => Number(c[0]) === 200)).toBe(true);
     expect(seek.mock.calls.every((c) => Number(c[0]) !== 90)).toBe(true);
+  });
+
+  it("flags uiPrevPromoteNeed when backend cannot play(previous)", async () => {
+    const seek = vi.fn(async () => {});
+    const play = vi.fn(async () => {
+      throw new Error("player unavailable in plugin backend");
+    });
+    const getState = vi.fn(async () => ({
+      current_song: { id: 99 },
+      current_time: 0,
+      queue: [98, 99],
+    }));
+    const { songs } = install({ seek, play, getState });
+    songs[99] = {
+      id: 99,
+      title: "Ep",
+      artist: "Show",
+      duration: 1000,
+      source_data: JSON.stringify({
+        feedUrl: "https://pod.example/feed.xml",
+        guid: "ep-99",
+        enclosureUrl: "https://cdn/a.mp3",
+      }),
+    };
+    await handlePlayEvent({
+      type: "skip",
+      song: { id: 99, title: "Ep" },
+      source: "songloft-player",
+      timestamp: 5000,
+    });
+    await handlePlayEvent({
+      type: "play",
+      song: { id: 99, title: "Ep" },
+      source: "songloft-player",
+      timestamp: 5100,
+    });
+    const need = peekUiPrevPromoteNeed();
+    expect(need).not.toBeNull();
+    expect(need!.songId).toBe(99);
   });
 
   it("promotes host mid-track prev restart into play(previous) track change", async () => {

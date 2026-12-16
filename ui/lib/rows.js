@@ -26,6 +26,7 @@ import {
 } from "./format.js";
 import { currentSongId, phaseLabel, liveProgressFor, get as getSnap } from "./playback.js";
 import { playButtonLabel } from "./playThrough.js";
+import { getData } from "./store.js";
 
 /**
  * Progress badge.
@@ -146,6 +147,20 @@ function rowDataset(ep) {
   return attrs.join(" ");
 }
 
+/**
+ * Prefer in-memory「播客」progress over the row's data-progress attribute.
+ * Signature-stable list renders skip DOM rebuilds, so the attribute can lag
+ * leave/flush writes in getData().queueSongs — paint must follow memory.
+ */
+function progressBaseForRow(row, songId) {
+  if (songId != null && Number.isFinite(Number(songId))) {
+    const songs = getData().queueSongs || [];
+    const hit = songs.find((s) => s && Number(s.id) === Number(songId));
+    if (hit && hit.progress) return hit.progress;
+  }
+  return readRowProgress(row);
+}
+
 function readRowProgress(row) {
   const raw = row.getAttribute("data-progress");
   if (!raw) return null;
@@ -182,10 +197,27 @@ export function episodeRowHtml(ep, idx, opts = {}) {
   const label = phaseLabel(snap.phase);
   const dateMs = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
   const showDate = opts.showDate !== false && dateMs && Number.isFinite(dateMs);
-  const playIcon = isCurrent && snap.phase === "playing" ? "pause" : "play";
+  const pending = !!opts.pending;
+  const isPlaying = isCurrent && snap.phase === "playing";
+  const activeCurrent =
+    isCurrent &&
+    (ep.songId == null ||
+      (snap.current && snap.current.songId != null && Number(snap.current.songId) === Number(ep.songId)));
+  const isBuffering =
+    !pending &&
+    activeCurrent &&
+    (snap.buffering === true || snap.phase === "play_request" || snap.phase === "preparing");
+  const playIcon = isPlaying ? "pause" : "play";
+  const playLabel = playButtonLabel({
+    isCurrent,
+    phase: snap.phase,
+    pending,
+    fromWaitlist: !!opts.fromWaitlist,
+    buffering: isBuffering,
+  });
+  const statusLabel = isBuffering ? "正在缓冲" : label;
 
   const lead = opts.leadHtml || "";
-  const pending = !!opts.pending;
   const fromWaitlist = !!opts.fromWaitlist;
   const showPosition =
     opts.showPosition === true || fromWaitlist || /\bq-row\b/.test(String(opts.extraClass || ""));
@@ -226,15 +258,15 @@ export function episodeRowHtml(ep, idx, opts = {}) {
     showName +
     (pending
       ? `<span class="q-pending">正在加入…</span>`
-      : `<span data-now-badge ${isCurrent && label ? "" : "hidden"}>${escapeHtml(isCurrent ? label : "")}</span>` +
+      : `<span data-now-badge ${isCurrent && statusLabel ? "" : "hidden"}>${escapeHtml(isCurrent ? statusLabel : "")}</span>` +
         `<span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec, { showPosition })}</span>` +
         (showDate ? `<span class="hide-sm">${escapeHtml(fmtTime(dateMs))}</span>` : "")) +
     `</div>` +
     `</div>` +
     `</div>` +
     `<div class="actions-row">` +
-    `<button type="button" class="icon-btn icon-btn--play" data-play-btn data-idx="${idx}" title="${playButtonLabel({ isCurrent, phase: snap.phase, pending, fromWaitlist })}" aria-label="${playButtonLabel({ isCurrent, phase: snap.phase, pending, fromWaitlist })}"${pending ? " disabled" : ""}>` +
-    `${pending ? '<span class="q-spinner" aria-hidden="true"></span>' : icon(playIcon, 17)}</button>` +
+    `<button type="button" class="icon-btn icon-btn--play${isBuffering ? " is-buffering" : ""}" data-play-btn data-idx="${idx}" title="${playLabel}" aria-label="${playLabel}"${pending ? " disabled" : ""}${isBuffering ? ' aria-busy="true" aria-disabled="true"' : ""}>` +
+    `${pending || isBuffering ? '<span class="q-spinner" aria-hidden="true"></span>' : icon(playIcon, 17)}</button>` +
     actions +
     (opts.moreHtml || "") +
     `</div>` +
@@ -272,8 +304,9 @@ export function moreMenuHtml(items, wrapKey) {
 }
 
 /**
- * Update only the playing row's progress badge from the local clock.
- * Other rows stay as bookmarks — no full-list thrash every tick.
+ * Update only the playing row's progress badge from the last host-synced
+ * snapshot. Other rows stay as bookmarks — no full-list thrash every tick.
+ * Actual position changes come from host state events / the 1s host poll.
  */
 export function paintPlayingRowProgress(snap) {
   const current = snap || getSnap();
@@ -288,13 +321,13 @@ export function paintPlayingRowProgress(snap) {
     const slot = row.querySelector("[data-prog-slot]");
     if (!slot) return;
     const dur = Number(row.getAttribute("data-duration")) || null;
-    const base = readRowProgress(row);
+    const base = progressBaseForRow(row, songId);
     const prog = liveProgressFor({ id: songId, progress: base, duration: dur }, current);
     if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur, progressBadgeOptsForRow(row));
   });
 }
 
-/** ~250ms tick while playing so the current row's bar keeps up with the host. */
+/** Repaint the current row while playing; direction changes come from host sync. */
 let rowProgressTick = null;
 function ensureRowProgressTick(phase) {
   if (phase === "playing") {
@@ -339,12 +372,23 @@ export function paintRows(snap) {
     const idMatch = songId != null && playingId != null && playingId === songId;
     const feedMatch = !!(curFeed && curGuid && rowFeed === curFeed && rowGuid === curGuid);
     const isCurrent = idMatch || (!idMatch && feedMatch && (songId == null || playingId == null));
+    const pending = row.classList.contains("is-pending");
+    const activeCurrent =
+      isCurrent &&
+      (songId == null ||
+        (cur.songId != null && Number(cur.songId) === Number(songId)));
+    const isBuffering =
+      activeCurrent &&
+      !pending &&
+      (current.buffering === true ||
+        current.phase === "play_request" ||
+        current.phase === "preparing");
 
     row.classList.toggle("is-current", !!isCurrent);
 
     const badge = row.querySelector("[data-now-badge]");
     if (badge) {
-      const text = isCurrent ? label : "";
+      const text = isCurrent ? (isBuffering ? "正在缓冲" : label) : "";
       badge.hidden = !text;
       badge.textContent = text;
     }
@@ -352,23 +396,47 @@ export function paintRows(snap) {
     const playBtn = row.querySelector("[data-play-btn]");
     if (playBtn) {
       const iconName = isCurrent && current.phase === "playing" ? "pause" : "play";
-      const pending = row.classList.contains("is-pending");
       const fromWaitlist = row.hasAttribute("data-from-waitlist");
-      const label = playButtonLabel({ isCurrent, phase: current.phase, pending, fromWaitlist });
-      if (!pending) playBtn.innerHTML = icon(iconName, 17);
-      playBtn.title = label;
-      playBtn.setAttribute("aria-label", label);
+      const playLabel = playButtonLabel({
+        isCurrent,
+        phase: current.phase,
+        pending,
+        fromWaitlist,
+        buffering: isBuffering,
+      });
+      playBtn.classList.toggle("is-buffering", !!isBuffering);
+      if (!pending) {
+        playBtn.innerHTML = isBuffering
+          ? '<span class="q-spinner" aria-hidden="true"></span>'
+          : icon(iconName, 17);
+      }
+      if (isBuffering) {
+        playBtn.setAttribute("aria-busy", "true");
+        playBtn.setAttribute("aria-disabled", "true");
+      } else {
+        playBtn.removeAttribute("aria-busy");
+        playBtn.removeAttribute("aria-disabled");
+      }
+      playBtn.title = playLabel;
+      playBtn.setAttribute("aria-label", playLabel);
     }
 
     const slot = row.querySelector("[data-prog-slot]");
     if (!slot) return;
     const dur = Number(row.getAttribute("data-duration")) || null;
-    const base = readRowProgress(row);
+    const base = progressBaseForRow(row, songId);
     // Live overlay only when this row's song id is the host current — never via
     // stale feed+guid while another songId is already playing.
     const prog = idMatch
       ? liveProgressFor({ id: songId, progress: base, duration: dur }, current)
       : base;
+    if (prog) {
+      try {
+        row.setAttribute("data-progress", JSON.stringify(prog));
+      } catch (_) {
+        /* ignore */
+      }
+    }
     if (prog || dur) slot.innerHTML = progressBadgeHtml(prog, dur, progressBadgeOptsForRow(row));
   });
 

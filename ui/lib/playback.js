@@ -21,6 +21,10 @@ const state = {
   hostSongId: null,
   /** Host getState source_playlist_id; locks only plugin「播客」sessions. */
   sourcePlaylistId: null,
+  /** False when the host supplied a clock we had to reject (track swap/reset). */
+  hostClockTrusted: true,
+  /** UI-only loading state: show a spinner until host progress confirms playback. */
+  buffering: false,
 };
 
 /**
@@ -72,32 +76,31 @@ function resumeHoldSecFor(songId, livePos) {
   return resumeHold.sec;
 }
 
+/** Last host-reported current_time (raw). Used to tell scrub/rewind from stale lag. */
+let lastHostTimeRaw = null;
 /**
- * Host `onStateChange` often only fires on play/pause/seek — not every second.
- * Anchor wall-clock to the last trusted host position so the UI can tick locally
- * while `phase === "playing"`.
+ * The host can swap current_song to the new track before resetting current_time.
+ * Until the new track's clock agrees with our own position, reject those raw
+ * samples so the previous track's time cannot be written onto this episode.
  */
-let clock = { wallMs: 0, positionSec: 0, running: false };
+let unsettledSongId = null;
+const CLOCK_SETTLE_SLACK_SEC = 5;
+/** While buffering, require host position to advance roughly in real time. */
+let bufferingSample = null;
+const BUFFERING_PROGRESS_SLACK_SEC = 2;
 
-function syncClock(positionSec, running) {
-  clock = {
-    wallMs: Date.now(),
-    positionSec: Math.max(0, Number(positionSec) || 0),
-    running: !!running,
-  };
-}
-
-/** Position for UI: host snapshot, plus elapsed time while playing. */
+/**
+ * Position for UI and persistence.
+ *
+ * Deliberately does NOT add wall-clock time here: during buffering the host can
+ * report is_playing=true while current_time is frozen, so extrapolation made
+ * the list run ahead of the audible playhead. Host state events and the
+ * foreground poll in actions.js provide fresh positions; this value is the last
+ * accepted host position.
+ */
 export function livePositionSec(snap) {
   const s = snap || get();
-  const base =
-    typeof s.positionSec === "number" && Number.isFinite(s.positionSec) ? s.positionSec : 0;
-  if (!(s.phase === "playing" && clock.running)) return base;
-  const elapsed = (Date.now() - clock.wallMs) / 1000;
-  let next = clock.positionSec + Math.max(0, elapsed);
-  const dur = typeof s.durationSec === "number" && s.durationSec > 0 ? s.durationSec : null;
-  if (dur != null) next = Math.min(next, dur);
-  return next;
+  return typeof s.positionSec === "number" && Number.isFinite(s.positionSec) ? s.positionSec : 0;
 }
 
 function emit() {
@@ -112,17 +115,7 @@ function emit() {
 }
 
 function set(patch) {
-  const phaseChanged = Object.prototype.hasOwnProperty.call(patch, "phase");
-  const posChanged = Object.prototype.hasOwnProperty.call(patch, "positionSec");
-  // If we are pausing/ending without a fresh host time, freeze at the extrapolated
-  // live position so the bar does not jump backwards to a stale snapshot.
-  if (phaseChanged && !posChanged && state.phase === "playing" && patch.phase !== "playing") {
-    patch = { ...patch, positionSec: livePositionSec() };
-  }
   Object.assign(state, patch);
-  if (phaseChanged || posChanged) {
-    syncClock(state.positionSec, state.phase === "playing");
-  }
   emit();
 }
 
@@ -136,7 +129,10 @@ export function get() {
 }
 
 export function beginPrepare(episode) {
-  set({ phase: "preparing", current: episode, error: null, hostHint: null });
+  unsettledSongId = null;
+  lastHostTimeRaw = null;
+  bufferingSample = null;
+  set({ phase: "preparing", current: episode, error: null, hostHint: null, buffering: true });
 }
 
 export function prepareFailed(message) {
@@ -144,7 +140,9 @@ export function prepareFailed(message) {
     phase: "prepare_error",
     error: message || "准备音频失败",
     current: state.current ? { ...state.current, songId: null } : null,
+    buffering: false,
   });
+  bufferingSample = null;
 }
 
 export function beginPlayRequest(episodeWithSongId) {
@@ -158,6 +156,9 @@ export function beginPlayRequest(episodeWithSongId) {
       ? episodeWithSongId.durationSec
       : null;
   clearResumeHold(null);
+  lastHostTimeRaw = null;
+  unsettledSongId = null;
+  bufferingSample = { songId: episodeWithSongId?.songId ?? null, pos: 0, at: Date.now() };
   set({
     phase: "play_request",
     current: episodeWithSongId,
@@ -165,11 +166,14 @@ export function beginPlayRequest(episodeWithSongId) {
     positionSec: 0,
     durationSec: dur,
     hostSongId: episodeWithSongId && episodeWithSongId.songId != null ? episodeWithSongId.songId : null,
+    hostClockTrusted: false,
+    buffering: true,
   });
 }
 
 export function playFailed(message) {
-  set({ phase: "play_error", error: message || "播放失败" });
+  bufferingSample = null;
+  set({ phase: "play_error", error: message || "播放失败", buffering: false });
 }
 
 export function setProgressCapable(v) {
@@ -177,6 +181,11 @@ export function setProgressCapable(v) {
 }
 
 export function setPhase(phase, patch) {
+  if (phase !== "playing" && phase !== "play_request" && phase !== "preparing") {
+    bufferingSample = null;
+    set({ phase, buffering: false, ...(patch || {}) });
+    return;
+  }
   set({ phase, ...(patch || {}) });
 }
 
@@ -187,7 +196,35 @@ export function patchCurrent(fields) {
 }
 
 export function markAudioFocusPause() {
-  if (state.phase === "playing") set({ phase: "paused", hostHint: "音频焦点暂停（非故障）" });
+  if (state.phase === "playing") {
+    bufferingSample = null;
+    set({ phase: "paused", hostHint: "音频焦点暂停（非故障）", buffering: false });
+  }
+}
+
+/** Host payloads use snake_case or camelCase depending on client/bridge. */
+function hostCurrentSong(hostState) {
+  if (!hostState || typeof hostState !== "object") return null;
+  const cur = hostState.current_song != null ? hostState.current_song : hostState.currentSong;
+  return cur && typeof cur === "object" ? cur : null;
+}
+
+function hostIsPlaying(hostState) {
+  if (!hostState || typeof hostState !== "object") return false;
+  if (typeof hostState.is_playing === "boolean") return hostState.is_playing;
+  if (typeof hostState.isPlaying === "boolean") return hostState.isPlaying;
+  return false;
+}
+
+function hostCurrentTimeSec(hostState, fallback) {
+  if (!hostState || typeof hostState !== "object") return fallback;
+  if (typeof hostState.current_time === "number" && Number.isFinite(hostState.current_time)) {
+    return hostState.current_time;
+  }
+  if (typeof hostState.currentTime === "number" && Number.isFinite(hostState.currentTime)) {
+    return hostState.currentTime;
+  }
+  return fallback;
 }
 
 /** Fold a host `getState()` / state-change payload into the snapshot. */
@@ -203,21 +240,160 @@ export function applyHostState(hostState) {
     set({ sourcePlaylistId: Number.isFinite(n) && n > 0 ? n : null });
   }
 
-  const playing = !!hostState.is_playing;
-  const cur = hostState.current_song;
+  const playing = hostIsPlaying(hostState);
+  const cur = hostCurrentSong(hostState);
   const hostSongId = cur && typeof cur.id === "number" ? cur.id : null;
-  const t = typeof hostState.current_time === "number" ? hostState.current_time : state.positionSec;
-  const d =
-    typeof hostState.duration === "number" && hostState.duration > 0
-      ? hostState.duration
-      : state.durationSec;
-
   const matched = !!(
     state.current &&
     state.current.songId != null &&
     hostSongId != null &&
     hostSongId === state.current.songId
   );
+
+  const prevHostId =
+    state.hostSongId != null
+      ? Number(state.hostSongId)
+      : state.current && state.current.songId != null
+        ? Number(state.current.songId)
+        : null;
+  const songChanged =
+    hostSongId != null &&
+    prevHostId != null &&
+    Number.isFinite(prevHostId) &&
+    Number(hostSongId) !== prevHostId;
+  const awaitingRequest = state.phase === "play_request" || state.phase === "preparing";
+  const wantId =
+    state.current && state.current.songId != null ? Number(state.current.songId) : null;
+  const staleRequestTrack =
+    awaitingRequest && wantId != null && hostSongId != null && Number(hostSongId) !== wantId;
+
+  const d =
+    typeof hostState.duration === "number" && hostState.duration > 0
+      ? hostState.duration
+      : songChanged
+        ? null
+        : state.durationSec;
+
+  const hostProvidedTime =
+    typeof hostState.current_time === "number" || typeof hostState.currentTime === "number";
+  // Track change without a fresh current_time must NOT inherit the previous
+  // song's positionSec — that made「下一首」列表进度看起来像上一集。
+  const tRaw = hostProvidedTime
+    ? hostCurrentTimeSec(hostState, 0)
+    : songChanged
+      ? 0
+      : hostCurrentTimeSec(hostState, state.positionSec);
+
+  let t = tRaw;
+  let ignoreHostClock = false;
+  let acceptHostTime = hostProvidedTime;
+
+  // A marker from an earlier/unknown track must not suppress a legitimate
+  // first sample (for example opening the plugin mid-playback).
+  if (
+    unsettledSongId != null &&
+    (prevHostId == null || hostSongId == null || Number(unsettledSongId) !== Number(hostSongId))
+  ) {
+    unsettledSongId = null;
+  }
+
+  const startsNewTrack =
+    !staleRequestTrack &&
+    hostSongId != null &&
+    (songChanged || (awaitingRequest && wantId != null && Number(wantId) === Number(hostSongId)));
+
+  if (startsNewTrack) {
+    // The host may already name the new song while current_time still belongs
+    // to the previous one. Start at 0 and wait for a consistent sample; own
+    // resume/chapter seeks will establish the real position below.
+    t = 0;
+    unsettledSongId = hostSongId;
+    lastHostTimeRaw = null;
+    acceptHostTime = false;
+  } else if (
+    !staleRequestTrack &&
+    unsettledSongId != null &&
+    hostSongId != null &&
+    Number(unsettledSongId) === Number(hostSongId) &&
+    hostProvidedTime
+  ) {
+    const live = livePositionSec();
+    if (Number.isFinite(live) && Math.abs(tRaw - live) <= CLOCK_SETTLE_SLACK_SEC) {
+      unsettledSongId = null;
+    } else {
+      ignoreHostClock = true;
+      acceptHostTime = false;
+      t = Number.isFinite(live) ? live : state.positionSec;
+    }
+  }
+
+  // Sparse host snapshots lag the live clock — prefer live for stale ticks.
+  // But if the host itself rewound (scrub / prev-restart mid→0), accept tRaw.
+  // Never prefer live across a song change (clock still belongs to the prior track).
+  if (
+    !startsNewTrack &&
+    !ignoreHostClock &&
+    matched &&
+    !songChanged &&
+    state.phase === "playing" &&
+    hostProvidedTime
+  ) {
+    const live = livePositionSec();
+    const hostRewound =
+      lastHostTimeRaw != null && Number.isFinite(lastHostTimeRaw) && tRaw < lastHostTimeRaw - 2;
+    const hostNearStartFromMid = tRaw < 2.5 && Number.isFinite(live) && live >= 8;
+    if (hostRewound || hostNearStartFromMid) {
+      t = tRaw;
+    } else if (Number.isFinite(live) && live > tRaw + 1) {
+      t = live;
+    }
+  }
+  if (acceptHostTime && !startsNewTrack && !ignoreHostClock && hostProvidedTime) {
+    lastHostTimeRaw = tRaw;
+  }
+  const hostClockTrusted = !startsNewTrack && !ignoreHostClock;
+
+  // Buffering is UI-only: a request can be "playing" in the host while the
+  // actual clock is still parked. Keep the spinner until host current_time makes
+  // real-time progress; a seek jump alone only moves the baseline.
+  const sampleNow = Date.now();
+  let nextBuffering = state.buffering === true;
+  let nextBufferingSample = bufferingSample;
+  if (
+    nextBufferingSample &&
+    (hostSongId == null || Number(nextBufferingSample.songId) !== Number(hostSongId))
+  ) {
+    nextBufferingSample = null;
+  }
+  if (startsNewTrack) {
+    nextBuffering = true;
+    nextBufferingSample = hostSongId != null ? { songId: hostSongId, pos: 0, at: sampleNow } : null;
+  } else if (
+    nextBuffering &&
+    hostSongId != null &&
+    hostProvidedTime &&
+    !staleRequestTrack &&
+    (matched || (awaitingRequest && wantId != null && Number(wantId) === Number(hostSongId)))
+  ) {
+    if (!nextBufferingSample || Number(nextBufferingSample.songId) !== Number(hostSongId)) {
+      nextBufferingSample = { songId: hostSongId, pos: tRaw, at: sampleNow };
+    } else {
+      const delta = tRaw - nextBufferingSample.pos;
+      const elapsed = Math.max(0, (sampleNow - nextBufferingSample.at) / 1000);
+      if (delta > 0.05 && delta <= elapsed + BUFFERING_PROGRESS_SLACK_SEC) {
+        nextBuffering = false;
+        nextBufferingSample = null;
+      } else if (Math.abs(delta) > 0.05) {
+        // Seek jump (large forward/backward) is not audible playback progress.
+        nextBufferingSample = { songId: hostSongId, pos: tRaw, at: sampleNow };
+      }
+    }
+  }
+  if (!playing && state.phase !== "play_request" && state.phase !== "preparing") {
+    nextBuffering = false;
+    nextBufferingSample = null;
+  }
+  bufferingSample = nextBufferingSample;
 
   // Keep the UI current in sync when the host reports a song (queue row / host bar).
   // Never spread the previous episode's feedUrl/guid onto a new songId — that made
@@ -230,12 +406,14 @@ export function applyHostState(hostState) {
         title: cur.title || "#" + hostSongId,
         showTitle: cur.album || cur.artist || "",
       };
+      // New song — do not compare rewinds against the previous track's host time,
+      // and drop any resume-hold pin from the prior row.
+      lastHostTimeRaw = null;
+      clearResumeHold(null);
     }
   }
 
   if (state.phase === "play_request" || state.phase === "preparing") {
-    const wantId =
-      state.current && state.current.songId != null ? Number(state.current.songId) : null;
     // setQueue is in flight: host often still reports the *previous* track for
     // a beat. Adopting that song as current would fight the request (resume the
     // old row / fail sync / look like「跳到上一条」). Wait until host matches.
@@ -248,6 +426,8 @@ export function applyHostState(hostState) {
       set({
         hostSongId,
         hostHint: playing ? "正在切换到所选单集…" : state.hostHint,
+        hostClockTrusted: false,
+        buffering: nextBuffering,
       });
       return;
     }
@@ -260,6 +440,8 @@ export function applyHostState(hostState) {
         durationSec: d,
         error: null,
         hostHint: null,
+        hostClockTrusted,
+        buffering: nextBuffering,
       });
       return;
     }
@@ -272,6 +454,8 @@ export function applyHostState(hostState) {
         durationSec: d,
         error: null,
         hostHint: playing ? null : "已选中当前集，等待出声…",
+        hostClockTrusted,
+        buffering: nextBuffering,
       });
       return;
     }
@@ -287,9 +471,19 @@ export function applyHostState(hostState) {
         positionSec: t,
         durationSec: d,
         hostHint: null,
+        hostClockTrusted,
+        buffering: nextBuffering,
       });
     } else if (state.phase === "playing") {
-      set({ phase: "paused", current: nextCurrent, hostSongId, positionSec: t, durationSec: d });
+      set({
+        phase: "paused",
+        current: nextCurrent,
+        hostSongId,
+        positionSec: t,
+        durationSec: d,
+        hostClockTrusted,
+        buffering: nextBuffering,
+      });
     } else if (matched || hostSongId != null) {
       set({
         phase: state.phase === "ended" ? "ended" : "paused",
@@ -297,12 +491,25 @@ export function applyHostState(hostState) {
         hostSongId,
         positionSec: t,
         durationSec: d,
+        hostClockTrusted,
+        buffering: nextBuffering,
       });
     } else {
-      set({ hostSongId, positionSec: t, durationSec: d });
+      set({
+        hostSongId,
+        positionSec: t,
+        durationSec: d,
+        hostClockTrusted,
+        buffering: nextBuffering,
+      });
     }
   } else {
-    set({ hostSongId, current: nextCurrent || state.current });
+    set({
+      hostSongId,
+      current: nextCurrent || state.current,
+      hostClockTrusted,
+      buffering: nextBuffering,
+    });
   }
 
   // Ended heuristic: host stops at the true tail without a dedicated event.
@@ -317,7 +524,15 @@ export function applyHostState(hostState) {
     hostSongId != null &&
     nextCurrent.songId === hostSongId
   ) {
-    set({ phase: "ended", current: nextCurrent, hostSongId, positionSec: d, durationSec: d });
+    set({
+      phase: "ended",
+      current: nextCurrent,
+      hostSongId,
+      positionSec: d,
+      durationSec: d,
+      hostClockTrusted,
+      buffering: nextBuffering,
+    });
   }
 }
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://raw.githubusercontent.com/songloft-org/plugin-toolchain/main/schemas/plugin.schema.json",
   "name": "播客",
-  "version": "0.7.1",
-  "description": "泛用型播客：订阅公开 RSS，本机进度与收听历史；可投放到小爱音箱",
+  "version": "0.8.0",
+  "description": "泛用型播客：订阅公开 RSS，同步进度与收听历史；可投放到小爱音箱",
   "author": "viazure",
   "homepage": "https://github.com/viazure/songloft-plugin-podcast",
   "license": "Apache-2.0",
@@ -18,8 +18,8 @@
     "inter-plugin"
   ],
   "updateUrl": "https://raw.githubusercontent.com/viazure/songloft-plugin-podcast/main/plugin.json",
-  "download_url": "https://github.com/viazure/songloft-plugin-podcast/releases/download/v0.7.1/podcast.jsplugin.zip",
+  "download_url": "https://github.com/viazure/songloft-plugin-podcast/releases/download/v0.8.0/podcast.jsplugin.zip",
   "icon": "icon.png",
-  "entryHash": "644bd82117260f5059e8aaa36f564b572b25b4e162533d080f77606a65df45de",
-  "zipHash": "3e8c7f7bde5c7ebe4a2defdd321dbadb06573bb917c2b70cc3d06ce2919eec79"
+  "entryHash": "f6beb132f384e013d771b1fcc0c530a0fa5f81a5e146f996bc948a3c42f10fbb",
+  "zipHash": "5fe8324c32f4f1690cb215651a3fc97fbe15463ffe00df8358fe454bd8c8224b"
 }

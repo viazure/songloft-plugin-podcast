@@ -26,8 +26,10 @@ export interface RssEpisode {
   coverUrl: string | null;
   enclosure: RssEnclosure;
   description: string | null;
-  /** Inline chapters from Podlove / shownote timestamps. */
+  /** Inline chapters from Podlove / shownote timestamps (and remote JSON after enrich). */
   chapters?: RssChapter[];
+  /** Podcasting 2.0 `<podcast:chapters url>` — fetched during enrich, not parse. */
+  chaptersUrl?: string;
 }
 
 export interface RssChannel {
@@ -396,22 +398,222 @@ export function extractShowNoteTimestamps(text: string): RssChapter[] | undefine
   return normalizeChapterList(chapters);
 }
 
-/** Merge Podlove chapters with shownote timestamps; Podlove wins on the same startSec. */
+/**
+ * Merge chapter lists. Earlier arguments win on the same startSec.
+ * Typical call: remote JSON, then Podlove, then shownote timestamps.
+ */
 export function mergeEpisodeChapters(
-  podlove: RssChapter[] | undefined,
-  fromNotes: RssChapter[] | undefined
+  ...lists: Array<RssChapter[] | undefined>
 ): RssChapter[] | undefined {
   const merged: RssChapter[] = [];
-  if (podlove && podlove.length) merged.push(...podlove);
-  if (fromNotes && fromNotes.length) {
-    const seen = new Set(merged.map((c) => c.startSec));
-    for (const ch of fromNotes) {
+  const seen = new Set<number>();
+  for (const list of lists) {
+    if (!list || !list.length) continue;
+    for (const ch of list) {
       if (seen.has(ch.startSec)) continue;
       seen.add(ch.startSec);
       merged.push(ch);
     }
   }
   return normalizeChapterList(merged);
+}
+
+/**
+ * Podcasting 2.0 `<podcast:chapters url="..." type="application/json+chapters" />`.
+ * Skips Podlove `psc:chapters` blocks (child elements, no url).
+ */
+export function extractPodcastChaptersUrl(itemXml: string): string | null {
+  const xml = String(itemXml || "");
+  if (!xml) return null;
+  const re = /<(?:podcast:)?chapters\b([^>]*)\/?\s*>/gi;
+  let m: RegExpExecArray | null;
+  let fallback: string | null = null;
+  while ((m = re.exec(xml)) !== null) {
+    const attrs = m[1] || "";
+    // Podlove uses nested <psc:chapter>, not a url attribute on the wrapper.
+    if (/\bpsc:/i.test(m[0]) && !/\burl\s*=/i.test(attrs)) continue;
+    const urlRaw = tagAttr(`<x ${attrs}>`, "url");
+    const url = urlRaw != null ? decodeEntities(urlRaw).trim() : "";
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    const type = (tagAttr(`<x ${attrs}>`, "type") || "").toLowerCase();
+    if (!type || type.includes("json")) return url;
+    if (!fallback) fallback = url;
+  }
+  return fallback;
+}
+
+/**
+ * Parse Podcasting 2.0 / Podlove chapters JSON (`chapters[].startTime` + `title`).
+ * Also accepts our stored `{ startSec, title }` shape.
+ */
+export function parsePodcastChaptersJson(data: unknown): RssChapter[] | undefined {
+  if (data == null) return undefined;
+  let root: unknown = data;
+  if (typeof data === "string") {
+    const t = data.trim();
+    if (!t) return undefined;
+    try {
+      root = JSON.parse(t);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!root || typeof root !== "object") return undefined;
+  const obj = root as Record<string, unknown>;
+  const list = Array.isArray(obj.chapters)
+    ? obj.chapters
+    : Array.isArray(root)
+      ? (root as unknown[])
+      : null;
+  if (!list || !list.length) return undefined;
+  const chapters: RssChapter[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    let startSec: number | null = null;
+    if (typeof o.startTime === "number" && Number.isFinite(o.startTime)) {
+      startSec = Math.round(o.startTime);
+    } else if (typeof o.startTime === "string") {
+      startSec = parseDuration(o.startTime);
+    } else if (typeof o.startSec === "number" && Number.isFinite(o.startSec)) {
+      startSec = Math.round(o.startSec);
+    } else if (typeof o.start === "string" || typeof o.start === "number") {
+      startSec = parseDuration(String(o.start));
+    }
+    if (startSec == null || startSec < 0) continue;
+    const title =
+      typeof o.title === "string"
+        ? o.title.trim()
+        : typeof o.name === "string"
+          ? o.name.trim()
+          : "";
+    chapters.push({ startSec, title });
+  }
+  return normalizeChapterList(chapters);
+}
+
+export type FetchChaptersJsonOptions = {
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  delay?: (ms: number) => Promise<void>;
+};
+
+/** Per-chapters-URL wait budget (smaller than full RSS). */
+export const CHAPTERS_JSON_TIMEOUT_MS = 8_000;
+
+/**
+ * GET a chapters JSON URL. Failures return undefined (caller keeps inline chapters).
+ * No AbortController — uses {@link fetchWithDeadline}.
+ */
+export async function fetchPodcastChaptersJson(
+  url: string,
+  options: FetchChaptersJsonOptions = {}
+): Promise<RssChapter[] | undefined> {
+  const trimmed = String(url || "").trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return undefined;
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : CHAPTERS_JSON_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl || fetch;
+  try {
+    const res = await fetchWithDeadline(
+      trimmed,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json+chapters, application/json, text/json, */*",
+          "User-Agent": "SongloftPodcastPlugin/0.1",
+        },
+      },
+      { timeoutMs, fetchImpl, delay: options.delay }
+    );
+    if (!res.ok) return undefined;
+    let text: string;
+    try {
+      text = await withDeadline(Promise.resolve(res.text()), {
+        timeoutMs,
+        delay: options.delay,
+        issued: true,
+      });
+    } catch {
+      return undefined;
+    }
+    return parsePodcastChaptersJson(text);
+  } catch {
+    return undefined;
+  }
+}
+
+export type EnrichChaptersOptions = FetchChaptersJsonOptions & {
+  /** Max unique chapter URLs to fetch in one pass (default 40). */
+  limit?: number;
+  /** Parallel fetches (default 2). */
+  concurrency?: number;
+};
+
+/**
+ * For episodes with `chaptersUrl`, fetch remote JSON and merge
+ * (remote > existing inline). Same URL is fetched once per call.
+ * When unique URLs exceed `limit`, episodes without usable inline chapters
+ * (fewer than 2 entries) are served first; the rest keeps feed order.
+ * Failures leave inline chapters untouched.
+ */
+export async function enrichEpisodeChaptersFromUrls(
+  episodes: RssEpisode[],
+  options: EnrichChaptersOptions = {}
+): Promise<RssEpisode[]> {
+  if (!Array.isArray(episodes) || !episodes.length) return episodes;
+  const limit =
+    typeof options.limit === "number" && options.limit > 0 ? Math.floor(options.limit) : 40;
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      4,
+      typeof options.concurrency === "number" && options.concurrency > 0
+        ? Math.floor(options.concurrency)
+        : 2
+    )
+  );
+
+  const seenUrl = new Set<string>();
+  // Chapter-less episodes benefit most from a remote fetch, so their URLs jump
+  // the queue: with more unique URLs than `limit`, feed-order slicing would let
+  // early episodes that already have inline chapters starve the tail.
+  const priorityUrls: string[] = [];
+  const otherUrls: string[] = [];
+  for (const ep of episodes) {
+    const u = ep && ep.chaptersUrl ? String(ep.chaptersUrl).trim() : "";
+    if (!u || seenUrl.has(u)) continue;
+    seenUrl.add(u);
+    const hasInline = !!(ep.chapters && ep.chapters.length >= 2);
+    (hasInline ? otherUrls : priorityUrls).push(u);
+  }
+  const urls = [...priorityUrls, ...otherUrls].slice(0, limit);
+  if (!urls.length) return episodes;
+
+  const cache = new Map<string, RssChapter[] | undefined>();
+  let next = 0;
+  async function worker() {
+    while (next < urls.length) {
+      const i = next;
+      next += 1;
+      const u = urls[i];
+      cache.set(u, await fetchPodcastChaptersJson(u, options));
+    }
+  }
+  const workers = Array.from({ length: Math.min(concurrency, urls.length) }, () => worker());
+  await Promise.all(workers);
+
+  return episodes.map((ep) => {
+    const u = ep.chaptersUrl ? String(ep.chaptersUrl).trim() : "";
+    if (!u || !cache.has(u)) return ep;
+    const remote = cache.get(u);
+    if (!remote || !remote.length) return ep;
+    const merged = mergeEpisodeChapters(remote, ep.chapters);
+    if (!merged || !merged.length) return ep;
+    return { ...ep, chapters: merged };
+  });
 }
 
 export function parsePubDate(raw: string | null | undefined): number | null {
@@ -541,6 +743,7 @@ function parseItem(itemXml: string, channelCover: string | null): {
   const durationRaw = textField(itemXml, ["itunes:duration"]);
   const cover = extractImage(itemXml) || channelCover;
   const description = extractShowNote(itemXml);
+  const chaptersUrl = extractPodcastChaptersUrl(itemXml);
   const chapters = mergeEpisodeChapters(
     parsePodloveChapters(itemXml),
     extractShowNoteTimestamps(description || "")
@@ -560,6 +763,7 @@ function parseItem(itemXml: string, channelCover: string | null): {
       },
       description,
       ...(chapters && chapters.length ? { chapters } : {}),
+      ...(chaptersUrl ? { chaptersUrl } : {}),
     },
     skippedVideo: false,
     skippedNone: false,
@@ -685,6 +889,11 @@ export type FetchRssOptions = {
   lastModified?: string | null;
   /** Fallback If-Modified-Since when the feed never sent Last-Modified. */
   lastSuccessAt?: number | null;
+  /**
+   * When false, skip Podcasting 2.0 chapters JSON fetches (tests / validate-only).
+   * Default true.
+   */
+  enrichChapters?: boolean;
 };
 
 function readResponseHeader(res: Response, name: string): string | null {
@@ -793,9 +1002,19 @@ export async function fetchRss(
     }
     const parsed = parseRssXml(text);
     if (!parsed.ok) return parsed;
+    let channel = parsed.channel;
+    if (options.enrichChapters !== false && channel && channel.episodes.length) {
+      const enriched = await enrichEpisodeChaptersFromUrls(channel.episodes, {
+        fetchImpl,
+        delay: options.delay,
+        timeoutMs: Math.min(timeoutMs, CHAPTERS_JSON_TIMEOUT_MS),
+      });
+      channel = { ...channel, episodes: enriched };
+    }
     return {
-      ...parsed,
+      ok: true,
       notModified: false,
+      channel,
       etag: resEtag,
       lastModified: resLastModified,
     };

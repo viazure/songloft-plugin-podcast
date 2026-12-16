@@ -26,6 +26,9 @@ describe("episodeSongId", () => {
 describe("playButtonLabel", () => {
   it("keeps pause / resume for the current episode and distinguishes queue vs one-shot play", () => {
     expect(playButtonLabel({ pending: true })).toBe("正在加入…");
+    expect(playButtonLabel({ isCurrent: true, phase: "playing", buffering: true })).toBe(
+      "正在缓冲…"
+    );
     expect(playButtonLabel({ isCurrent: true, phase: "playing" })).toBe("暂停");
     expect(playButtonLabel({ isCurrent: true, phase: "paused" })).toBe("继续");
     expect(playButtonLabel({ isCurrent: false, phase: "idle" })).toBe(PLAY_ONE_LABEL);

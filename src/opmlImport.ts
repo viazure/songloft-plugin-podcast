@@ -133,6 +133,7 @@ async function importOpmlUnlocked(opmlText: string, nowMs: number): Promise<Opml
         ...defaultHistoryIndexFields(),
         skipIntroSec: 0,
         skipOutroSec: 0,
+        group: null,
         episodes: [],
       };
       list = await upsertSubscription(stub);
