@@ -1,9 +1,9 @@
 /**
  * Ownership ledger for historical MIoT cast playlists.
  *
- * Casting no longer copies the queue into a separate playlist: it moves the
- * episode to the front of the persistent「播客」queue and plays that same
- * playlist. This ledger now only remembers tables older versions created, so
+ * Casting no longer copies the queue into a separate playlist: it plays the
+ * persistent「播客」playlist itself, starting at the chosen episode's own row
+ * without changing the saved order. This ledger now only remembers tables older versions created, so
  * the settings page can list them for manual cleanup. It is never the source of
  * truth for「播客」, and changing the queue never mutates these records.
  *

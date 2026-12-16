@@ -1,9 +1,9 @@
 /**
  * Legacy「播客投放」snapshot naming.
  *
- * New casts no longer copy the queue into a separate table: they move the
- * episode to the front of the persistent「播客」playlist and play that same
- * playlist. What remains here is only the name recognition the settings page
+ * New casts no longer copy the queue into a separate table: they play the
+ * persistent「播客」playlist itself, starting at the chosen episode's own row
+ * without changing the saved order. What remains here is only the name recognition the settings page
  * needs so older snapshot tables can still be listed for manual cleanup.
  */
 
@@ -24,7 +24,7 @@ export type SnapshotPlaylistsApi = {
   }>;
   addSongs(playlistId: number, songIds: number[]): Promise<{ added: number; skipped: number }>;
   delete(id: number): Promise<void>;
-  /** Full reorder of a playlist; required to move an episode to the front. */
+  /** Full reorder of a playlist (user reordering); casts do not reorder. */
   reorder?(playlistId: number, songIds: number[]): Promise<void>;
   replaceSongs?(playlistId: number, songIds: number[]): Promise<void>;
   removeSongs?(playlistId: number, songIds: number[]): Promise<void>;

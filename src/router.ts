@@ -275,7 +275,7 @@ router.get("/api/status", async () => {
   return jsonResponse({
     ok: true,
     /** Manifest version — distinguish stale hot-reload from unfixed bugs. */
-    version: "0.7.8",
+    version: "0.8.0",
     subscriptionCount: subs.length,
     maxEpisodes: settings.maxEpisodes,
     podcastPlaylistId: settings.podcastPlaylistId,
@@ -1451,8 +1451,9 @@ router.get("/api/opml/export", async () => {
  * Hand one episode to the MIoT speaker.
  *
  * Only songs created by this plugin are accepted so the button can never push an
- * unrelated library track to a speaker. The episode is moved to the front of the
- * persistent「播客」playlist and that same playlist is played on the speaker.
+ * unrelated library track to a speaker. That same persistent「播客」playlist is
+ * played on the speaker, starting at the episode's own row; the saved order is
+ * not changed, and an episode missing from the list is appended to the end.
  */
 router.post("/api/cast/miot", async (req) => {
   const body = readJson(req);
