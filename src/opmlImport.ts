@@ -134,6 +134,7 @@ async function importOpmlUnlocked(opmlText: string, nowMs: number): Promise<Opml
         skipIntroSec: 0,
         skipOutroSec: 0,
         group: null,
+        starredAt: null,
         episodes: [],
       };
       list = await upsertSubscription(stub);

@@ -591,13 +591,20 @@ export function liveProgressFor(song, snap) {
       pos
     );
     const ended = snap.phase === "ended";
+    // A live tail position must not undo an explicit「取消已听完」— only a real
+    // ended phase counts as a fresh natural finish.
+    const manualUncompleted = prog?.manualUncompleted === true && !ended;
     // Replaying after a previous finish: only treat as completed when the live
     // position really is at the tail (same near-end SoT as the server).
-    const atTail = ended || isNearEnd(pos, dur);
+    const atTail = ended || (!manualUncompleted && isNearEnd(pos, dur));
     prog = {
       positionSec: ended && dur > 0 ? dur : pos,
       durationSec: dur,
       completed: atTail,
+      // Keep an explicit user「已听完」mark through ordinary live playback.
+      manualCompleted: prog?.manualCompleted === true,
+      // A genuine ended phase clears the cancel state.
+      manualUncompleted,
     };
   }
   return prog;

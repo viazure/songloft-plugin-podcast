@@ -5,7 +5,7 @@ import { matchesQuery, isNearEnd } from "../lib/format.js";
 import { getData } from "../lib/store.js";
 import { enrichHistoryEntry } from "../lib/episodeMeta.js";
 import { setButtonIcon } from "../lib/icons.js";
-import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, completionMenuItem } from "../lib/rows.js";
 import { bindHistoryCoverRoot, channelCoverFromSubs, historyCoverHtml } from "../lib/historyCover.js";
 import {
   buildQueueIndex,
@@ -23,6 +23,7 @@ import {
   removeHistoryItem,
   setHistoryChangeHandler,
   notify,
+  toggleEpisodeCompleted,
 } from "../lib/actions.js";
 
 let query = "";
@@ -44,6 +45,7 @@ function entryKey(entry) {
 
 /** "已听完" matches list badge / progress SoT (30s or ≥95%). */
 function isCompletedEntry(entry) {
+  if (entry && entry.manualUncompleted === true) return false;
   if (entry && entry.completed) return true;
   const pos = Number(entry && entry.positionSec) || 0;
   const dur = Number(entry && entry.durationSec) || 0;
@@ -79,6 +81,8 @@ function toRowItem(entry) {
       positionSec: item.positionSec || 0,
       durationSec: item.durationSec || null,
       completed: isCompletedEntry(item),
+      manualCompleted: item.manualCompleted === true,
+      manualUncompleted: item.manualUncompleted === true,
     },
     // Reuse the date column for "played at".
     pubDateMs: item.playedAt || null,
@@ -170,6 +174,7 @@ export function renderHistory() {
       const more = moreMenuHtml(
         [
           { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+          completionMenuItem(entry, idx),
           {
             key: "remove-history",
             label: "从历史中移除",
@@ -242,6 +247,13 @@ export function renderHistory() {
   }
 
   bindRowInteractions(box, rows, {
+    "toggle-completed": async (entry) => {
+      const r = await toggleEpisodeCompleted(entry);
+      if (r && r.ok) {
+        // Re-filter「只看已听完」so a cancel removes the row from that view.
+        renderHistory();
+      }
+    },
     "remove-history": async (entry, idx) => {
       const target = rows[idx];
       if (!target) return;

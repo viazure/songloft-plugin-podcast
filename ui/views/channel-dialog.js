@@ -26,7 +26,7 @@ import {
   runFeedRefreshOne,
   trackRemoteRefreshBusy,
 } from "../lib/feedRefresh.js";
-import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, completionMenuItem } from "../lib/rows.js";
 import {
   buildQueueIndex,
   queueButtonAttrs,
@@ -368,7 +368,10 @@ function renderNextBatch(body) {
           },
         ],
         moreHtml: moreMenuHtml(
-          [{ key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` }],
+          [
+            { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+            completionMenuItem(ep, idx),
+          ],
           "ch-" + idx
         ),
       });

@@ -6,11 +6,21 @@
  */
 
 import { api } from "./api.js";
-import { resolveSpeakerCastPlan } from "./castPlan.js";
+import {
+  castOutcomeMessage,
+  castRelayNeedsWarning,
+  resolveCastAllStart,
+  resolveSpeakerCastPlan,
+} from "./castPlan.js";
 import * as Host from "./host.js";
 import * as Playback from "./playback.js";
 import { getData, patch } from "./store.js";
 import { effectiveProgress, fmtSec, isNearEnd } from "./format.js";
+import {
+  episodeIsCompleted,
+  progressBadgeHtml,
+  progressBadgeOptsForRow,
+} from "./rows.js";
 import { resumeSeekSec } from "./resumePosition.js";
 import {
   applyIntroSkip,
@@ -462,6 +472,7 @@ function markQueueSongCompleted(songId) {
       progress: {
         ...(s.progress || {}),
         completed: true,
+        manualUncompleted: false,
       },
     };
   });
@@ -1889,6 +1900,8 @@ export async function reloadHistory() {
           positionSec: h.positionSec || 0,
           durationSec: h.durationSec || null,
           completed: !!h.completed,
+          manualCompleted: h.manualCompleted === true,
+          manualUncompleted: h.manualUncompleted === true,
         },
       })),
     });
@@ -2129,10 +2142,9 @@ async function resolveResumePlan(ep, songId, ctx) {
   const d = dur || (prog && prog.durationSec) || null;
   const best = prog ? resumeSeekSec(prog, d) : null;
   const healed = prog ? effectiveProgress(prog, d) : null;
-  const finished = !!(
-    healed &&
-    (healed.completed || isNearEnd(healed.positionSec, healed.durationSec))
-  );
+  // effectiveProgress already folds near-end (and the explicit-cancel state)
+  // into `completed`; do not re-add a raw isNearEnd check that would undo it.
+  const finished = !!(healed && healed.completed);
   const { skipIntroSec } = await skipSettingsFor(ep, ctx);
   return {
     resumeSec: applyIntroSkip(best, skipIntroSec, dur),
@@ -2150,7 +2162,16 @@ function patchQueueSongRelisten(songId) {
   const next = songs.map((s) => {
     if (!s || Number(s.id) !== id || !s.progress) return s;
     changed = true;
-    return { ...s, progress: { ...s.progress, positionSec: 0, completed: false } };
+    return {
+      ...s,
+      progress: {
+        ...s.progress,
+        positionSec: 0,
+        completed: false,
+        manualCompleted: false,
+        manualUncompleted: false,
+      },
+    };
   });
   if (changed) {
     patch({ queueSongs: next });
@@ -2763,6 +2784,130 @@ export async function toggleFavorite(ep, btn) {
   }
 }
 
+/**
+ * Keep every in-memory list's progress in step after a manual「已听完」toggle.
+ * Never moves the saved position — only the completion flags change.
+ */
+function syncEpisodeCompletionInStore(feedUrl, guid, progress) {
+  const key = episodeKey(feedUrl, guid);
+  if (!key) return;
+  const data = getData();
+  const next = {};
+  for (const name of ["recent", "history", "episodes", "favorites", "queueSongs"]) {
+    const list = data[name];
+    if (!Array.isArray(list) || !list.length) continue;
+    let changed = false;
+    const mapped = list.map((item) => {
+      if (!item || episodeKey(item.feedUrl, item.guid) !== key) return item;
+      changed = true;
+      const out = { ...item };
+      if (progress) {
+        out.progress = { ...progress };
+        out.manualCompleted = progress.manualCompleted === true;
+        out.manualUncompleted = progress.manualUncompleted === true;
+        // History rows keep the same fields at the top level.
+        if (typeof item.completed === "boolean") {
+          out.positionSec = progress.positionSec;
+          out.durationSec = progress.durationSec;
+          out.completed = progress.completed === true;
+        }
+      } else {
+        out.manualCompleted = false;
+        out.manualUncompleted = false;
+        if (item.progress) {
+          out.progress = { ...item.progress, manualCompleted: false, completed: false };
+        }
+        if (typeof item.completed === "boolean") out.completed = false;
+      }
+      return out;
+    });
+    if (changed) next[name] = mapped;
+  }
+  if (Object.keys(next).length) patch(next);
+}
+
+/** Repaint this episode's badge +「更多」label in place (no list rebuild). */
+function paintEpisodeCompletionRows(feedUrl, guid, progress, completed) {
+  const key = episodeKey(feedUrl, guid);
+  if (!key) return;
+  document.querySelectorAll("[data-row]").forEach((row) => {
+    if (episodeKey(row.getAttribute("data-feed"), row.getAttribute("data-guid")) !== key) return;
+    const dur = Number(row.getAttribute("data-duration")) || null;
+    const slot = row.querySelector("[data-prog-slot]");
+    if (slot) {
+      slot.innerHTML = progressBadgeHtml(progress, dur, progressBadgeOptsForRow(row));
+    }
+    if (progress) {
+      try {
+        row.setAttribute("data-progress", JSON.stringify(progress));
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    const label = completed ? "取消已听完" : "标记已听完";
+    row.querySelectorAll('[data-more-act="toggle-completed"]').forEach((btn) => {
+      const span = btn.querySelector("span:not(.ico)");
+      if (span) span.textContent = label;
+      btn.title = label;
+    });
+  });
+}
+
+/**
+ * 标记已听完 / 取消已听完.
+ *
+ * Does not start playback, switch tracks, or clear the queue: it only writes the
+ * manual completion flag (and history for a never-played episode).
+ */
+export async function toggleEpisodeCompleted(ep) {
+  if (!ep || !ep.feedUrl || !ep.guid) {
+    notify("缺少剧集身份，无法标记", "warn");
+    return { ok: false, missing: true };
+  }
+  const wasCompleted = episodeIsCompleted(ep);
+  const next = !wasCompleted;
+  try {
+    const r = await api.markEpisodeCompleted({
+      feedUrl: ep.feedUrl,
+      guid: ep.guid,
+      completed: next,
+      title: ep.title,
+      showTitle: ep.showTitle || "",
+      coverUrl: ep.coverUrl || null,
+      durationSec: ep.durationSec != null ? ep.durationSec : ep.duration ?? null,
+      subscriptionId: ep.subscriptionId || "",
+      dedupKey: ep.dedupKey || "",
+    });
+    if (!r || !r.ok) {
+      notify((r && r.error) || "标记失败", "err");
+      return { ok: false, error: r && r.error };
+    }
+    const saved = r.progress
+      ? { ...r.progress }
+      : {
+          positionSec:
+            ep.progress && ep.progress.positionSec != null
+              ? ep.progress.positionSec
+              : ep.positionSec || 0,
+          durationSec: ep.durationSec != null ? ep.durationSec : ep.duration ?? null,
+          completed: next,
+          manualCompleted: next,
+          manualUncompleted: !next,
+        };
+    const completed = saved.completed === true;
+    ep.manualCompleted = saved.manualCompleted === true;
+    ep.progress = { ...saved };
+    if (typeof ep.completed === "boolean") ep.completed = completed;
+    syncEpisodeCompletionInStore(ep.feedUrl, ep.guid, saved);
+    paintEpisodeCompletionRows(ep.feedUrl, ep.guid, saved, completed);
+    notify(next ? "已标记为已听完" : "已取消已听完", "ok");
+    return { ok: true, completed, manualCompleted: next };
+  } catch (e) {
+    notify(String(e), "err");
+    return { ok: false, error: String(e) };
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* cast to MIoT speaker                                                */
 /* ------------------------------------------------------------------ */
@@ -2890,6 +3035,7 @@ export async function castToSpeaker(songId, opts = {}) {
       deviceId: opts.deviceId,
       songIds: plan.songIds,
       songId: plan.songId,
+      startTitle: (opts.prepareIfMissing && opts.prepareIfMissing.title) || "",
     });
   } catch (e) {
     notify(String((e && e.message) || e), "err");
@@ -2913,10 +3059,31 @@ export async function castQueueToSpeaker(opts = {}) {
   )
     .map((id) => Number(id))
     .filter((id) => Number.isFinite(id) && id > 0);
-  const songId =
+  const explicitSongId =
     Number.isFinite(Number(opts.songId)) && Number(opts.songId) > 0
       ? Number(opts.songId)
-      : songIds[0];
+      : null;
+  let songId = explicitSongId;
+  let startTitle = typeof opts.startTitle === "string" ? opts.startTitle : "";
+
+  // Whole-list「播客」menu cast (no explicit episode): use the podcast episode
+  // the host is playing/paused on, otherwise the first row. Never pick a
+  //「最近听过」guess and never reorder the saved list.
+  if (!explicitSongId) {
+    const snap = Playback.get();
+    const start = resolveCastAllStart({
+      queueSongs: data.queueSongs,
+      currentSongId: Playback.currentSongId(snap),
+      currentEpisode: snap.current,
+      phase: snap.phase,
+    });
+    if (start) {
+      songIds = start.songIds;
+      songId = start.songId;
+      if (!startTitle) startTitle = start.startTitle;
+    }
+  }
+
   // Empty「播客」after finishing the queue is normal. A cast that names the
   // episode must still seed the list instead of asking the user to pre-fill.
   if (!songIds.length && Number.isFinite(songId) && songId > 0) {
@@ -2935,8 +3102,12 @@ export async function castQueueToSpeaker(opts = {}) {
     });
     if (r && r.ok) {
       notify(
-        `已投放到${r.deviceName ? `「${r.deviceName}」` : "小爱音箱"}：从这一集按「播客」列表顺序播放`,
-        "ok"
+        castOutcomeMessage({
+          startTitle: r.startTitle || startTitle,
+          relay: r.relay,
+          deviceName: r.deviceName,
+        }),
+        castRelayNeedsWarning(r.relay) ? "warn" : "ok"
       );
       await reloadQueue();
       return;

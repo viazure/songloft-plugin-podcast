@@ -116,6 +116,13 @@ export async function loadSettings() {
       removeFinished.checked = on;
       removeFinished.setAttribute("aria-checked", on ? "true" : "false");
     }
+    const speakerResume = $("speakerResumeFromProgress");
+    if (speakerResume) {
+      // Absent field = older plugin build; the server default is on.
+      const on = r.speakerResumeFromProgress !== false;
+      speakerResume.checked = on;
+      speakerResume.setAttribute("aria-checked", on ? "true" : "false");
+    }
     const listCardBorders = $("listCardBorders");
     if (listCardBorders) {
       const on = normalizeListCardBorders(r.listCardBorders);
@@ -257,6 +264,35 @@ export function bindSettings() {
         // Never leave the switch showing a state the server did not take.
         removeFinished.checked = !next;
         removeFinished.setAttribute("aria-checked", !next ? "true" : "false");
+        notify(`保存失败：${String((e && e.message) || e)}`, "err");
+      }
+    });
+  }
+
+  const speakerResume = $("speakerResumeFromProgress");
+  if (speakerResume && speakerResume.dataset.bound !== "1") {
+    speakerResume.dataset.bound = "1";
+    speakerResume.addEventListener("change", async () => {
+      const next = !!speakerResume.checked;
+      speakerResume.setAttribute("aria-checked", next ? "true" : "false");
+      try {
+        const r = await api.saveSettings({ speakerResumeFromProgress: next });
+        const saved =
+          r && r.speakerResumeFromProgress !== undefined
+            ? r.speakerResumeFromProgress !== false
+            : next;
+        speakerResume.checked = saved;
+        speakerResume.setAttribute("aria-checked", saved ? "true" : "false");
+        patch({ settings: { ...(getData().settings || {}), speakerResumeFromProgress: saved } });
+        notify(
+          saved
+            ? "投放后会尝试从已保存进度接力"
+            : "投放后从这一集开头播放",
+          "ok"
+        );
+      } catch (e) {
+        speakerResume.checked = !next;
+        speakerResume.setAttribute("aria-checked", !next ? "true" : "false");
         notify(`保存失败：${String((e && e.message) || e)}`, "err");
       }
     });

@@ -156,10 +156,12 @@
               </button>
             </div>
           </div>
+          <div id="subsStarStrip" class="subs-star-strip" hidden></div>
           <div id="subsGroupChips" class="sub-group-chips-mount" hidden></div>
           <div id="subsSelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnSubsDeleteSelected" disabled>删除所选</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btnSubsMoveGroup" disabled>移到分组</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="btnSubsStarSelected" disabled>星标</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btnSubsSelectCancel">取消</button>
             <span id="subsSelectCount" class="muted"></span>
           </div>
@@ -284,8 +286,15 @@
             </div>
           </div>
           <p class="muted">
-            需先安装并登录「智能音箱」插件。投放后音箱从这一集在「播客」列表中的位置起顺序播放，不会改动列表顺序。
+            需先安装并登录「智能音箱」插件。单集投放从你点的那一集开始；「播客」列表菜单的整表投放在有正在播的播客单集时从这一集开始，否则从列表第一集开始，都按列表顺序播放，不会改动列表顺序。
           </p>
+          <label class="switch-card" for="speakerResumeFromProgress">
+            <input id="speakerResumeFromProgress" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
+            <span class="switch-card__text">
+              <span class="switch-card__label">投放到音箱时从已保存进度接力</span>
+              <span class="switch-card__hint muted">投放成功后，尝试跳到这一集已保存的进度。关闭后，投放到音箱从这一集开头播放。</span>
+            </span>
+          </label>
           <div id="castDeviceList" class="cast-devices">
             <div class="empty">正在读取音箱…</div>
           </div>

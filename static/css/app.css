@@ -1395,6 +1395,45 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 .queue-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: var(--space-3); }
 
 /* ---------- subscriptions ---------- */
+.subs-star-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 2px 10px;
+}
+.subs-star-strip[hidden] { display: none; }
+.subs-star-strip__title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.subs-star-strip__track {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.subs-star-strip__track::-webkit-scrollbar { display: none; }
+.subs-star-strip__item {
+  flex: 0 0 auto;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cover-radius);
+  background: transparent;
+  overflow: hidden;
+  cursor: pointer;
+}
+.subs-star-strip__item:hover { filter: brightness(0.96); }
+.subs-star-strip__item .sub-card__cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
 .sub-group-chips-mount {
   display: flex;
   flex-wrap: wrap;

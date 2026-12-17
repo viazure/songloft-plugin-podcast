@@ -78,6 +78,39 @@ export function progressBadgeOptsForRow(row) {
   return {};
 }
 
+/**
+ * True when a row's episode should show「已听完」— manual mark, near-end, or a
+ * sticky completed flag with no trustworthy mid-track position.
+ */
+export function episodeIsCompleted(ep) {
+  if (!ep) return false;
+  const prog =
+    ep.progress ||
+    (ep.positionSec !== undefined || ep.completed !== undefined
+      ? {
+          positionSec: ep.positionSec,
+          durationSec: ep.durationSec,
+          completed: ep.completed,
+          manualCompleted: ep.manualCompleted,
+          manualUncompleted: ep.manualUncompleted,
+        }
+      : null);
+  const dur = ep.durationSec != null ? ep.durationSec : ep.duration;
+  const healed = effectiveProgress(prog, dur);
+  return !!(healed && healed.completed);
+}
+
+/** 「更多」item for 标记已听完 / 取消已听完. */
+export function completionMenuItem(ep, idx) {
+  const completed = episodeIsCompleted(ep);
+  return {
+    key: "toggle-completed",
+    label: completed ? "取消已听完" : "标记已听完",
+    iconName: completed ? "checkCircle" : "check",
+    attrs: `data-idx="${idx}"`,
+  };
+}
+
 /** Cover image, or a coloured initial when no absolute url is available. */
 export function coverHtml(url, title, cls) {
   const klass = cls || "ep-cover";

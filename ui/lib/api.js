@@ -89,6 +89,11 @@ export const api = {
     post("/api/subscriptions/batch-delete", { ids }),
   moveSubscriptionsToGroup: (ids, group) =>
     post("/api/subscriptions/group-move", { ids, group }),
+  /** Channel-level star (separate from episode favourites). */
+  starSubscription: (id, starred) =>
+    post(`/api/subscriptions/${enc(id)}/star`, { starred }),
+  batchStarSubscriptions: (ids, starred) =>
+    post("/api/subscriptions/batch-star", { ids, starred }),
   updateSubscriptionUrl: (id, url) => put(`/api/subscriptions/${enc(id)}`, { url }),
   /** Persist skip-intro / skip-outro without refetching the feed. */
   updateSubscriptionSkip: (id, body) => put(`/api/subscriptions/${enc(id)}`, body),
@@ -118,6 +123,7 @@ export const api = {
   clearHistory: () => post("/api/history/clear", {}),
 
   saveProgress: (body) => post("/api/progress", body),
+  markEpisodeCompleted: (body) => post("/api/progress/mark-completed", body),
   getProgressOne: (feedUrl, guid) =>
     get(`/api/progress/one?feedUrl=${enc(feedUrl)}&guid=${enc(guid)}`),
   /** Drop one-shot prev-promote flag after UI Host.play(previous). */
