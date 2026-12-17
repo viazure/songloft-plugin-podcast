@@ -1399,7 +1399,10 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 2px 10px;
+  /* No horizontal padding: the rail's left edge must line up with the
+     subscription cards. On desktop the list's -8px margin plus the 8px
+     scrollbar gutter cancels out, so card left = card content left here too. */
+  padding: 0 0 10px;
 }
 .subs-star-strip[hidden] { display: none; }
 .subs-star-strip__title {
@@ -1415,10 +1418,16 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   scrollbar-width: none;
 }
 .subs-star-strip__track::-webkit-scrollbar { display: none; }
-.subs-star-strip__item {
+.subs-star-strip__cell {
+  position: relative;
   flex: 0 0 auto;
-  width: 56px;
-  height: 56px;
+  width: 72px;
+  height: 72px;
+}
+.subs-star-strip__item {
+  display: block;
+  width: 72px;
+  height: 72px;
   padding: 0;
   border: 0;
   border-radius: var(--cover-radius);
@@ -1433,6 +1442,43 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   height: 100%;
   border-radius: inherit;
   object-fit: cover;
+}
+/* Small solid-star badge in the cover's top-right corner. The 24px button is
+   the tap target; the visible circle is 20px via ::before. */
+.subs-star-strip__unstar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+.subs-star-strip__unstar::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  background: var(--star);
+}
+.subs-star-strip__unstar .ico {
+  position: relative;
+  z-index: 1;
+}
+.subs-star-strip__unstar .ico svg {
+  fill: currentColor;
+  stroke: none;
+}
+.subs-star-strip__unstar:hover::before { filter: brightness(0.94); }
+.subs-star-strip__unstar:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 70%, transparent);
+  outline-offset: 1px;
 }
 .sub-group-chips-mount {
   display: flex;

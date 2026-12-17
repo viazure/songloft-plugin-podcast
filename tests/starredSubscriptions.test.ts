@@ -144,6 +144,29 @@ describe("starred subscriptions", () => {
     );
   });
 
+  it("sizes star rail covers at 72px with no 2px left inset", () => {
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    const itemRule = css.match(/\.subs-star-strip__item\s*\{([^}]*)\}/)?.[1] || "";
+    expect(itemRule).toContain("width: 72px");
+    expect(itemRule).toContain("height: 72px");
+    const stripRule = css.match(/\.subs-star-strip\s*\{([^}]*)\}/)?.[1] || "";
+    expect(stripRule).toMatch(/padding:\s*0\s+0\s+10px/);
+    expect(stripRule).not.toMatch(/padding:\s*0\s+2px/);
+  });
+
+  it("renders a separate unstar badge after the cover button", () => {
+    const src = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const openIdx = src.indexOf('data-star-open="${id}"');
+    const closeIdx = src.indexOf("`</button>` +", openIdx);
+    const removeIdx = src.indexOf('data-star-remove="${id}"');
+    expect(openIdx).toBeGreaterThan(-1);
+    expect(closeIdx).toBeGreaterThan(openIdx);
+    expect(removeIdx).toBeGreaterThan(closeIdx);
+    expect(src).toMatch(/data-star-remove="\$\{id\}"[\s\S]*?aria-label="取消星标"/);
+    expect(src).toContain('title="取消星标"');
+    expect(src).toContain("starSubscription(id, false)");
+  });
+
   it("renders the star rail between search and group chips", () => {
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     const search = html.indexOf('id="subSearch"');

@@ -485,12 +485,19 @@ function paintStarStrip(all) {
     starred
       .map((sub) => {
         const label = sub.title || sub.url || "频道";
+        const id = escapeHtml(sub.id);
         return (
-          `<button type="button" class="subs-star-strip__item" data-star-open="${escapeHtml(
-            sub.id
-          )}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">` +
+          `<span class="subs-star-strip__cell">` +
+          `<button type="button" class="subs-star-strip__item" data-star-open="${id}" title="${escapeHtml(
+            label
+          )}" aria-label="${escapeHtml(label)}">` +
           subCoverHtml(sub) +
-          `</button>`
+          `</button>` +
+          `<button type="button" class="subs-star-strip__unstar" data-star-remove="${id}" ` +
+          `aria-label="取消星标" title="取消星标">` +
+          icon("star", 12) +
+          `</button>` +
+          `</span>`
         );
       })
       .join("") +
@@ -500,6 +507,27 @@ function paintStarStrip(all) {
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-star-open");
       if (id) void openEpisodes(id);
+    });
+  });
+  mount.querySelectorAll("[data-star-remove]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute("data-star-remove");
+      if (!id) return;
+      void (async () => {
+        try {
+          const r = await api.starSubscription(id, false);
+          if (!r || !r.ok) {
+            notify((r && r.error) || "星标保存失败", "err");
+            return;
+          }
+          notify("已取消星标", "ok");
+          await reloadSubs();
+          renderSubs();
+        } catch (err) {
+          notify(String(err), "err");
+        }
+      })();
     });
   });
 }
