@@ -154,27 +154,74 @@ describe("starred subscriptions", () => {
     expect(stripRule).not.toMatch(/padding:\s*0\s+2px/);
   });
 
-  it("renders a separate unstar badge after the cover button", () => {
-    const src = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
-    const openIdx = src.indexOf('data-star-open="${id}"');
-    const closeIdx = src.indexOf("`</button>` +", openIdx);
-    const removeIdx = src.indexOf('data-star-remove="${id}"');
-    expect(openIdx).toBeGreaterThan(-1);
-    expect(closeIdx).toBeGreaterThan(openIdx);
-    expect(removeIdx).toBeGreaterThan(closeIdx);
-    expect(src).toMatch(/data-star-remove="\$\{id\}"[\s\S]*?aria-label="取消星标"/);
-    expect(src).toContain('title="取消星标"');
-    expect(src).toContain("starSubscription(id, false)");
+  it("star rail has no corner unstar control; cancel star stays on more-menu / multi-select", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    expect(js).not.toContain("subs-star-strip__unstar");
+    expect(js).not.toContain("data-star-remove");
+    expect(css).not.toContain(".subs-star-strip__unstar");
+    expect(js).toContain('data-star-open="${id}"');
+    expect(js).toContain('"取消星标"');
+    expect(js).toContain("btnSubsStarSelected");
   });
 
-  it("renders the star rail between search and group chips", () => {
+  it("list layout shows 星标订阅 + 所有订阅 only when compact, starred, and not searching", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    expect(js).toContain("shouldShowStarredSections");
+    expect(js).toContain('subsLayout === "compact"');
+    expect(js).toContain("!subQuery.trim()");
+    expect(js).toContain("paintAllSubsTitle");
+    expect(js).toContain("所有订阅");
+    expect(js).toContain("星标订阅");
+  });
+
+  it("DOM order: star strip, 所有订阅 title, then group chips (chips sit under the title)", () => {
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     const search = html.indexOf('id="subSearch"');
     const rail = html.indexOf('id="subsStarStrip"');
+    const allTitle = html.indexOf('id="subsAllTitle"');
     const chips = html.indexOf('id="subsGroupChips"');
+    const select = html.indexOf('id="subsSelectBar"');
+    const list = html.indexOf('id="subList"');
     expect(search).toBeGreaterThan(-1);
     expect(rail).toBeGreaterThan(search);
-    expect(chips).toBeGreaterThan(rail);
+    expect(allTitle).toBeGreaterThan(rail);
+    expect(chips).toBeGreaterThan(allTitle);
+    expect(select).toBeGreaterThan(chips);
+    expect(list).toBeGreaterThan(select);
+    expect(html).toContain(">所有订阅<");
     expect(html).toContain('id="btnSubsStarSelected"');
+  });
+
+  it("large layout paints a display-only bottom-left star badge on starred covers", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    expect(js).toContain("sub-card__star-badge");
+    expect(js).toContain('title="已星标"');
+    expect(js).toContain('aria-hidden="true"');
+    expect(js).toMatch(/const isStarred = typeof s\.starredAt === "number" && s\.starredAt > 0/);
+    expect(js).toMatch(/subCoverHtml\(s\) \+\s*\n\s*starBadge/);
+    const badgeRule =
+      css.match(/\.sub-grid\.is-large \.sub-card__star-badge\s*\{([^}]*)\}/)?.[1] || "";
+    expect(badgeRule).toContain("pointer-events: none");
+    expect(badgeRule).toContain("left: 6px");
+    expect(badgeRule).toContain("bottom: 6px");
+    expect(badgeRule).toContain("border-radius: var(--cover-radius)");
+    expect(badgeRule).toMatch(/display:\s*inline-flex/);
+    const hiddenRule = css.match(/\.sub-card__star-badge\s*\{([^}]*)\}/)?.[1] || "";
+    expect(hiddenRule).toContain("display: none");
+    expect(css).toMatch(
+      /\.sub-grid\.is-large \.sub-card__star-badge \.ico svg\s*\{[^}]*fill:\s*currentColor/
+    );
+  });
+
+  it("syncSubsLayoutUi refreshes star rail / 所有订阅 when layout flips", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const syncIdx = js.indexOf("function syncSubsLayoutUi()");
+    const paintInSync = js.indexOf("paintStarStrip(getData().subs || [])", syncIdx);
+    const syncEnd = js.indexOf("\nexport function applySubsLayoutSetting", syncIdx);
+    expect(syncIdx).toBeGreaterThan(-1);
+    expect(paintInSync).toBeGreaterThan(syncIdx);
+    expect(paintInSync).toBeLessThan(syncEnd);
   });
 });

@@ -46,12 +46,16 @@ function syncSubsLayoutUi() {
   const box = $("subList");
   if (box) box.classList.toggle("is-large", subsLayout === "large");
   const btn = $("btnSubsLayout");
-  if (!btn) return;
-  const large = subsLayout === "large";
-  btn.classList.toggle("is-on", large);
-  btn.setAttribute("aria-pressed", large ? "true" : "false");
-  btn.title = large ? "列表布局" : "大图布局";
-  setButtonIcon(btn, large ? "layoutList" : "layoutGrid", 16);
+  if (btn) {
+    const large = subsLayout === "large";
+    btn.classList.toggle("is-on", large);
+    btn.setAttribute("aria-pressed", large ? "true" : "false");
+    btn.title = large ? "列表布局" : "大图布局";
+    setButtonIcon(btn, large ? "layoutList" : "layoutGrid", 16);
+  }
+  // Keep compact star rail / 「所有订阅」 title in sync when layout flips
+  // without a full list rebuild (large badges are CSS-driven via .is-large).
+  paintStarStrip(getData().subs || []);
 }
 
 /** Apply layout from /api/settings (or saveSettings response). */
@@ -468,14 +472,33 @@ function subCoverHtml(sub) {
   );
 }
 
-/** 「星标订阅」horizontal cover rail: only shown when there is a star and no search. */
+/** Compact list only: show star rail + 「所有订阅」 when starred and not searching. */
+function shouldShowStarredSections(all) {
+  return (
+    subsLayout === "compact" &&
+    !subQuery.trim() &&
+    starredSubs(all).length > 0
+  );
+}
+
+function paintAllSubsTitle(all) {
+  const el = $("subsAllTitle");
+  if (!el) return;
+  el.hidden = !shouldShowStarredSections(all);
+}
+
+/** 「星标订阅」horizontal cover rail: compact + has stars + no search. No unstar control. */
 function paintStarStrip(all) {
   const mount = $("subsStarStrip");
-  if (!mount) return;
+  if (!mount) {
+    paintAllSubsTitle(all);
+    return;
+  }
   const starred = starredSubs(all);
-  if (subQuery.trim() || !starred.length) {
+  if (!shouldShowStarredSections(all)) {
     mount.hidden = true;
     mount.innerHTML = "";
+    paintAllSubsTitle(all);
     return;
   }
   mount.hidden = false;
@@ -493,10 +516,6 @@ function paintStarStrip(all) {
           )}" aria-label="${escapeHtml(label)}">` +
           subCoverHtml(sub) +
           `</button>` +
-          `<button type="button" class="subs-star-strip__unstar" data-star-remove="${id}" ` +
-          `aria-label="取消星标" title="取消星标">` +
-          icon("star", 12) +
-          `</button>` +
           `</span>`
         );
       })
@@ -509,27 +528,7 @@ function paintStarStrip(all) {
       if (id) void openEpisodes(id);
     });
   });
-  mount.querySelectorAll("[data-star-remove]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const id = btn.getAttribute("data-star-remove");
-      if (!id) return;
-      void (async () => {
-        try {
-          const r = await api.starSubscription(id, false);
-          if (!r || !r.ok) {
-            notify((r && r.error) || "星标保存失败", "err");
-            return;
-          }
-          notify("已取消星标", "ok");
-          await reloadSubs();
-          renderSubs();
-        } catch (err) {
-          notify(String(err), "err");
-        }
-      })();
-    });
-  });
+  paintAllSubsTitle(all);
 }
 
 export function renderSubs() {
@@ -625,12 +624,19 @@ export function renderSubs() {
             ],
             "sub-" + s.id
           );
+      const isStarred = typeof s.starredAt === "number" && s.starredAt > 0;
+      const starBadge = isStarred
+        ? `<span class="sub-card__star-badge" aria-hidden="true" title="已星标">` +
+          icon("star", 12) +
+          `</span>`
+        : "";
       return (
         `<div class="sub-card${selectState.mode ? " select-mode" : ""}${
           selected ? " is-selected" : ""
         }" data-sub-card data-sub-id="${escapeHtml(s.id)}" data-idx="${idx}" role="button" tabindex="0">` +
         lead +
         subCoverHtml(s) +
+        starBadge +
         `<div class="sub-card__body">` +
         `<div class="sub-card__title">${escapeHtml(s.title || s.url)}</div>` +
         authorHtml +
