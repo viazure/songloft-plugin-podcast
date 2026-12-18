@@ -406,12 +406,13 @@ main .card.card--fill,
 .card__head {
   display: flex;
   align-items: center;
+  min-height: var(--action-size);
   justify-content: space-between;
   gap: var(--space-3);
   flex-wrap: wrap;
   margin-bottom: var(--space-3);
 }
-.card__head-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.card__head-main { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--action-size); }
 .card__head .sub { color: var(--muted); font-size: 0.78rem; margin: 2px 0 0; }
 .scroll-body {
   flex: 1;
@@ -487,11 +488,11 @@ main .card.card--fill,
 }
 .search .ico svg { display: block; }
 .search input {
-  padding-left: 32px;
-  padding-right: 30px;
-  min-height: 34px;
+  height: var(--action-size);
+  padding: 0 30px 0 32px;
+  min-height: 0;
   line-height: 1.2;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--canvas);
 }
 .search__clear {
@@ -1782,16 +1783,14 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
 .sub-card__err { font-size: 0.73rem; color: var(--err); }
 
 /* ---------- history tools ---------- */
-.history-tools,
-.list-tools {
+.history-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 0 2px 8px;
 }
-.history-tools .search,
-.list-tools .search {
+.history-tools .search {
   flex: 1 1 180px;
   min-width: 0;
 }
@@ -2924,6 +2923,8 @@ input.skip-edit__field {
 
   .sub-grid { grid-template-columns: 1fr; }
   .search { max-width: none; flex: 1 1 100%; }
+  /* 订阅页 DOM 顺序为 标题 → 搜索 → 按钮；窄屏让搜索排到最后，落到第二行占满整行，标题和按钮留在第一行 */
+  #tab-subs .card__head > .search { order: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
