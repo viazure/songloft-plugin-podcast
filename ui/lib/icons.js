@@ -78,7 +78,7 @@ export const ICONS = {
 export function icon(name, size) {
   const body = ICONS[name];
   if (!body) return "";
-  const s = size || 18;
+  const s = size || 16;
   return (
     `<span class="ico" style="width:${s}px;height:${s}px" aria-hidden="true">` +
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${body}</svg>` +
@@ -89,7 +89,7 @@ export function icon(name, size) {
 /** Replace a button's content with an icon. */
 export function setButtonIcon(btn, name, size) {
   if (!btn) return;
-  btn.innerHTML = icon(name, size || 18);
+  btn.innerHTML = icon(name, size || 16);
 }
 
 /**
@@ -105,7 +105,7 @@ export function replaceIcon(el, name, size) {
   if (s == null) {
     const raw = (typeof ico.getAttribute === "function" && ico.getAttribute("style")) || "";
     const m = /width:\s*(\d+)/.exec(String(raw));
-    s = m ? Number(m[1]) : 18;
+    s = m ? Number(m[1]) : 16;
   }
   ico.outerHTML = icon(name, s);
   return true;

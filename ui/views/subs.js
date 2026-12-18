@@ -90,7 +90,7 @@ function paintSubsGroupChips(all) {
     subGroupFilter = "";
   }
   const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml, {
-    manageIconHtml: icon("folder", 15),
+    manageIconHtml: icon("folder", 16),
   });
   if (!html) {
     mount.hidden = true;

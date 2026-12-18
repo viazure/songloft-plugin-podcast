@@ -78,7 +78,13 @@
   --row-pad: 12px;
   --row-gap: 9px;
   --cover-size: 58px;
-  --action-size: 33px;
+  --action-size: 32px;
+
+  /* Icon (glyph) scale — even sizes on the 4px grid. */
+  --ico-xs: 12px;
+  --ico-sm: 14px;
+  --ico-md: 16px;
+  --ico-lg: 18px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -87,7 +93,6 @@
   --space-5: 20px;
 
   --ctl-h: 36px;
-  --icon-btn-size: 38px;
   --page-pad: 16px;
 
   /* Elevation only for floating chrome (menus, sheets). List cards stay flat. */
@@ -230,18 +235,20 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
    soft error-container tint that read as a leftover tonal pill. */
 .btn--danger { background: var(--err); color: var(--err-ink); }
 .btn--danger:hover { background: color-mix(in srgb, var(--err) 88%, #000); }
-.btn--sm { min-height: 30px; padding: 4px 10px; font-size: 0.8rem; }
+.btn--sm { min-height: 32px; padding: 4px 10px; font-size: 0.8rem; }
 
 .icon-btn {
-  width: var(--icon-btn-size);
-  height: var(--icon-btn-size);
+  width: var(--action-size);
+  height: var(--action-size);
   padding: 0;
   display: inline-grid;
   place-items: center;
-  border-radius: var(--radius);
+  border-radius: var(--action-radius);
   background: var(--surface-3);
   color: var(--text);
 }
+/* Every icon button draws its glyph at the same 16px size. */
+.icon-btn .ico { width: var(--ico-md); height: var(--ico-md); }
 .icon-btn:hover { background: color-mix(in srgb, var(--text) 14%, var(--canvas)); }
 /* Play/favourite are the only filled buttons; everything else stays neutral so
    a list of rows does not turn into a wall of coloured squares. */
@@ -265,7 +272,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .row--tight { margin-top: 0; }
 .toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.toolbar .icon-btn { width: 34px; height: 34px; }
 
 /* ---------- app shell ---------- */
 .app-head {
@@ -276,13 +282,13 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   gap: var(--space-3);
 }
 .app-head .brand-mark {
-  width: 30px; height: 30px;
+  width: 32px; height: 32px;
   border-radius: var(--radius-sm);
   background: linear-gradient(135deg, #b150e2, #872ec4);
   display: grid; place-items: center;
   color: #fff;
 }
-.app-head .brand-mark .ico { width: 18px; height: 18px; }
+.app-head .brand-mark .ico { width: var(--ico-lg); height: var(--ico-lg); }
 .app-head__title { display: flex; align-items: center; gap: 10px; }
 
 .layout {
@@ -369,7 +375,7 @@ main > section > .card:not(.card--fill) {
   color: var(--text);
   font-size: 0.88rem;
 }
-.nav button .ico { width: 15px; height: 15px; }
+.nav button .ico { width: var(--ico-sm); height: var(--ico-sm); }
 /* Selected tab: tinted fill + accent border, never a solid block. */
 .nav button[aria-current="page"] {
   background: var(--brand-soft);
@@ -473,8 +479,8 @@ main .card.card--fill,
   left: 10px;
   top: 50%;
   transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
+  width: var(--ico-md);
+  height: var(--ico-md);
   color: var(--muted);
   pointer-events: none;
   display: block;
@@ -493,8 +499,8 @@ main .card.card--fill,
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   display: grid;
   place-items: center;
@@ -502,7 +508,7 @@ main .card.card--fill,
   background: transparent;
   color: var(--muted);
 }
-.search__clear .ico { position: static; transform: none; width: 14px; height: 14px; }
+.search__clear .ico { position: static; transform: none; width: var(--ico-sm); height: var(--ico-sm); }
 .search__clear:hover { background: var(--surface-3); }
 
 /* ---------- list rows ---------- */
@@ -1038,10 +1044,10 @@ html.list-card-borders .fav-row {
 }
 .prog-badge .prog-check {
   display: inline-flex;
-  flex: 0 0 15px;
+  flex: 0 0 var(--ico-sm);
   align-items: center;
   justify-content: center;
-  width: 15px; height: 15px;
+  width: var(--ico-sm); height: var(--ico-sm);
   line-height: 0;
   color: var(--brand);
 }
@@ -1203,7 +1209,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 }
 .more-menu button:hover { background: var(--surface-3); }
 .more-menu button.danger-text { color: var(--err); }
-.more-menu button .ico { width: 15px; height: 15px; color: var(--muted); }
+.more-menu button .ico { width: var(--ico-sm); height: var(--ico-sm); color: var(--muted); }
 /* Inset focus ring — outer outline clips oddly on fixed menus (orange arc). */
 .more-menu button:focus-visible {
   outline: none;
@@ -1465,8 +1471,8 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   color: var(--text);
 }
 .sub-group-manage {
-  width: 34px;
-  height: 34px;
+  width: var(--action-size);
+  height: var(--action-size);
   margin-left: auto;
   padding: 0;
   border: 0;
@@ -1551,7 +1557,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   gap: 6px;
 }
 .sub-group-manager__actions .btn {
-  min-height: 30px;
+  min-height: 32px;
   padding: 4px 10px;
 }
 .sub-grid.is-large {
@@ -1626,8 +1632,8 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--cover-radius);
   pointer-events: none;
   background: color-mix(in srgb, var(--canvas) 72%, transparent);
@@ -1636,8 +1642,8 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
 }
 .sub-grid.is-large .sub-card__star-badge .ico {
-  width: 12px;
-  height: 12px;
+  width: var(--ico-xs);
+  height: var(--ico-xs);
 }
 .sub-grid.is-large .sub-card__star-badge .ico svg {
   display: block;
@@ -2762,7 +2768,7 @@ input.skip-edit__field {
   right: 18px;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: var(--z-fab);
-  width: 42px; height: 42px;
+  width: 40px; height: 40px;
   padding: 0;
   border-radius: var(--radius-full);
   display: grid;
@@ -2814,7 +2820,6 @@ input.skip-edit__field {
     --cover-radius: var(--radius-xs);
     --row-pad: 10px;
     --row-gap: 8px;
-    --action-size: 34px;
   }
   .ep-head, .fav-head { grid-template-columns: var(--cover-size) minmax(0, 1fr); }
   .scroll-body {
@@ -2826,10 +2831,18 @@ input.skip-edit__field {
   /* queue sheet: same cover|title|play|more strip, larger hit targets */
   .q-row {
     --q-cover: 44px;
-    --action-size: 40px;
     grid-template-columns: 16px var(--q-cover) minmax(0, 1fr) var(--action-size) var(--action-size);
     gap: 8px;
     padding: 10px;
+  }
+  /* Visible box stays 32px; an invisible ::after widens the tap area to 40px. */
+  .q-row .icon-btn {
+    position: relative;
+  }
+  .q-row .icon-btn::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
   .q-row .ep-title--tap {
     font-size: 0.86rem;

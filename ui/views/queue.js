@@ -81,7 +81,7 @@ function syncQueueToggleButtons(open) {
     btnTop.setAttribute("aria-pressed", open ? "true" : "false");
     btnTop.setAttribute("title", label);
     btnTop.setAttribute("aria-label", label);
-    setButtonIcon(btnTop, "listMusic", 17);
+    setButtonIcon(btnTop, "listMusic", 16);
   }
 }
 

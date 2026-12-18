@@ -35,16 +35,16 @@ describe("progressBadgeHtml", () => {
     expect(html).toContain("2:00");
   });
 
-  it("fits the completed 15px check icon without clipping its lower arc", () => {
+  it("fits the completed 14px check icon without clipping its lower arc", () => {
     const html = progressBadgeHtml({ positionSec: 120, durationSec: 120, completed: true }, 120);
     expect(html).toContain('class="prog-check"');
-    expect(html).toContain('style="width:15px;height:15px"');
+    expect(html).toContain('style="width:14px;height:14px"');
 
     const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
     const checkRule = /^\.prog-badge \.prog-check\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
     expect(checkRule).toMatch(/display:\s*inline-flex/);
-    expect(checkRule).toMatch(/width:\s*15px/);
-    expect(checkRule).toMatch(/height:\s*15px/);
+    expect(checkRule).toMatch(/width:\s*var\(--ico-sm\)/);
+    expect(checkRule).toMatch(/height:\s*var\(--ico-sm\)/);
     expect(checkRule).toMatch(/line-height:\s*0/);
 
     const doneRule = /^\.prog-badge\.done\s*\{([^}]*)\}/m.exec(css)?.[1] || "";

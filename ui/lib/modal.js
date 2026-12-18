@@ -160,7 +160,7 @@ export function openModal(opts = {}) {
       }
     }
     if (action.inQueue) btn.classList.add("is-in-queue");
-    const iconHtml = action.iconName ? icon(action.iconName, 15) : "";
+    const iconHtml = action.iconName ? icon(action.iconName, 14) : "";
     if (action.shortLabel) {
       btn.innerHTML =
         iconHtml +
