@@ -1782,14 +1782,16 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
 .sub-card__err { font-size: 0.73rem; color: var(--err); }
 
 /* ---------- history tools ---------- */
-.history-tools {
+.history-tools,
+.list-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 0 2px 8px;
 }
-.history-tools .search {
+.history-tools .search,
+.list-tools .search {
   flex: 1 1 180px;
   min-width: 0;
 }
