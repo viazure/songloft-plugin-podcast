@@ -27,8 +27,10 @@ import {
 } from "../lib/actions.js";
 
 let query = "";
-/** @type {"all" | "completed"} */
+/** @type {"all" | "uncompleted" | "completed"} */
 let filter = "all";
+const FILTERS = ["all", "uncompleted", "completed"];
+const FILTER_LABELS = { all: "全部", uncompleted: "未听完", completed: "已听完" };
 const selectState = { mode: false, keys: new Set() };
 let unbindHistoryCovers = null;
 
@@ -59,6 +61,7 @@ function withEpisodeMeta(entry) {
 function filtered(items) {
   let list = (items || []).map(withEpisodeMeta);
   if (filter === "completed") list = list.filter(isCompletedEntry);
+  else if (filter === "uncompleted") list = list.filter((h) => !isCompletedEntry(h));
   if (query.trim()) {
     list = list.filter(
       (h) => matchesQuery(h.title, query) || matchesQuery(h.showTitle, query)
@@ -144,9 +147,11 @@ export function renderHistory() {
   const items = filtered(all);
   if (!items.length) {
     box.innerHTML = `<div class="empty">${
-      filter === "completed" && !query.trim()
+      !query.trim() && filter === "completed"
         ? "没有已听完的记录"
-        : "没有匹配的记录"
+        : !query.trim() && filter === "uncompleted"
+          ? "没有未听完的记录"
+          : "没有匹配的记录"
     }</div>`;
     syncSelectUi();
     return;
@@ -250,7 +255,7 @@ export function renderHistory() {
     "toggle-completed": async (entry) => {
       const r = await toggleEpisodeCompleted(entry);
       if (r && r.ok) {
-        // Re-filter「只看已听完」so a cancel removes the row from that view.
+        // Re-filter「已听完」/「未听完」so a toggled row leaves the view it no longer matches.
         renderHistory();
       }
     },
@@ -308,15 +313,80 @@ export function bindHistoryToolbar() {
     });
   }
 
-  const completedOnly = $("historyCompletedOnly");
-  if (completedOnly) {
-    completedOnly.checked = filter === "completed";
-    completedOnly.setAttribute("aria-checked", completedOnly.checked ? "true" : "false");
-    completedOnly.addEventListener("change", () => {
-      filter = completedOnly.checked ? "completed" : "all";
-      completedOnly.setAttribute("aria-checked", completedOnly.checked ? "true" : "false");
+  const filterGroup = $("historyFilter");
+  const cycleBtn = $("historyFilterCycle");
+  const syncCycleUi = () => {
+    if (!cycleBtn) return;
+    const idx = Math.max(0, FILTERS.indexOf(filter));
+    const cur = FILTERS[idx];
+    const next = FILTERS[(idx + 1) % FILTERS.length];
+    cycleBtn.dataset.filter = cur;
+    const label = cycleBtn.querySelector(".history-filter-cycle__label");
+    if (label) label.textContent = FILTER_LABELS[cur];
+    else cycleBtn.textContent = FILTER_LABELS[cur];
+    cycleBtn.setAttribute(
+      "aria-label",
+      "收听状态筛选：当前" + FILTER_LABELS[cur] + "，点击切换到" + FILTER_LABELS[next]
+    );
+  };
+  if (filterGroup) {
+    const options = () =>
+      Array.from(filterGroup.querySelectorAll("[data-history-filter]"));
+    const syncFilterUi = () => {
+      for (const opt of options()) {
+        const on = opt.getAttribute("data-history-filter") === filter;
+        opt.setAttribute("aria-checked", on ? "true" : "false");
+        opt.tabIndex = on ? 0 : -1;
+      }
+      syncCycleUi();
+    };
+    const choose = (next, focus) => {
+      if (!FILTERS.includes(next)) return;
+      filter = next;
+      syncFilterUi();
+      if (focus) {
+        const target = options().find(
+          (opt) => opt.getAttribute("data-history-filter") === next
+        );
+        if (target) target.focus();
+      }
       renderHistory();
+    };
+    syncFilterUi();
+    filterGroup.addEventListener("click", (ev) => {
+      const opt =
+        ev.target instanceof Element
+          ? ev.target.closest("[data-history-filter]")
+          : null;
+      if (!opt || !filterGroup.contains(opt)) return;
+      choose(opt.getAttribute("data-history-filter"), false);
     });
+    // Radio keyboard pattern: arrows move and select, Home / End jump to ends.
+    filterGroup.addEventListener("keydown", (ev) => {
+      const idx = FILTERS.indexOf(filter);
+      let next = null;
+      if (ev.key === "ArrowRight" || ev.key === "ArrowDown") {
+        next = FILTERS[(idx + 1) % FILTERS.length];
+      } else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
+        next = FILTERS[(idx - 1 + FILTERS.length) % FILTERS.length];
+      } else if (ev.key === "Home") {
+        next = FILTERS[0];
+      } else if (ev.key === "End") {
+        next = FILTERS[FILTERS.length - 1];
+      }
+      if (!next) return;
+      ev.preventDefault();
+      choose(next, true);
+    });
+    // 很窄时三段收成一个按钮：点一下（或 Enter / 空格）按 全部 → 未听完 → 已听完 → 全部 切换。
+    if (cycleBtn) {
+      cycleBtn.addEventListener("click", () => {
+        const idx = Math.max(0, FILTERS.indexOf(filter));
+        choose(FILTERS[(idx + 1) % FILTERS.length], false);
+      });
+    }
+  } else {
+    syncCycleUi();
   }
 
   const selectBtn = $("btnHistorySelect");

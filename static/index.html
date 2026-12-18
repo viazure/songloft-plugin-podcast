@@ -92,10 +92,12 @@
                 <span data-icon="x" data-size="14"></span>
               </button>
             </div>
-            <label class="switch-field" title="进度标记已听完，或距结尾 ≤3 秒">
-              <span class="switch-field__label">只看已听完</span>
-              <input type="checkbox" id="historyCompletedOnly" class="switch" role="switch" aria-checked="false" />
-            </label>
+            <div class="history-filter" id="historyFilter" role="radiogroup" aria-label="按收听状态筛选" title="已听完：进度标记已听完，或距结尾 ≤3 秒">
+              <button type="button" class="history-filter__opt" role="radio" data-history-filter="all" aria-checked="true" tabindex="0">全部</button>
+              <button type="button" class="history-filter__opt" role="radio" data-history-filter="uncompleted" aria-checked="false" tabindex="-1">未听完</button>
+              <button type="button" class="history-filter__opt" role="radio" data-history-filter="completed" aria-checked="false" tabindex="-1">已听完</button>
+            </div>
+            <button type="button" class="history-filter-cycle" id="historyFilterCycle" data-filter="all" aria-label="收听状态筛选：当前全部，点击切换到未听完" title="点击切换：全部 → 未听完 → 已听完"><span class="history-filter-cycle__label">全部</span></button>
           </div>
           <div id="historySelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnHistoryDeleteSelected" disabled>删除所选</button>

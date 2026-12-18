@@ -1785,14 +1785,119 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
 /* ---------- history tools ---------- */
 .history-tools {
   display: flex;
-  flex-wrap: wrap;
+  /* 不换行：很窄时单按钮也始终和搜索框同一行（搜索框可缩到 180px 以下） */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   padding: 0 2px 8px;
+  container: history-tools / inline-size;
 }
 .history-tools .search {
   flex: 1 1 180px;
   min-width: 0;
+}
+/* 全部 / 未听完 / 已听完：单选分段，外框与搜索框同高 32px、同圆角 8px */
+.history-filter {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: var(--action-size);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  overflow: hidden;
+}
+.history-filter__opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.history-filter__opt + .history-filter__opt {
+  border-left: 1px solid var(--border);
+}
+.history-filter__opt:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.history-filter__opt[aria-checked="true"] {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+  font-weight: 600;
+}
+.history-filter__opt[aria-checked="true"]:hover {
+  background: color-mix(in srgb, var(--brand) 20%, transparent);
+}
+.history-filter__opt:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 50%, transparent);
+  outline-offset: -2px;
+}
+/* 很窄时的单按钮筛选：显示当前一档，点一下轮流切换。默认隐藏，只在工具区放不下「完整占位的搜索框 + 三段」时出现。
+   按钮宽度固定为最长一档「未听完」的宽度，切换时搜索框宽度不跳动。 */
+.history-filter-cycle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: var(--action-size);
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.history-filter-cycle::before {
+  content: "未听完";
+  grid-area: 1 / 1;
+  visibility: hidden;
+  font-weight: 600;
+}
+.history-filter-cycle__label {
+  grid-area: 1 / 1;
+}
+.history-filter-cycle:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.history-filter-cycle[data-filter="uncompleted"],
+.history-filter-cycle[data-filter="completed"] {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--border));
+  color: var(--brand);
+  font-weight: 600;
+}
+.history-filter-cycle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 50%, transparent);
+  outline-offset: -2px;
+}
+/* 工具区内容宽 ≤415px（约对应视口 ≤475px）时，搜索框与三段并排已放不下完整的占位文字「搜索标题或节目」：
+   隐藏三段，显示单按钮，始终与搜索框同一行，搜索框占剩下的宽度。 */
+@container history-tools (max-width: 415px) {
+  .history-tools .search {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: none;
+  }
+  .history-filter {
+    display: none;
+  }
+  .history-filter-cycle {
+    display: inline-grid;
+    place-items: center;
+  }
 }
 .history-select-bar {
   margin: 0 0 8px;
@@ -2925,6 +3030,17 @@ input.skip-edit__field {
   .search { max-width: none; flex: 1 1 100%; }
   /* 订阅页 DOM 顺序为 标题 → 搜索 → 按钮；窄屏让搜索排到最后，落到第二行占满整行，标题和按钮留在第一行 */
   #tab-subs .card__head > .search { order: 1; }
+  /* 历史页窄屏：搜索的 flex-grow 远大于分段，同一行时剩余空间几乎全给搜索，分段保持内容宽度、紧挨搜索右侧。
+     放不下「完整占位的搜索框 + 三段」时由上面的容器查询收成单按钮，不再换到下一行。 */
+  .history-tools .search { min-width: 180px; flex: 10000 1 180px; }
+}
+
+/* 历史页收成单按钮时（工具区内容宽 ≤415px）：搜索框可缩到 180px 以下，单按钮始终留在同一行右侧。
+   放在窄屏规则之后，覆盖窄屏的 min-width: 180px。 */
+@container history-tools (max-width: 415px) {
+  .history-tools .search {
+    min-width: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
