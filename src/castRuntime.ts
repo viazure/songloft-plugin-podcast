@@ -10,8 +10,11 @@ import {
   listMiotDeviceTargets,
   pickDeviceTarget,
   playPlaylistOnDevice,
+  seekMiotPlayer,
 } from "./castMiot";
-import { loadSettings } from "./store";
+import { resolveEpisodeIdentity } from "./episodeIdentity";
+import { resumeSeekSec } from "./progressMath";
+import { getProgress, loadSettings } from "./store";
 
 export function buildHostCastRuntime(): CastSlotRuntime {
   const anyGlobal = globalThis as unknown as { songloft?: { playlists?: CastSlotRuntime["playlists"] } };
@@ -30,5 +33,17 @@ export function buildHostCastRuntime(): CastSlotRuntime {
     listGroups: fetchMiotGroups,
     playerStatus: fetchMiotPlayerStatus,
     play: playPlaylistOnDevice,
+    async speakerResumeEnabled() {
+      const settings = await loadSettings();
+      // Same opt-out semantics as removeFinishedFromQueue: absent = on.
+      return settings.speakerResumeFromProgress !== false;
+    },
+    async speakerResumeSec(songId) {
+      const identity = await resolveEpisodeIdentity(songId, { remember: false });
+      if (!identity) return null;
+      const prog = await getProgress(identity.feedUrl, identity.guid);
+      return resumeSeekSec(prog, identity.durationSec ?? null);
+    },
+    speakerSeek: seekMiotPlayer,
   };
 }

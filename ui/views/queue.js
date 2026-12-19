@@ -9,7 +9,7 @@
 import { $, setHidden } from "../lib/dom.js";
 import { icon, setButtonIcon } from "../lib/icons.js";
 import { getData, patch } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem } from "../lib/rows.js";
 import { absoluteCoverUrl } from "../lib/format.js";
 import { currentSongId } from "../lib/playback.js";
 import {
@@ -81,7 +81,7 @@ function syncQueueToggleButtons(open) {
     btnTop.setAttribute("aria-pressed", open ? "true" : "false");
     btnTop.setAttribute("title", label);
     btnTop.setAttribute("aria-label", label);
-    setButtonIcon(btnTop, "listMusic", 17);
+    setButtonIcon(btnTop, "listMusic", 16);
   }
 }
 
@@ -220,6 +220,7 @@ function moreHtmlFor(s, idx) {
         attrs: `data-idx="${idx}"${!canFav ? " disabled" : ""}`,
       },
       { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+      completionMenuItem(s, idx),
       { key: "skip", label: "跳过片头片尾", iconName: "clock", attrs: `data-idx="${idx}"` },
       {
         key: "remove",
@@ -290,7 +291,7 @@ function queueRowHandlers() {
       const songIds = live
         .map((s) => Number(s && s.id))
         .filter((id) => Number.isFinite(id) && id > 0);
-      await castQueueToSpeaker({ songIds, songId: song.id });
+      await castQueueToSpeaker({ songIds, songId: song.id, startTitle: song.title || "" });
     },
     fav: async (ep, idx, btn) => {
       const song = liveSongFromBtn(btn) || ep;

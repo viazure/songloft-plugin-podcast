@@ -166,6 +166,10 @@ function stubSubscription(opts: PrepareInput, song: Song, episode: EpisodeSummar
     episodeCount: 1,
     truncated: false,
     ...defaultHistoryIndexFields(),
+    skipIntroSec: 0,
+    skipOutroSec: 0,
+    group: null,
+    starredAt: null,
     episodes: [episode],
   };
 }

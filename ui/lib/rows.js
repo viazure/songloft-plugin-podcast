@@ -50,7 +50,7 @@ export function progressBadgeHtml(prog, durationSec, opts = {}) {
     return (
       `<span class="prog-badge done" title="已听完">` +
       (durText ? `<span class="t">${escapeHtml(durText)}</span>` : "") +
-      `<span class="prog-check">${icon("checkCircle", 15)}</span>` +
+      `<span class="prog-check">${icon("checkCircle", 14)}</span>` +
       `</span>`
     );
   }
@@ -76,6 +76,39 @@ export function progressBadgeOptsForRow(row) {
   if (row.classList && row.classList.contains("q-row")) return { showPosition: true };
   if (row.hasAttribute && row.hasAttribute("data-from-waitlist")) return { showPosition: true };
   return {};
+}
+
+/**
+ * True when a row's episode should show「已听完」— manual mark, near-end, or a
+ * sticky completed flag with no trustworthy mid-track position.
+ */
+export function episodeIsCompleted(ep) {
+  if (!ep) return false;
+  const prog =
+    ep.progress ||
+    (ep.positionSec !== undefined || ep.completed !== undefined
+      ? {
+          positionSec: ep.positionSec,
+          durationSec: ep.durationSec,
+          completed: ep.completed,
+          manualCompleted: ep.manualCompleted,
+          manualUncompleted: ep.manualUncompleted,
+        }
+      : null);
+  const dur = ep.durationSec != null ? ep.durationSec : ep.duration;
+  const healed = effectiveProgress(prog, dur);
+  return !!(healed && healed.completed);
+}
+
+/** 「更多」item for 标记已听完 / 取消已听完. */
+export function completionMenuItem(ep, idx) {
+  const completed = episodeIsCompleted(ep);
+  return {
+    key: "toggle-completed",
+    label: completed ? "取消已听完" : "标记已听完",
+    iconName: completed ? "checkCircle" : "check",
+    attrs: `data-idx="${idx}"`,
+  };
 }
 
 /** Cover image, or a coloured initial when no absolute url is available. */
@@ -241,7 +274,7 @@ export function episodeRowHtml(ep, idx, opts = {}) {
     .map(
       (a) =>
         `<button type="button" class="icon-btn ${a.cls || ""}" data-act="${a.act}" data-idx="${idx}" ` +
-        `title="${escapeHtml(a.title)}" ${a.attrs || ""}>${icon(a.iconName, 17)}</button>`
+        `title="${escapeHtml(a.title)}" ${a.attrs || ""}>${icon(a.iconName, 16)}</button>`
     )
     .join("");
 
@@ -266,7 +299,7 @@ export function episodeRowHtml(ep, idx, opts = {}) {
     `</div>` +
     `<div class="actions-row">` +
     `<button type="button" class="icon-btn icon-btn--play${isBuffering ? " is-buffering" : ""}" data-play-btn data-idx="${idx}" title="${playLabel}" aria-label="${playLabel}"${pending ? " disabled" : ""}${isBuffering ? ' aria-busy="true" aria-disabled="true"' : ""}>` +
-    `${pending || isBuffering ? '<span class="q-spinner" aria-hidden="true"></span>' : icon(playIcon, 17)}</button>` +
+    `${pending || isBuffering ? '<span class="q-spinner" aria-hidden="true"></span>' : icon(playIcon, 16)}</button>` +
     actions +
     (opts.moreHtml || "") +
     `</div>` +
@@ -290,14 +323,14 @@ export function moreMenuHtml(items, wrapKey) {
       return (
         `<button type="button" class="${cls}" data-more-act="${escapeHtml(it.key)}" ` +
         `title="${label}" ${it.attrs || ""}>` +
-        (it.iconName ? icon(it.iconName, 15) : "") +
+        (it.iconName ? icon(it.iconName, 14) : "") +
         `<span>${label}</span></button>`
       );
     })
     .join("");
   return (
     `<div class="more-wrap" data-more-wrap="${escapeHtml(String(wrapKey))}">` +
-    `<button type="button" class="icon-btn" data-more-toggle title="更多">${icon("moreHorizontal", 17)}</button>` +
+    `<button type="button" class="icon-btn" data-more-toggle title="更多">${icon("moreHorizontal", 16)}</button>` +
     `<div class="more-menu">${body}</div>` +
     `</div>`
   );
@@ -408,7 +441,7 @@ export function paintRows(snap) {
       if (!pending) {
         playBtn.innerHTML = isBuffering
           ? '<span class="q-spinner" aria-hidden="true"></span>'
-          : icon(iconName, 17);
+          : icon(iconName, 16);
       }
       if (isBuffering) {
         playBtn.setAttribute("aria-busy", "true");

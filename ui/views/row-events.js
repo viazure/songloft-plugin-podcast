@@ -21,6 +21,7 @@ import {
   castToSpeaker,
   episodePayload,
   pauseAndPersistProgress,
+  toggleEpisodeCompleted,
 } from "../lib/actions.js";
 import * as Playback from "../lib/playback.js";
 import { episodeSongId } from "../lib/playThrough.js";
@@ -178,6 +179,7 @@ export function bindRowInteractions(box, items, handlers = {}) {
       if (act === "queue") await toggleQueueMembership(ep, btn);
       else if (act === "cast") await castToSpeaker(ep.songId, { prepareIfMissing: ep });
       else if (act === "fav") await toggleFavorite(ep, null);
+      else if (act === "toggle-completed") await toggleEpisodeCompleted(ep);
       else if (act === "skip") {
         const subId = resolveSubscriptionIdForEpisode(ep);
         if (!subId) {

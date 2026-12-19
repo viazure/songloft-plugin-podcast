@@ -169,6 +169,11 @@ export interface Subscription {
   skipOutroSec: number;
   /** Optional user group label for filtering; null/empty = ungrouped. */
   group: string | null;
+  /**
+   * Channel-level star (separate from episode favourites / groups).
+   * null / absent = not starred; number = when it was last starred (ms).
+   */
+  starredAt: number | null;
   /** Episode index (window channels <= MAX_AUTO_WINDOW; deep index <= MAX_HISTORY_INDEX). */
   episodes: EpisodeSummary[];
 }
@@ -225,6 +230,13 @@ export interface PluginSettings {
    * Turning it off means the list only ever shrinks through「移除已听完」.
    */
   removeFinishedFromQueue: boolean;
+  /**
+   * After a successful cast, best-effort seek the start episode on the
+   * speaker to the plugin-saved listening progress (speaker relay).
+   * Opt-out like removeFinishedFromQueue: absent (older installs) keeps
+   * the relay on; only an explicit false disables it.
+   */
+  speakerResumeFromProgress: boolean;
   /** Subscription directory layout: compact rows vs large covers. */
   subsLayout: SubsLayout;
   /** Optional subtle border around each row card; default off. */
@@ -243,6 +255,13 @@ export interface EpisodeProgress {
   positionSec: number;
   durationSec: number | null;
   completed: boolean;
+  /**
+   * Explicit user「已听完」mark. Kept independent from `completed` so it
+   * survives mid-track positions that the healed `completed` flag rejects.
+   */
+  manualCompleted?: boolean;
+  /** User explicitly canceled「已听完」; wins over near-end / sticky completed. */
+  manualUncompleted?: boolean;
   updatedAt: number;
   lastSongId: number | null;
   lastPlayedAt: number | null;
@@ -271,6 +290,10 @@ export interface HistoryEntry {
   /** Highest position reached, for the progress badge in the list. */
   positionSec: number;
   completed: boolean;
+  /** Explicit user「已听完」mark (independent of position / natural finish). */
+  manualCompleted?: boolean;
+  /** User explicitly canceled「已听完」; wins over near-end / sticky completed. */
+  manualUncompleted?: boolean;
 }
 
 const SUBS_KEY = "subscriptions";
@@ -301,6 +324,7 @@ import {
   COMPLETED_NEAR_END_SEC,
   RESUME_MIN_SEC,
   isEpisodeCompleted,
+  isNearEnd,
   effectiveProgress,
 } from "./progressMath";
 export const DEFAULT_PODCAST_PLAYLIST_NAME = "播客";
@@ -424,6 +448,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   podcastPlaylistName: DEFAULT_PODCAST_PLAYLIST_NAME,
   castAction: DEFAULT_CAST_ACTION,
   removeFinishedFromQueue: true,
+  speakerResumeFromProgress: true,
   subsLayout: "compact",
   listCardBorders: false,
   showChapters: true,
@@ -616,6 +641,8 @@ function normalizeHistoryEntry(raw: unknown): HistoryEntry | null {
   if (!feedUrl || !guid) return null;
   const num = (v: unknown, d: number) =>
     typeof v === "number" && Number.isFinite(v) ? v : d;
+  const manualUncompleted = o.manualUncompleted === true;
+  const manualCompleted = o.manualCompleted === true && !manualUncompleted;
   return {
     feedUrl: normalizeFeedUrl(feedUrl) || feedUrl,
     guid,
@@ -631,7 +658,11 @@ function normalizeHistoryEntry(raw: unknown): HistoryEntry | null {
     dedupKey: typeof o.dedupKey === "string" ? o.dedupKey : "",
     playedAt: num(o.playedAt, 0),
     positionSec: Math.max(0, num(o.positionSec, 0)),
-    completed: o.completed === true,
+    completed: manualUncompleted
+      ? false
+      : o.completed === true || manualCompleted,
+    manualCompleted,
+    manualUncompleted,
   };
 }
 
@@ -757,7 +788,11 @@ export async function recordHistory(
         : incomingPos != null
           ? false
           : (existing && existing.completed) || false;
-    const metadataOnly = input.positionSec === undefined && input.completed === undefined;
+    const metadataOnly =
+      input.positionSec === undefined &&
+      input.completed === undefined &&
+      input.manualCompleted === undefined &&
+      input.manualUncompleted === undefined;
 
     let title = preferRealTitle(input.title, existing && existing.title);
     let showTitle = preferShowTitle(input.showTitle, existing && existing.showTitle);
@@ -801,6 +836,39 @@ export async function recordHistory(
       }
     }
 
+    // P2: only an explicit head-seek / real rewind to the head clears the
+    // manual mark — an ordinary forward tick near 3s must keep it.
+    const explicitHeadSeek =
+      input.completed !== true &&
+      incomingPos != null &&
+      incomingPos < RESUME_MIN_SEC &&
+      existingPos >= RESUME_MIN_SEC;
+    let manualCompleted =
+      input.manualCompleted !== undefined
+        ? input.manualCompleted === true
+        : existing?.manualCompleted === true;
+    if (explicitHeadSeek) manualCompleted = false;
+
+    let manualUncompleted =
+      input.manualUncompleted !== undefined
+        ? input.manualUncompleted === true
+        : existing?.manualUncompleted === true;
+    // A genuine natural finish clears the explicit cancel state.
+    if (input.completed === true) manualUncompleted = false;
+    // Replay out of the tail and back to the tail again also clears it.
+    if (
+      manualUncompleted &&
+      input.completed !== true &&
+      incomingPos != null &&
+      isNearEnd(incomingPos, durationSecFinal) &&
+      !isNearEnd(existingPos, durationSecFinal)
+    ) {
+      manualUncompleted = false;
+    }
+    // Mutual exclusion: the last explicit instruction wins.
+    if (manualCompleted) manualUncompleted = false;
+    if (manualUncompleted) manualCompleted = false;
+
     const entry: HistoryEntry = {
       feedUrl: normalizeFeedUrl(feedUrl) || feedUrl,
       guid,
@@ -814,8 +882,18 @@ export async function recordHistory(
       playedAt: input.playedAt !== undefined ? input.playedAt : now,
       positionSec,
       completed: metadataOnly
-        ? existing?.completed === true
-        : isEpisodeCompleted(positionSec, durationSec, completedFlag),
+        ? manualUncompleted
+          ? false
+          : manualCompleted === true || existing?.completed === true
+        : isEpisodeCompleted(
+            positionSec,
+            durationSecFinal,
+            completedFlag,
+            manualCompleted,
+            manualUncompleted
+          ),
+      manualCompleted,
+      manualUncompleted,
     };
 
     const rest = list.filter((h) => episodeStorageKey(h.feedUrl, h.guid) !== key);
@@ -831,6 +909,8 @@ export async function touchHistoryProgress(
     positionSec?: number;
     durationSec?: number | null;
     completed?: boolean;
+    manualCompleted?: boolean;
+    manualUncompleted?: boolean;
     mode?: ProgressWriteMode;
   }
 ): Promise<void> {
@@ -844,6 +924,7 @@ export async function touchHistoryProgress(
     const next = list.map((h) => {
       if (episodeStorageKey(h.feedUrl, h.guid) !== key) return h;
       changed = true;
+      const prevPositionSec = h.positionSec;
       let positionSec = h.positionSec;
       if (patch.positionSec !== undefined) {
         const incoming = Math.max(0, Number(patch.positionSec) || 0);
@@ -862,7 +943,11 @@ export async function touchHistoryProgress(
       // Same rule as upsertProgress: latest/seek let completed follow the new
       // position (plus explicit completed:true); only legacy max keeps stickiness.
       const metadataOnly =
-        mode !== "max" && patch.positionSec === undefined && patch.completed === undefined;
+        mode !== "max" &&
+        patch.positionSec === undefined &&
+        patch.completed === undefined &&
+        patch.manualCompleted === undefined &&
+        patch.manualUncompleted === undefined;
       let completedFlag = h.completed === true;
       if (patch.completed === true) {
         completedFlag = true;
@@ -872,13 +957,62 @@ export async function touchHistoryProgress(
       ) {
         completedFlag = false;
       }
+      // P2: only an explicit head-seek / real rewind to the head clears the
+      // manual mark — an ordinary forward tick near 3s must keep it.
+      const explicitHeadSeek =
+        mode === "seek" &&
+        patch.completed !== true &&
+        patch.positionSec !== undefined &&
+        positionSec < RESUME_MIN_SEC;
+      const rewindToHead =
+        patch.completed !== true &&
+        patch.positionSec !== undefined &&
+        prevPositionSec >= RESUME_MIN_SEC &&
+        positionSec < RESUME_MIN_SEC;
+      let manualCompleted = h.manualCompleted === true;
+      if (patch.manualCompleted !== undefined) {
+        manualCompleted = patch.manualCompleted === true;
+      } else if (explicitHeadSeek || rewindToHead) {
+        manualCompleted = false;
+      }
+
+      let manualUncompleted = h.manualUncompleted === true;
+      if (patch.manualUncompleted !== undefined) {
+        manualUncompleted = patch.manualUncompleted === true;
+      }
+      // A genuine natural finish clears the explicit cancel state.
+      if (patch.completed === true) manualUncompleted = false;
+      // Replay out of the tail and back to the tail again also clears it.
+      if (
+        manualUncompleted &&
+        patch.completed !== true &&
+        patch.positionSec !== undefined &&
+        isNearEnd(positionSec, durationSec) &&
+        !isNearEnd(prevPositionSec, durationSec)
+      ) {
+        manualUncompleted = false;
+      }
+      // Mutual exclusion.
+      if (manualCompleted) manualUncompleted = false;
+      if (manualUncompleted) manualCompleted = false;
+
       return {
         ...h,
         positionSec,
         durationSec,
         completed: metadataOnly
-          ? h.completed === true
-          : isEpisodeCompleted(positionSec, durationSec, completedFlag),
+          ? manualUncompleted
+            ? false
+            : h.completed === true
+          : isEpisodeCompleted(
+              positionSec,
+              durationSec,
+              completedFlag,
+              manualCompleted,
+              manualUncompleted
+            ),
+        manualCompleted,
+        manualUncompleted,
       };
     });
     if (changed) await saveHistoryUnlocked(next);
@@ -1011,6 +1145,10 @@ function normalizeSub(raw: unknown): Subscription | null {
     skipIntroSec: clampSkipSec(o.skipIntroSec, 0),
     skipOutroSec: clampSkipSec(o.skipOutroSec, 0),
     group: normalizeGroupName(o.group),
+    starredAt:
+      typeof o.starredAt === "number" && Number.isFinite(o.starredAt) && o.starredAt > 0
+        ? o.starredAt
+        : null,
     episodes,
   };
 }
@@ -1094,6 +1232,62 @@ export function findByUrl(list: Subscription[], url: string): Subscription | nul
   );
 }
 
+/**
+ * Set / clear a channel-level star.
+ *
+ * Starring an already-starred channel keeps its original timestamp; clearing is
+ * idempotent. Group membership is left untouched.
+ */
+export async function setSubscriptionStar(
+  id: string,
+  starred: boolean
+): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
+  const list = await loadSubscriptions();
+  const sub = list.find((s) => s.id === id);
+  if (!sub) return { ok: false, reason: "订阅不存在" };
+  if (starred === true) {
+    if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) sub.starredAt = Date.now();
+  } else {
+    sub.starredAt = null;
+  }
+  await saveSubscriptions(list);
+  return { ok: true, subscription: sub };
+}
+
+/**
+ * Batch star / unstar.
+ *
+ * Star: only channels without a star receive a fresh timestamp — existing stars
+ * keep their original time (so the strip order does not reshuffle).
+ * Unstar: clear every selected channel.
+ */
+export async function setSubscriptionsStar(
+  ids: string[],
+  starred: boolean
+): Promise<{ ok: true; updated: number } | { ok: false; reason: string }> {
+  const idSet = new Set(
+    (Array.isArray(ids) ? ids : []).map((x) => String(x ?? "").trim()).filter(Boolean)
+  );
+  if (!idSet.size) return { ok: false, reason: "需要 ids" };
+  const list = await loadSubscriptions();
+  const now = Date.now();
+  let updated = 0;
+  for (const sub of list) {
+    if (!idSet.has(sub.id)) continue;
+    if (starred === true) {
+      if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) {
+        sub.starredAt = now;
+        updated += 1;
+      }
+    } else if (sub.starredAt != null) {
+      sub.starredAt = null;
+      updated += 1;
+    }
+  }
+  if (updated > 0) await saveSubscriptions(list);
+  return { ok: true, updated };
+}
+
 export async function loadSettings(): Promise<PluginSettings> {
   try {
     const raw = await songloft.storage.get(SETTINGS_KEY);
@@ -1120,6 +1314,8 @@ export async function loadSettings(): Promise<PluginSettings> {
       castAction,
       // Absent (older installs) keeps the previous behaviour — remove on finish.
       removeFinishedFromQueue: data.removeFinishedFromQueue !== false,
+      // Absent (older installs) keeps the speaker relay on.
+      speakerResumeFromProgress: data.speakerResumeFromProgress !== false,
       subsLayout: normalizeSubsLayout(data.subsLayout, DEFAULT_SETTINGS.subsLayout),
       // Migrate the short-lived listDividers field without losing a user's choice.
       listCardBorders:
@@ -1155,6 +1351,10 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
       partial.removeFinishedFromQueue !== undefined
         ? partial.removeFinishedFromQueue === true
         : cur.removeFinishedFromQueue,
+    speakerResumeFromProgress:
+      partial.speakerResumeFromProgress !== undefined
+        ? partial.speakerResumeFromProgress === true
+        : cur.speakerResumeFromProgress,
     subsLayout:
       partial.subsLayout !== undefined
         ? normalizeSubsLayout(partial.subsLayout, cur.subsLayout)
@@ -1268,12 +1468,22 @@ function normalizeProgress(raw: unknown): EpisodeProgress | null {
   const positionSec = Math.max(0, numOr(o.positionSec, 0));
   const durationSec =
     typeof o.durationSec === "number" && Number.isFinite(o.durationSec) ? o.durationSec : null;
+  const manualUncompleted = o.manualUncompleted === true;
+  const manualCompleted = o.manualCompleted === true && !manualUncompleted;
   return {
     feedUrl,
     guid,
     positionSec,
     durationSec,
-    completed: isEpisodeCompleted(positionSec, durationSec, o.completed === true),
+    completed: isEpisodeCompleted(
+      positionSec,
+      durationSec,
+      o.completed === true,
+      manualCompleted,
+      manualUncompleted
+    ),
+    manualCompleted,
+    manualUncompleted,
     updatedAt: numOr(o.updatedAt, Date.now()),
     lastSongId:
       typeof o.lastSongId === "number" && Number.isFinite(o.lastSongId) ? o.lastSongId : null,
@@ -1353,6 +1563,7 @@ export async function upsertProgress(
       durationSec = cur.durationSec;
     }
 
+    const prevPositionSec = cur?.positionSec ?? 0;
     let positionSec = cur?.positionSec ?? 0;
     if (partial.positionSec !== undefined) {
       const incoming = Math.max(0, Number(partial.positionSec) || 0);
@@ -1372,7 +1583,11 @@ export async function upsertProgress(
     // change completion only when a position or explicit completed flag is supplied;
     // legacy max keeps its previous sticky behavior.
     const metadataOnly =
-      mode !== "max" && partial.positionSec === undefined && partial.completed === undefined;
+      mode !== "max" &&
+      partial.positionSec === undefined &&
+      partial.completed === undefined &&
+      partial.manualCompleted === undefined &&
+      partial.manualUncompleted === undefined;
     let completedFlag = cur?.completed === true;
     if (partial.completed === true) {
       completedFlag = true;
@@ -1383,14 +1598,64 @@ export async function upsertProgress(
       completedFlag = false;
     }
 
+    // The explicit user mark is independent from the sticky `completed` flag.
+    // P2: ordinary forward ticks keep it; only an explicit head-seek or a real
+    // rewind from >= RESUME_MIN_SEC down to the head clears it.
+    const explicitHeadSeek =
+      mode === "seek" &&
+      partial.completed !== true &&
+      partial.positionSec !== undefined &&
+      positionSec < RESUME_MIN_SEC;
+    const rewindToHead =
+      partial.completed !== true &&
+      partial.positionSec !== undefined &&
+      prevPositionSec >= RESUME_MIN_SEC &&
+      positionSec < RESUME_MIN_SEC;
+    let manualCompleted = cur?.manualCompleted === true;
+    if (partial.manualCompleted !== undefined) {
+      manualCompleted = partial.manualCompleted === true;
+    } else if (explicitHeadSeek || rewindToHead) {
+      manualCompleted = false;
+    }
+
+    // Explicit cancel state: stays until a manual re-mark, a genuine natural
+    // finish, or a replay that leaves the tail and returns to it.
+    let manualUncompleted = cur?.manualUncompleted === true;
+    if (partial.manualUncompleted !== undefined) {
+      manualUncompleted = partial.manualUncompleted === true;
+    }
+    if (partial.completed === true) manualUncompleted = false;
+    if (
+      manualUncompleted &&
+      partial.completed !== true &&
+      partial.positionSec !== undefined &&
+      isNearEnd(positionSec, durationSec) &&
+      !isNearEnd(prevPositionSec, durationSec)
+    ) {
+      manualUncompleted = false;
+    }
+    // Mutual exclusion: the last explicit instruction wins.
+    if (manualCompleted) manualUncompleted = false;
+    if (manualUncompleted) manualCompleted = false;
+
     const next: EpisodeProgress = {
       feedUrl: normalizeFeedUrl(partial.feedUrl) || partial.feedUrl,
       guid: partial.guid,
       positionSec,
       durationSec,
       completed: metadataOnly
-        ? cur?.completed === true
-        : isEpisodeCompleted(positionSec, durationSec, completedFlag),
+        ? manualUncompleted
+          ? false
+          : manualCompleted === true || cur?.completed === true
+        : isEpisodeCompleted(
+            positionSec,
+            durationSec,
+            completedFlag,
+            manualCompleted,
+            manualUncompleted
+          ),
+      manualCompleted,
+      manualUncompleted,
       updatedAt: Date.now(),
       lastSongId:
         partial.lastSongId !== undefined ? partial.lastSongId : (cur?.lastSongId ?? null),
@@ -1401,6 +1666,82 @@ export async function upsertProgress(
     await songloft.storage.set(PROGRESS_KEY, map);
     return next;
   });
+}
+
+export type ManualCompletedInput = {
+  feedUrl: string;
+  guid: string;
+  completed: boolean;
+  title?: string;
+  showTitle?: string;
+  coverUrl?: string | null;
+  durationSec?: number | null;
+  subscriptionId?: string;
+  dedupKey?: string;
+};
+
+/**
+ * Explicit「标记已听完」/「取消已听完」.
+ *
+ * Never moves `positionSec` to the tail: the user keeps their bookmark and a
+ * later cancel simply drops the manual flag. A missing history row is created
+ * when marking so the history tab /「只看已听完」can find never-played episodes.
+ */
+export async function markManualCompleted(
+  input: ManualCompletedInput
+): Promise<{ progress: EpisodeProgress | null; historyTouched: boolean }> {
+  const feedUrl = String(input.feedUrl || "").trim();
+  const guid = String(input.guid || "").trim();
+  if (!feedUrl || !guid) return { progress: null, historyTouched: false };
+
+  const existing = await getProgress(feedUrl, guid);
+  // Always persist the explicit state, even when only a history row existed:
+  // otherwise a later ordinary progress tick could re-complete the episode.
+  let progress: EpisodeProgress | null = existing;
+  progress = await upsertProgress({
+    feedUrl,
+    guid,
+    durationSec:
+      input.durationSec !== undefined && input.durationSec !== null
+        ? input.durationSec
+        : undefined,
+    manualCompleted: input.completed === true,
+    // Cancel is an explicit「not completed」state, not just a dropped mark:
+    // near-end positions / a sticky completed flag must stay overridden.
+    manualUncompleted: input.completed !== true,
+    // Cancel must drop a sticky `completed` that only the manual mark set.
+    completed: input.completed === true ? undefined : false,
+  });
+
+  const historyKey = episodeStorageKey(feedUrl, guid);
+  const history = await loadHistory();
+  const inHistory = history.some((h) => episodeStorageKey(h.feedUrl, h.guid) === historyKey);
+  if (inHistory) {
+    await touchHistoryProgress(feedUrl, guid, {
+      manualCompleted: input.completed === true,
+      manualUncompleted: input.completed !== true,
+      completed: input.completed === true ? undefined : false,
+    });
+  } else if (input.completed === true) {
+    await recordHistory({
+      feedUrl,
+      guid,
+      title: input.title,
+      showTitle: input.showTitle,
+      coverUrl: input.coverUrl,
+      durationSec:
+        input.durationSec !== undefined && input.durationSec !== null
+          ? input.durationSec
+          : undefined,
+      subscriptionId: input.subscriptionId,
+      dedupKey: input.dedupKey,
+      positionSec: progress?.positionSec ?? 0,
+      completed: true,
+      manualCompleted: true,
+      manualUncompleted: false,
+    });
+  }
+  return { progress, historyTouched: inHistory };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1517,6 +1858,7 @@ export function publicSubscription(s: Subscription) {
     skipIntroSec: clampSkipSec(s.skipIntroSec, 0),
     skipOutroSec: clampSkipSec(s.skipOutroSec, 0),
     group: s.group || null,
+    starredAt: typeof s.starredAt === "number" && s.starredAt > 0 ? s.starredAt : null,
   };
 }
 
@@ -1550,6 +1892,8 @@ export function publicEpisode(feedUrl: string, ep: EpisodeSummary, progress?: Ep
           positionSec: healed.positionSec,
           durationSec: healed.durationSec,
           completed: healed.completed,
+          manualCompleted: healed.manualCompleted === true,
+          manualUncompleted: healed.manualUncompleted === true,
           lastPlayedAt: healed.lastPlayedAt,
           updatedAt: healed.updatedAt,
         }

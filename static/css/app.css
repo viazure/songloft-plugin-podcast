@@ -78,7 +78,13 @@
   --row-pad: 12px;
   --row-gap: 9px;
   --cover-size: 58px;
-  --action-size: 33px;
+  --action-size: 32px;
+
+  /* Icon (glyph) scale — even sizes on the 4px grid. */
+  --ico-xs: 12px;
+  --ico-sm: 14px;
+  --ico-md: 16px;
+  --ico-lg: 18px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -87,7 +93,6 @@
   --space-5: 20px;
 
   --ctl-h: 36px;
-  --icon-btn-size: 38px;
   --page-pad: 16px;
 
   /* Elevation only for floating chrome (menus, sheets). List cards stay flat. */
@@ -230,18 +235,20 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
    soft error-container tint that read as a leftover tonal pill. */
 .btn--danger { background: var(--err); color: var(--err-ink); }
 .btn--danger:hover { background: color-mix(in srgb, var(--err) 88%, #000); }
-.btn--sm { min-height: 30px; padding: 4px 10px; font-size: 0.8rem; }
+.btn--sm { min-height: 32px; padding: 4px 10px; font-size: 0.8rem; }
 
 .icon-btn {
-  width: var(--icon-btn-size);
-  height: var(--icon-btn-size);
+  width: var(--action-size);
+  height: var(--action-size);
   padding: 0;
   display: inline-grid;
   place-items: center;
-  border-radius: var(--radius);
+  border-radius: var(--action-radius);
   background: var(--surface-3);
   color: var(--text);
 }
+/* Every icon button draws its glyph at the same 16px size. */
+.icon-btn .ico { width: var(--ico-md); height: var(--ico-md); }
 .icon-btn:hover { background: color-mix(in srgb, var(--text) 14%, var(--canvas)); }
 /* Play/favourite are the only filled buttons; everything else stays neutral so
    a list of rows does not turn into a wall of coloured squares. */
@@ -265,7 +272,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .row--tight { margin-top: 0; }
 .toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.toolbar .icon-btn { width: 34px; height: 34px; }
 
 /* ---------- app shell ---------- */
 .app-head {
@@ -276,13 +282,13 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   gap: var(--space-3);
 }
 .app-head .brand-mark {
-  width: 30px; height: 30px;
+  width: 32px; height: 32px;
   border-radius: var(--radius-sm);
   background: linear-gradient(135deg, #b150e2, #872ec4);
   display: grid; place-items: center;
   color: #fff;
 }
-.app-head .brand-mark .ico { width: 18px; height: 18px; }
+.app-head .brand-mark .ico { width: var(--ico-lg); height: var(--ico-lg); }
 .app-head__title { display: flex; align-items: center; gap: 10px; }
 
 .layout {
@@ -369,7 +375,7 @@ main > section > .card:not(.card--fill) {
   color: var(--text);
   font-size: 0.88rem;
 }
-.nav button .ico { width: 15px; height: 15px; }
+.nav button .ico { width: var(--ico-sm); height: var(--ico-sm); }
 /* Selected tab: tinted fill + accent border, never a solid block. */
 .nav button[aria-current="page"] {
   background: var(--brand-soft);
@@ -400,12 +406,13 @@ main .card.card--fill,
 .card__head {
   display: flex;
   align-items: center;
+  min-height: var(--action-size);
   justify-content: space-between;
   gap: var(--space-3);
   flex-wrap: wrap;
   margin-bottom: var(--space-3);
 }
-.card__head-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.card__head-main { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--action-size); }
 .card__head .sub { color: var(--muted); font-size: 0.78rem; margin: 2px 0 0; }
 .scroll-body {
   flex: 1;
@@ -473,19 +480,19 @@ main .card.card--fill,
   left: 10px;
   top: 50%;
   transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
+  width: var(--ico-md);
+  height: var(--ico-md);
   color: var(--muted);
   pointer-events: none;
   display: block;
 }
 .search .ico svg { display: block; }
 .search input {
-  padding-left: 32px;
-  padding-right: 30px;
-  min-height: 34px;
+  height: var(--action-size);
+  padding: 0 30px 0 32px;
+  min-height: 0;
   line-height: 1.2;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--canvas);
 }
 .search__clear {
@@ -493,8 +500,8 @@ main .card.card--fill,
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   display: grid;
   place-items: center;
@@ -502,7 +509,7 @@ main .card.card--fill,
   background: transparent;
   color: var(--muted);
 }
-.search__clear .ico { position: static; transform: none; width: 14px; height: 14px; }
+.search__clear .ico { position: static; transform: none; width: var(--ico-sm); height: var(--ico-sm); }
 .search__clear:hover { background: var(--surface-3); }
 
 /* ---------- list rows ---------- */
@@ -1038,10 +1045,10 @@ html.list-card-borders .fav-row {
 }
 .prog-badge .prog-check {
   display: inline-flex;
-  flex: 0 0 15px;
+  flex: 0 0 var(--ico-sm);
   align-items: center;
   justify-content: center;
-  width: 15px; height: 15px;
+  width: var(--ico-sm); height: var(--ico-sm);
   line-height: 0;
   color: var(--brand);
 }
@@ -1203,7 +1210,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 }
 .more-menu button:hover { background: var(--surface-3); }
 .more-menu button.danger-text { color: var(--err); }
-.more-menu button .ico { width: 15px; height: 15px; color: var(--muted); }
+.more-menu button .ico { width: var(--ico-sm); height: var(--ico-sm); color: var(--muted); }
 /* Inset focus ring — outer outline clips oddly on fixed menus (orange arc). */
 .more-menu button:focus-visible {
   outline: none;
@@ -1395,6 +1402,59 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 .queue-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: var(--space-3); }
 
 /* ---------- subscriptions ---------- */
+.subs-star-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  /* No horizontal padding: the rail's left edge must line up with the
+     subscription cards. On desktop the list's -8px margin plus the 8px
+     scrollbar gutter cancels out, so card left = card content left here too. */
+  padding: 0 0 10px;
+}
+.subs-star-strip[hidden] { display: none; }
+.subs-section-title,
+.subs-star-strip__title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.subs-section-title {
+  padding: 2px 0 8px;
+}
+.subs-section-title[hidden] { display: none; }
+.subs-star-strip__track {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.subs-star-strip__track::-webkit-scrollbar { display: none; }
+.subs-star-strip__cell {
+  position: relative;
+  flex: 0 0 auto;
+  width: 72px;
+  height: 72px;
+}
+.subs-star-strip__item {
+  display: block;
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cover-radius);
+  background: transparent;
+  overflow: hidden;
+  cursor: pointer;
+}
+.subs-star-strip__item:hover { filter: brightness(0.96); }
+.subs-star-strip__item .sub-card__cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
 .sub-group-chips-mount {
   display: flex;
   flex-wrap: wrap;
@@ -1412,8 +1472,8 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   color: var(--text);
 }
 .sub-group-manage {
-  width: 34px;
-  height: 34px;
+  width: var(--action-size);
+  height: var(--action-size);
   margin-left: auto;
   padding: 0;
   border: 0;
@@ -1498,7 +1558,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   gap: 6px;
 }
 .sub-group-manager__actions .btn {
-  min-height: 30px;
+  min-height: 32px;
   padding: 4px 10px;
 }
 .sub-grid.is-large {
@@ -1560,6 +1620,42 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 }
 .sub-grid.is-large .sub-card {
   position: relative;
+}
+/* Large-layout only: soft starred badge at cover bottom-left (display-only). */
+.sub-card__star-badge {
+  display: none;
+}
+.sub-grid.is-large .sub-card__star-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--cover-radius);
+  pointer-events: none;
+  background: color-mix(in srgb, var(--canvas) 72%, transparent);
+  color: var(--star);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
+}
+.sub-grid.is-large .sub-card__star-badge .ico {
+  width: var(--ico-xs);
+  height: var(--ico-xs);
+}
+.sub-grid.is-large .sub-card__star-badge .ico svg {
+  display: block;
+  fill: currentColor;
+  stroke: none;
+}
+html[data-theme="dark"] .sub-grid.is-large .sub-card__star-badge,
+html.theme-dark .sub-grid.is-large .sub-card__star-badge {
+  background: color-mix(in srgb, #000000 42%, transparent);
+  color: color-mix(in srgb, var(--star) 80%, #ffffff);
+  box-shadow: 0 0 0 1px color-mix(in srgb, #ffffff 14%, transparent);
 }
 .sub-card__group {
   font-size: 0.72rem;
@@ -1689,14 +1785,119 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 /* ---------- history tools ---------- */
 .history-tools {
   display: flex;
-  flex-wrap: wrap;
+  /* 不换行：很窄时单按钮也始终和搜索框同一行（搜索框可缩到 180px 以下） */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   padding: 0 2px 8px;
+  container: history-tools / inline-size;
 }
 .history-tools .search {
   flex: 1 1 180px;
   min-width: 0;
+}
+/* 全部 / 未听完 / 已听完：单选分段，外框与搜索框同高 32px、同圆角 8px */
+.history-filter {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: var(--action-size);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  overflow: hidden;
+}
+.history-filter__opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.history-filter__opt + .history-filter__opt {
+  border-left: 1px solid var(--border);
+}
+.history-filter__opt:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.history-filter__opt[aria-checked="true"] {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+  font-weight: 600;
+}
+.history-filter__opt[aria-checked="true"]:hover {
+  background: color-mix(in srgb, var(--brand) 20%, transparent);
+}
+.history-filter__opt:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 50%, transparent);
+  outline-offset: -2px;
+}
+/* 很窄时的单按钮筛选：显示当前一档，点一下轮流切换。默认隐藏，只在工具区放不下「完整占位的搜索框 + 三段」时出现。
+   按钮宽度固定为最长一档「未听完」的宽度，切换时搜索框宽度不跳动。 */
+.history-filter-cycle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: var(--action-size);
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.history-filter-cycle::before {
+  content: "未听完";
+  grid-area: 1 / 1;
+  visibility: hidden;
+  font-weight: 600;
+}
+.history-filter-cycle__label {
+  grid-area: 1 / 1;
+}
+.history-filter-cycle:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.history-filter-cycle[data-filter="uncompleted"],
+.history-filter-cycle[data-filter="completed"] {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--border));
+  color: var(--brand);
+  font-weight: 600;
+}
+.history-filter-cycle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 50%, transparent);
+  outline-offset: -2px;
+}
+/* 工具区内容宽 ≤415px（约对应视口 ≤475px）时，搜索框与三段并排已放不下完整的占位文字「搜索标题或节目」：
+   隐藏三段，显示单按钮，始终与搜索框同一行，搜索框占剩下的宽度。 */
+@container history-tools (max-width: 415px) {
+  .history-tools .search {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: none;
+  }
+  .history-filter {
+    display: none;
+  }
+  .history-filter-cycle {
+    display: inline-grid;
+    place-items: center;
+  }
 }
 .history-select-bar {
   margin: 0 0 8px;
@@ -2673,7 +2874,7 @@ input.skip-edit__field {
   right: 18px;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: var(--z-fab);
-  width: 42px; height: 42px;
+  width: 40px; height: 40px;
   padding: 0;
   border-radius: var(--radius-full);
   display: grid;
@@ -2725,7 +2926,6 @@ input.skip-edit__field {
     --cover-radius: var(--radius-xs);
     --row-pad: 10px;
     --row-gap: 8px;
-    --action-size: 34px;
   }
   .ep-head, .fav-head { grid-template-columns: var(--cover-size) minmax(0, 1fr); }
   .scroll-body {
@@ -2737,10 +2937,18 @@ input.skip-edit__field {
   /* queue sheet: same cover|title|play|more strip, larger hit targets */
   .q-row {
     --q-cover: 44px;
-    --action-size: 40px;
     grid-template-columns: 16px var(--q-cover) minmax(0, 1fr) var(--action-size) var(--action-size);
     gap: 8px;
     padding: 10px;
+  }
+  /* Visible box stays 32px; an invisible ::after widens the tap area to 40px. */
+  .q-row .icon-btn {
+    position: relative;
+  }
+  .q-row .icon-btn::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
   .q-row .ep-title--tap {
     font-size: 0.86rem;
@@ -2820,6 +3028,19 @@ input.skip-edit__field {
 
   .sub-grid { grid-template-columns: 1fr; }
   .search { max-width: none; flex: 1 1 100%; }
+  /* 订阅页 DOM 顺序为 标题 → 搜索 → 按钮；窄屏让搜索排到最后，落到第二行占满整行，标题和按钮留在第一行 */
+  #tab-subs .card__head > .search { order: 1; }
+  /* 历史页窄屏：搜索的 flex-grow 远大于分段，同一行时剩余空间几乎全给搜索，分段保持内容宽度、紧挨搜索右侧。
+     放不下「完整占位的搜索框 + 三段」时由上面的容器查询收成单按钮，不再换到下一行。 */
+  .history-tools .search { min-width: 180px; flex: 10000 1 180px; }
+}
+
+/* 历史页收成单按钮时（工具区内容宽 ≤415px）：搜索框可缩到 180px 以下，单按钮始终留在同一行右侧。
+   放在窄屏规则之后，覆盖窄屏的 min-width: 180px。 */
+@container history-tools (max-width: 415px) {
+  .history-tools .search {
+    min-width: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -61,8 +61,14 @@ export function resumeSeekSec(
 export function isEpisodeCompleted(
   positionSec: number,
   durationSec: number | null | undefined,
-  completedFlag?: boolean
+  completedFlag?: boolean,
+  manualCompleted?: boolean,
+  manualUncompleted?: boolean
 ): boolean {
+  // Explicit cancel wins over every position / sticky-completed heuristic.
+  if (manualUncompleted === true) return false;
+  // Explicit user mark wins over mid-track position heuristics.
+  if (manualCompleted === true) return true;
   if (isNearEnd(positionSec, durationSec)) return true;
   if (completedFlag !== true) return false;
   const pos = Number(positionSec) || 0;
@@ -112,6 +118,10 @@ export type ProgressLike = {
   positionSec?: number;
   durationSec?: number | null;
   completed?: boolean;
+  /** User marked this episode finished without reaching the tail. */
+  manualCompleted?: boolean;
+  /** User explicitly canceled「已听完」; wins over near-end / sticky completed. */
+  manualUncompleted?: boolean;
   lastPlayedAt?: number | null;
   updatedAt?: number;
 };
@@ -124,7 +134,13 @@ export function effectiveProgress<T extends ProgressLike>(
   if (!prog) return null;
   const positionSec = Number(prog.positionSec) || 0;
   const durationSec = resolveDurationSec(prog.durationSec, episodeDurationSec, positionSec);
-  const completed = isEpisodeCompleted(positionSec, durationSec, prog.completed === true);
+  const completed = isEpisodeCompleted(
+    positionSec,
+    durationSec,
+    prog.completed === true,
+    prog.manualCompleted === true,
+    prog.manualUncompleted === true
+  );
   return {
     ...prog,
     positionSec,

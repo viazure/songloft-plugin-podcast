@@ -72,9 +72,11 @@ describe("waitlist card layout contract", () => {
     expect(css).toMatch(/\.drag-handle[\s\S]{0,200}touch-action:\s*none/);
   });
 
-  it("keeps the same strip on the mobile queue sheet with larger hit targets", () => {
+  it("keeps the same strip on the mobile queue sheet with the shared 32px action size", () => {
+    expect(css).toMatch(/--action-size:\s*32px/);
+    expect(css).not.toMatch(/--action-size:\s*(33|34|40)px/);
     expect(css).toMatch(
-      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*\.q-row\s*\{[\s\S]*--action-size:\s*40px/
+      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*\.q-row \.icon-btn::after\s*\{[^}]*inset:\s*-4px/
     );
     expect(css).toMatch(
       /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*\.queue-panel\s*\{[\s\S]*position:\s*fixed/

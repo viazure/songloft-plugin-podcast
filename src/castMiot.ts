@@ -21,6 +21,7 @@ import {
   type MiotGroup,
   type PlayAttempt,
   type PlayerState,
+  type SeekAttempt,
 } from "./castSlots";
 import { attachIssued, fetchWithDeadline, playAttemptFromUnknown } from "./httpDeadline";
 
@@ -660,6 +661,50 @@ export async function playPlaylistOnDevice(
     return { ok: true, playIssued: true, uncertain: false };
   } catch (e) {
     return playAttemptFromUnknown(e);
+  }
+}
+
+/**
+ * Best-effort seek of the speaker's current track.
+ *
+ * MIoT docs/behaviour: success only means the stream push was accepted; it
+ * clips at duration-3 and ignores seeks for uncached songs. Callers must not
+ * treat an accepted request as proof that the speaker actually resumed there.
+ */
+export async function seekMiotPlayer(
+  accountId: string,
+  deviceId: string,
+  positionSec: number
+): Promise<SeekAttempt> {
+  const acc = String(accountId || "").trim();
+  const dev = String(deviceId || "").trim();
+  const position = Math.floor(Number(positionSec));
+  if (!acc || !dev || !Number.isFinite(position) || position < 0) {
+    return { ok: false, issued: false, uncertain: false, error: "缺少跳转参数" };
+  }
+  try {
+    const res = await fetchJson<{ success?: boolean; error?: string }>("/player/seek", {
+      method: "POST",
+      timeoutMs: HTTP_TIMEOUT_MS,
+      body: JSON.stringify({ account_id: acc, device_id: dev, position }),
+    });
+    if (res && res.success === false) {
+      return {
+        ok: false,
+        issued: true,
+        uncertain: false,
+        error: String(res.error || "音箱拒绝跳转"),
+      };
+    }
+    return { ok: true, issued: true, uncertain: false };
+  } catch (e) {
+    const attempt = playAttemptFromUnknown(e, "跳转失败");
+    return {
+      ok: false,
+      issued: attempt.playIssued,
+      uncertain: attempt.uncertain,
+      error: attempt.error,
+    };
   }
 }
 

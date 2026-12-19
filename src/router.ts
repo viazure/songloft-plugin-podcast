@@ -27,6 +27,7 @@ import {
   loadSettings,
   loadSubscriptions,
   loadSubscriptionsDeduped,
+  markManualCompleted,
   MAX_AUTO_WINDOW,
   MAX_HISTORY_INDEX,
   publicEpisode,
@@ -38,6 +39,8 @@ import {
   rememberSongMapping,
   saveRefreshSchedule,
   saveSettings,
+  setSubscriptionStar,
+  setSubscriptionsStar,
   toggleFavorite,
   touchHistoryProgress,
   upsertProgress,
@@ -151,6 +154,21 @@ function readOpmlText(body: Record<string, unknown>): string {
   if (typeof body.text === "string") return body.text;
   if (typeof body.xml === "string") return body.xml;
   return "";
+}
+
+/** Best-effort title for the episode a cast actually started on. */
+async function castStartTitle(songId?: number): Promise<string> {
+  const id = Number(songId);
+  if (!Number.isFinite(id) || id <= 0) return "";
+  try {
+    const songs = (globalThis as unknown as { songloft?: { songs?: { getById?: (id: number) => Promise<unknown> } } })
+      .songloft?.songs;
+    if (!songs || typeof songs.getById !== "function") return "";
+    const song = (await songs.getById(id)) as { title?: unknown } | null;
+    return typeof song?.title === "string" ? song.title : "";
+  } catch {
+    return "";
+  }
 }
 
 function findProgress(
@@ -275,7 +293,7 @@ router.get("/api/status", async () => {
   return jsonResponse({
     ok: true,
     /** Manifest version — distinguish stale hot-reload from unfixed bugs. */
-    version: "0.8.0",
+    version: "0.9.0",
     subscriptionCount: subs.length,
     maxEpisodes: settings.maxEpisodes,
     podcastPlaylistId: settings.podcastPlaylistId,
@@ -385,6 +403,8 @@ router.get("/api/settings", async () => {
     castAction: settings.castAction,
     /** Remove an episode from the host「播客」playlist once it finishes. */
     removeFinishedFromQueue: settings.removeFinishedFromQueue,
+    /** Best-effort seek the cast start episode to its saved progress. */
+    speakerResumeFromProgress: settings.speakerResumeFromProgress,
     subsLayout: settings.subsLayout,
     listCardBorders: settings.listCardBorders,
     showChapters: settings.showChapters,
@@ -408,6 +428,7 @@ router.post("/api/settings", async (req) => {
     maxEpisodes?: number;
     castAction?: string;
     removeFinishedFromQueue?: boolean;
+    speakerResumeFromProgress?: boolean;
     subsLayout?: "compact" | "large";
     listCardBorders?: boolean;
     showChapters?: boolean;
@@ -423,6 +444,9 @@ router.post("/api/settings", async (req) => {
   }
   if (typeof body.removeFinishedFromQueue === "boolean") {
     patch.removeFinishedFromQueue = body.removeFinishedFromQueue;
+  }
+  if (typeof body.speakerResumeFromProgress === "boolean") {
+    patch.speakerResumeFromProgress = body.speakerResumeFromProgress;
   }
   if (body.subsLayout === "compact" || body.subsLayout === "large") {
     patch.subsLayout = body.subsLayout;
@@ -459,6 +483,8 @@ router.post("/api/settings", async (req) => {
     podcastPlaylistName: settings.podcastPlaylistName,
     castAction: settings.castAction,
     removeFinishedFromQueue: settings.removeFinishedFromQueue,
+    /** Best-effort seek the cast start episode to its saved progress. */
+    speakerResumeFromProgress: settings.speakerResumeFromProgress,
     subsLayout: settings.subsLayout,
     listCardBorders: settings.listCardBorders,
     showChapters: settings.showChapters,
@@ -697,6 +723,23 @@ router.post("/api/subscriptions/group-move", async (req) => {
     updatedCount: result.updated,
     group: result.group,
   });
+});
+router.post("/api/subscriptions/:id/star", async (req, params) => {
+  const id = params.id || "";
+  const body = readJson(req);
+  const starred = body.starred === true;
+  const result = await setSubscriptionStar(id, starred);
+  if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 404);
+  return jsonResponse({ ok: true, subscription: publicSubscription(result.subscription) });
+});
+router.post("/api/subscriptions/batch-star", async (req) => {
+  const body = readJson(req);
+  const raw = Array.isArray(body.ids) ? body.ids : [];
+  const ids = raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+  if (!ids.length) return jsonResponse({ ok: false, error: "需要 ids" }, 400);
+  const result = await setSubscriptionsStar(ids, body.starred === true);
+  if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 400);
+  return jsonResponse({ ok: true, updatedCount: result.updated, starred: body.starred === true });
 });
 router.post("/api/subscriptions/:id/index-history", async (_req, params) => {
   const id = params.id || "";
@@ -1005,6 +1048,8 @@ async function buildQueueListing() {
             positionSec: healed.positionSec,
             durationSec: healed.durationSec,
             completed: healed.completed,
+            manualCompleted: healed.manualCompleted === true,
+            manualUncompleted: healed.manualUncompleted === true,
           }
         : null,
     });
@@ -1206,6 +1251,8 @@ router.get("/api/favorites", async () => {
             positionSec: prog.positionSec,
             durationSec: prog.durationSec,
             completed: prog.completed,
+            manualCompleted: prog.manualCompleted === true,
+            manualUncompleted: prog.manualUncompleted === true,
           }
         : null,
     };
@@ -1254,6 +1301,10 @@ router.post("/api/progress", async (req) => {
       positionSec: typeof body.positionSec === "number" ? body.positionSec : undefined,
       durationSec: typeof body.durationSec === "number" ? body.durationSec : undefined,
       completed: typeof body.completed === "boolean" ? body.completed : undefined,
+      manualCompleted:
+        typeof body.manualCompleted === "boolean" ? body.manualCompleted : undefined,
+      manualUncompleted:
+        typeof body.manualUncompleted === "boolean" ? body.manualUncompleted : undefined,
       lastSongId: typeof body.lastSongId === "number" ? body.lastSongId : undefined,
       lastPlayedAt: typeof body.lastPlayedAt === "number" ? body.lastPlayedAt : undefined,
     },
@@ -1267,9 +1318,41 @@ router.post("/api/progress", async (req) => {
     positionSec: typeof body.positionSec === "number" ? body.positionSec : undefined,
     durationSec: typeof body.durationSec === "number" ? body.durationSec : undefined,
     completed: typeof body.completed === "boolean" ? body.completed : undefined,
+    manualCompleted:
+      typeof body.manualCompleted === "boolean" ? body.manualCompleted : undefined,
+    manualUncompleted:
+      typeof body.manualUncompleted === "boolean" ? body.manualUncompleted : undefined,
     mode,
   }).catch(() => {});
   return jsonResponse({ ok: true, progress: saved });
+});
+
+/** Explicit「标记已听完」/「取消已听完」 — never moves the saved position. */
+router.post("/api/progress/mark-completed", async (req) => {
+  const body = readJson(req);
+  const feedUrl = typeof body.feedUrl === "string" ? body.feedUrl : "";
+  const guid = typeof body.guid === "string" ? body.guid : "";
+  if (!feedUrl || !guid) return jsonResponse({ ok: false, error: "需要 feedUrl 与 guid" }, 400);
+  if (typeof body.completed !== "boolean") {
+    return jsonResponse({ ok: false, error: "需要 completed" }, 400);
+  }
+  const result = await markManualCompleted({
+    feedUrl,
+    guid,
+    completed: body.completed,
+    title: typeof body.title === "string" ? body.title : undefined,
+    showTitle: typeof body.showTitle === "string" ? body.showTitle : undefined,
+    coverUrl: typeof body.coverUrl === "string" ? body.coverUrl : null,
+    durationSec: typeof body.durationSec === "number" ? body.durationSec : null,
+    subscriptionId: typeof body.subscriptionId === "string" ? body.subscriptionId : undefined,
+    dedupKey: typeof body.dedupKey === "string" ? body.dedupKey : undefined,
+  });
+  return jsonResponse({
+    ok: true,
+    progress: result.progress,
+    manualCompleted: body.completed === true,
+    manualUncompleted: body.completed !== true,
+  });
 });
 
 router.get("/api/progress/one", async (req) => {
@@ -1520,6 +1603,9 @@ router.post("/api/cast/miot", async (req) => {
     ok: true,
     songId,
     title: song.title || "",
+    startSongId: result.startSongId,
+    startTitle: song.title || (await castStartTitle(result.startSongId)),
+    relay: result.relay,
     playlistId: result.playlistId,
     playlistName: result.playlistName,
     deviceId: result.deviceId,
@@ -1583,6 +1669,7 @@ router.post("/api/cast/miot-playlist", async (req) => {
       "info",
       `cast playlist to miot ok playlist=${result.playlistId} count=${result.count} device=${result.deviceId} generation=${result.generation}`
     );
+    const startTitle = await castStartTitle(result.startSongId);
     return jsonResponse({
       ok: true,
       playlistId: result.playlistId,
@@ -1590,6 +1677,9 @@ router.post("/api/cast/miot-playlist", async (req) => {
       count: result.count,
       orderChanged: result.orderChanged,
       added: result.added,
+      startSongId: result.startSongId,
+      startTitle,
+      relay: result.relay,
       deviceId: result.deviceId,
       deviceName: result.deviceName,
       warning: result.warning,

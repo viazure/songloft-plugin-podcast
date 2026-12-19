@@ -11,15 +11,18 @@ import {
   executeCastToSpeaker,
   executionKeyFor,
   isInUseByStatus,
+  isRelayTargetStatus,
   listCastCleanupCandidates,
   parseMiotGroups,
   parsePlayerStatus,
   resolveCastStartIndex,
+  runSpeakerRelay,
   type CastSlotRuntime,
   type DeviceTarget,
   type MiotGroup,
   type PlayAttempt,
   type PlayerState,
+  type SeekAttempt,
 } from "../src/castSlots";
 
 type PlaylistRow = {
@@ -128,22 +131,45 @@ function makeRuntime(opts: {
   statuses?: Record<string, PlayerState | null>;
   play?: (playlistId: number, target: DeviceTarget) => Promise<PlayAttempt> | PlayAttempt;
   podcastPlaylistId?: number | null;
+  relay?: {
+    enabled?: boolean;
+    resumeSec?: number | null;
+    seek?: (
+      accountId: string,
+      deviceId: string,
+      positionSec: number
+    ) => Promise<SeekAttempt> | SeekAttempt;
+  };
 }): CastSlotRuntime & {
   plays: number[];
   playOptions: Array<{ startIndex?: number; songId?: number; playMode?: string }>;
   playlists: ReturnType<typeof memoryPlaylists>;
+  resumeSecCalls: number[];
+  seekCalls: Array<{ accountId: string; deviceId: string; positionSec: number }>;
+  statusCalls: number;
 } {
   const devices = opts.devices || [device({ deviceId: "dev1", deviceName: "客厅" })];
   const plays: number[] = [];
   const playOptions: Array<{ startIndex?: number; songId?: number; playMode?: string }> = [];
+  const resumeSecCalls: number[] = [];
+  const seekCalls: Array<{ accountId: string; deviceId: string; positionSec: number }> = [];
+  let statusCalls = 0;
   const runtime: CastSlotRuntime & {
     plays: number[];
     playOptions: Array<{ startIndex?: number; songId?: number; playMode?: string }>;
     playlists: ReturnType<typeof memoryPlaylists>;
+    resumeSecCalls: number[];
+    seekCalls: Array<{ accountId: string; deviceId: string; positionSec: number }>;
+    statusCalls: number;
   } = {
     playlists: opts.playlists,
     plays,
     playOptions,
+    resumeSecCalls,
+    seekCalls,
+    get statusCalls() {
+      return statusCalls;
+    },
     async getWaitlistId() {
       return opts.podcastPlaylistId === undefined ? PODCAST_ID : opts.podcastPlaylistId;
     },
@@ -159,6 +185,7 @@ function makeRuntime(opts: {
       return opts.groups === undefined ? [] : opts.groups;
     },
     async playerStatus(accountId, deviceId) {
+      statusCalls += 1;
       const map = opts.statuses || {};
       if (Object.prototype.hasOwnProperty.call(map, `${accountId}:${deviceId}`)) {
         return map[`${accountId}:${deviceId}`];
@@ -171,6 +198,22 @@ function makeRuntime(opts: {
       playOptions.push({ ...(playOpts || {}) });
       if (opts.play) return opts.play(playlistId, target);
       return { ok: true, playIssued: true, uncertain: false };
+    },
+    async speakerResumeEnabled() {
+      return opts.relay ? opts.relay.enabled !== false : true;
+    },
+    async speakerResumeSec(songId) {
+      resumeSecCalls.push(songId);
+      return opts.relay && opts.relay.resumeSec !== undefined
+        ? opts.relay.resumeSec
+        : null;
+    },
+    async speakerSeek(accountId, deviceId, positionSec) {
+      seekCalls.push({ accountId, deviceId, positionSec });
+      if (opts.relay && opts.relay.seek) {
+        return opts.relay.seek(accountId, deviceId, positionSec);
+      }
+      return { ok: true, issued: true, uncertain: false };
     },
   };
   return runtime;
@@ -642,5 +685,226 @@ describe("manual cleanup", () => {
     const ledger = await loadCastLedger();
     expect(ledger.playlist?.playlistId).toBe(11);
     expect(bag[CAST_LEDGER_KEY]).toEqual(before);
+  });
+});
+
+describe("player status detail for relay", () => {
+  it("reads current_song.id and duration without changing the legacy shape", () => {
+    expect(
+      parsePlayerStatus({
+        data: {
+          playlist_id: 18,
+          state: "PLAYING",
+          current_song: { id: 44 },
+          duration: 1800,
+        },
+      })
+    ).toEqual({
+      playlistId: 18,
+      state: "playing",
+      currentSongId: 44,
+      durationSec: 1800,
+    });
+    expect(parsePlayerStatus({ data: { playlist_id: 18, state: "PAUSED" } })).toEqual({
+      playlistId: 18,
+      state: "paused",
+    });
+  });
+
+  it("matches only the target row while playing or paused", () => {
+    expect(isRelayTargetStatus({ playlistId: 3, state: "playing", currentSongId: 9 }, 3, 9)).toBe(true);
+    expect(isRelayTargetStatus({ playlistId: 3, state: "paused", currentSongId: 9 }, 3, 9)).toBe(true);
+    expect(isRelayTargetStatus({ playlistId: 4, state: "playing", currentSongId: 9 }, 3, 9)).toBe(false);
+    expect(isRelayTargetStatus({ playlistId: 3, state: "idle", currentSongId: 9 }, 3, 9)).toBe(false);
+    expect(isRelayTargetStatus({ playlistId: 3, state: "playing", currentSongId: 8 }, 3, 9)).toBe(false);
+  });
+});
+
+describe("speaker relay after a successful cast", () => {
+  it("does nothing when the setting is off: no progress read, no status, no seek", async () => {
+    const playlists = memoryPlaylists([podcastRow([11, 22])]);
+    const runtime = makeRuntime({
+      playlists,
+      relay: { enabled: false, resumeSec: 120 },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11, 22], kind: "list", songId: 22 });
+
+    expect(result.ok).toBe(true);
+    expect(result.relay).toEqual({ outcome: "disabled" });
+    expect(runtime.resumeSecCalls).toEqual([]);
+    expect(runtime.statusCalls).toBe(0);
+    expect(runtime.seekCalls).toEqual([]);
+  });
+
+  it("does not poll or seek when the episode has no resume point", async () => {
+    const playlists = memoryPlaylists([podcastRow([11, 22])]);
+    const runtime = makeRuntime({ playlists, relay: { resumeSec: null } });
+    const result = await executeCastToSpeaker(runtime, { songIds: [22], kind: "one", songId: 22 });
+
+    expect(result.ok).toBe(true);
+    expect(result.relay).toEqual({ outcome: "no_progress" });
+    expect(runtime.resumeSecCalls).toEqual([22]);
+    expect(runtime.statusCalls).toBe(0);
+    expect(runtime.seekCalls).toEqual([]);
+  });
+
+  it("seeks only the episode playback actually started on, once, floored and before duration-4", async () => {
+    const playlists = memoryPlaylists([podcastRow([11, 22, 33])]);
+    const runtime = makeRuntime({
+      playlists,
+      relay: { resumeSec: 74.9 },
+      statuses: {
+        "acc1:dev1": { playlistId: PODCAST_ID, state: "playing", currentSongId: 22, durationSec: 1800 },
+      },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11, 22, 33], kind: "list", songId: 22 });
+
+    expect(result.ok).toBe(true);
+    expect(result.relay).toEqual({ outcome: "seek_requested", targetSec: 74 });
+    expect(runtime.seekCalls).toEqual([{ accountId: "acc1", deviceId: "dev1", positionSec: 74 }]);
+    expect(runtime.statusCalls).toBe(2); // poll + pre-seek confirm
+    // The other episodes are never seeked; MIoT plays them from the start.
+    expect(runtime.seekCalls).toHaveLength(1);
+  });
+
+  it("accepts a paused row as the confirmed target", async () => {
+    const playlists = memoryPlaylists([podcastRow([11])]);
+    const runtime = makeRuntime({
+      playlists,
+      relay: { resumeSec: 300 },
+      statuses: {
+        "acc1:dev1": { playlistId: PODCAST_ID, state: "paused", currentSongId: 11, durationSec: 1800 },
+      },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11], kind: "one", songId: 11 });
+    expect(result.relay?.outcome).toBe("seek_requested");
+    expect(runtime.seekCalls).toHaveLength(1);
+  });
+
+  it("does not seek when the speaker reports a duration too close to the target", async () => {
+    const playlists = memoryPlaylists([podcastRow([11])]);
+    const runtime = makeRuntime({
+      playlists,
+      relay: { resumeSec: 100 },
+      statuses: {
+        "acc1:dev1": { playlistId: PODCAST_ID, state: "playing", currentSongId: 11, durationSec: 103 },
+      },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11], kind: "one", songId: 11 });
+    expect(result.relay).toEqual({ outcome: "too_late", targetSec: 100 });
+    expect(runtime.seekCalls).toEqual([]);
+  });
+
+  it("reports a refusal without retrying", async () => {
+    const playlists = memoryPlaylists([podcastRow([11])]);
+    const runtime = makeRuntime({
+      playlists,
+      relay: {
+        resumeSec: 100,
+        seek: () => ({ ok: false, issued: true, uncertain: false, error: "not cached" }),
+      },
+      statuses: {
+        "acc1:dev1": { playlistId: PODCAST_ID, state: "playing", currentSongId: 11, durationSec: 1800 },
+      },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11], kind: "one", songId: 11 });
+    expect(result.relay).toEqual({ outcome: "seek_refused", targetSec: 100, error: "not cached" });
+    expect(runtime.seekCalls).toHaveLength(1);
+  });
+
+  it("keeps an uncertain seek distinct from a refusal", async () => {
+    const playlists = memoryPlaylists([podcastRow([11])]);
+    const runtime = makeRuntime({
+      playlists,
+      relay: {
+        resumeSec: 100,
+        seek: () => ({ ok: false, issued: true, uncertain: true, error: "请求超时" }),
+      },
+      statuses: {
+        "acc1:dev1": { playlistId: PODCAST_ID, state: "playing", currentSongId: 11, durationSec: 1800 },
+      },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11], kind: "one", songId: 11 });
+    expect(result.relay?.outcome).toBe("seek_uncertain");
+    expect(runtime.seekCalls).toHaveLength(1);
+  });
+
+  it("never relays after a failed play", async () => {
+    const playlists = memoryPlaylists([podcastRow([11])]);
+    const runtime = makeRuntime({
+      playlists,
+      play: () => ({ ok: false, playIssued: true, uncertain: false, error: "音箱拒绝播放" }),
+      relay: { resumeSec: 100 },
+    });
+    const result = await executeCastToSpeaker(runtime, { songIds: [11], kind: "one", songId: 11 });
+    expect(result.ok).toBe(false);
+    expect(runtime.resumeSecCalls).toEqual([]);
+    expect(runtime.statusCalls).toBe(0);
+    expect(runtime.seekCalls).toEqual([]);
+  });
+});
+
+describe("runSpeakerRelay polling", () => {
+  const timing = () => {
+    let clock = 0;
+    return {
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+    };
+  };
+
+  it("polls about every 500ms and gives up after the 6s budget without seeking", async () => {
+    const created = timing();
+    const sleeps: number[] = [];
+    let calls = 0;
+    const result = await runSpeakerRelay({
+      playlistId: 3,
+      targetSongId: 9,
+      positionSec: 120,
+      accountId: "a",
+      deviceId: "d",
+      status: async () => {
+        calls += 1;
+        return { playlistId: 3, state: "playing", currentSongId: 8, durationSec: 1800 };
+      },
+      seek: async () => ({ ok: true, issued: true, uncertain: false }),
+      now: created.now,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        await created.sleep(ms);
+      },
+    });
+    expect(result.outcome).toBe("target_unconfirmed");
+    expect(sleeps.every((ms) => ms === 500)).toBe(true);
+    expect(calls).toBeGreaterThanOrEqual(12);
+  });
+
+  it("waits through non-target samples, then seeks the target once", async () => {
+    const created = timing();
+    const samples: Array<{ playlistId: number; state: string; currentSongId: number; durationSec: number }> = [
+      { playlistId: 3, state: "playing", currentSongId: 8, durationSec: 1800 },
+      { playlistId: 3, state: "playing", currentSongId: 9, durationSec: 1800 },
+      { playlistId: 3, state: "playing", currentSongId: 9, durationSec: 1800 },
+    ];
+    let i = 0;
+    const seeks: number[] = [];
+    const result = await runSpeakerRelay({
+      playlistId: 3,
+      targetSongId: 9,
+      positionSec: 120.9,
+      accountId: "a",
+      deviceId: "d",
+      status: async () => samples[Math.min(i++, samples.length - 1)],
+      seek: async (_a, _d, sec) => {
+        seeks.push(sec);
+        return { ok: true, issued: true, uncertain: false };
+      },
+      now: created.now,
+      sleep: created.sleep,
+    });
+    expect(result).toEqual({ outcome: "seek_requested", targetSec: 120 });
+    expect(seeks).toEqual([120]);
   });
 });

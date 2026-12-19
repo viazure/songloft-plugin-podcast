@@ -3,7 +3,7 @@
 import { $, escapeHtml } from "../lib/dom.js";
 import { matchesQuery } from "../lib/format.js";
 import { getData } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, completionMenuItem } from "../lib/rows.js";
 import {
   buildQueueIndex,
   queueButtonAttrs,
@@ -58,6 +58,7 @@ export function renderFavorites() {
       const more = moreMenuHtml(
         [
           { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+          completionMenuItem(ep, idx),
           { key: "unfav", label: "取消收藏", iconName: "star", danger: true, attrs: `data-idx="${idx}"` },
         ],
         "fav-" + idx

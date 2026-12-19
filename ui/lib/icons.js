@@ -18,6 +18,7 @@ export const ICONS = {
   star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>',
   checkCircle:
     '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline>',
+  check: '<path d="M20 6 9 17l-5-5"></path>',
   x: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
   arrowLeft: '<path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path>',
   moreHorizontal:
@@ -77,7 +78,7 @@ export const ICONS = {
 export function icon(name, size) {
   const body = ICONS[name];
   if (!body) return "";
-  const s = size || 18;
+  const s = size || 16;
   return (
     `<span class="ico" style="width:${s}px;height:${s}px" aria-hidden="true">` +
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${body}</svg>` +
@@ -88,7 +89,7 @@ export function icon(name, size) {
 /** Replace a button's content with an icon. */
 export function setButtonIcon(btn, name, size) {
   if (!btn) return;
-  btn.innerHTML = icon(name, size || 18);
+  btn.innerHTML = icon(name, size || 16);
 }
 
 /**
@@ -104,7 +105,7 @@ export function replaceIcon(el, name, size) {
   if (s == null) {
     const raw = (typeof ico.getAttribute === "function" && ico.getAttribute("style")) || "";
     const m = /width:\s*(\d+)/.exec(String(raw));
-    s = m ? Number(m[1]) : 18;
+    s = m ? Number(m[1]) : 16;
   }
   ico.outerHTML = icon(name, s);
   return true;

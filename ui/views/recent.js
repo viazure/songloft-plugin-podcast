@@ -3,7 +3,7 @@
 import { $, escapeHtml } from "../lib/dom.js";
 import { dateGroupKey, dateGroupParts, absoluteCoverUrl, fmtTime } from "../lib/format.js";
 import { getData } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem } from "../lib/rows.js";
 import { addToQueue, notify, onQueueChange, reloadQueue, reloadRecent, reloadSubs } from "../lib/actions.js";
 import { api } from "../lib/api.js";
 import { openModal } from "../lib/modal.js";
@@ -164,6 +164,7 @@ function actionsFor(ep, idx) {
   return moreMenuHtml(
     [
       { key: "cast", label: "投放到音箱", iconName: "speaker", attrs: `data-idx="${idx}"` },
+      completionMenuItem(ep, idx),
       { key: "skip", label: "跳过片头片尾", iconName: "clock", attrs: `data-idx="${idx}"` },    ],
     "recent-" + idx
   );

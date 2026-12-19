@@ -103,12 +103,17 @@ export function effectiveProgress(prog, durationSec) {
   if (!prog) return null;
   const positionSec = typeof prog.positionSec === "number" ? prog.positionSec : 0;
   const dur = resolveDurationSec(prog, durationSec, positionSec);
-  // Sticky completed must not win while position is clearly mid-track.
-  const completed = isNearEnd(positionSec, dur)
-    ? true
-    : prog.completed === true && (!(dur > 0) || !(positionSec > 0))
-      ? true
-      : false;
+  // Explicit user「已听完」mark wins even when position is still mid-track.
+  const completed =
+    prog.manualUncompleted === true
+      ? false
+      : prog.manualCompleted === true
+        ? true
+        : isNearEnd(positionSec, dur)
+          ? true
+          : prog.completed === true && (!(dur > 0) || !(positionSec > 0))
+            ? true
+            : false;
   return { ...prog, positionSec, durationSec: dur, completed };
 }
 

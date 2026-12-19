@@ -13,11 +13,11 @@ describe("subscription group management UI wiring", () => {
     managerStart >= 0 && managerEnd > managerStart ? subsSrc.slice(managerStart, managerEnd) : "";
 
   it("adds an icon-only manage button at the chip row end and a multi-select move action", () => {
-    expect(subsSrc).toContain('manageIconHtml: icon("folder", 15)');
+    expect(subsSrc).toContain('manageIconHtml: icon("folder", 16)');
     expect(groupsSrc).toContain('data-group-manage title="管理分组" aria-label="管理分组"');
     expect(html).toContain('id="btnSubsMoveGroup"');
     expect(html).toContain(">移到分组</button>");
-    expect(css).toMatch(/\.sub-group-manage\s*\{[^}]*width:\s*34px;[^}]*height:\s*34px;[^}]*border:\s*0;/s);
+    expect(css).toMatch(/\.sub-group-manage\s*\{[^}]*width:\s*var\(--action-size\);[^}]*height:\s*var\(--action-size\);[^}]*border:\s*0;/s);
   });
 
   it("opens a bottom sheet with rename/delete rows and no create action", () => {

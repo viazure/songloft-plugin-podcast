@@ -34,6 +34,13 @@ export function countUngrouped(subs) {
   return filterSubsByGroup(subs, UNGROUPED_FILTER).length;
 }
 
+/** Starred channels, newest star first. Group filtering deliberately ignored. */
+export function starredSubs(subs) {
+  return (Array.isArray(subs) ? subs : [])
+    .filter((s) => s && typeof s.starredAt === "number" && s.starredAt > 0)
+    .sort((a, b) => b.starredAt - a.starredAt);
+}
+
 /**
  * Chip strip HTML. `active` is the current filter key.
  * Beyond GROUP_CHIP_VISIBLE_MAX groups, only 全部 / 未分组 / the active group

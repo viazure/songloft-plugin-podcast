@@ -30,6 +30,7 @@ import {
   countUngrouped,
   filterSubsByGroup,
   groupFilterChipsHtml,
+  starredSubs,
 } from "../lib/subGroups.js";
 import { openChannelDialog } from "./channel-dialog.js";
 
@@ -45,12 +46,16 @@ function syncSubsLayoutUi() {
   const box = $("subList");
   if (box) box.classList.toggle("is-large", subsLayout === "large");
   const btn = $("btnSubsLayout");
-  if (!btn) return;
-  const large = subsLayout === "large";
-  btn.classList.toggle("is-on", large);
-  btn.setAttribute("aria-pressed", large ? "true" : "false");
-  btn.title = large ? "列表布局" : "大图布局";
-  setButtonIcon(btn, large ? "layoutList" : "layoutGrid", 16);
+  if (btn) {
+    const large = subsLayout === "large";
+    btn.classList.toggle("is-on", large);
+    btn.setAttribute("aria-pressed", large ? "true" : "false");
+    btn.title = large ? "列表布局" : "大图布局";
+    setButtonIcon(btn, large ? "layoutList" : "layoutGrid", 16);
+  }
+  // Keep compact star rail / 「所有订阅」 title in sync when layout flips
+  // without a full list rebuild (large badges are CSS-driven via .is-large).
+  paintStarStrip(getData().subs || []);
 }
 
 /** Apply layout from /api/settings (or saveSettings response). */
@@ -85,7 +90,7 @@ function paintSubsGroupChips(all) {
     subGroupFilter = "";
   }
   const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml, {
-    manageIconHtml: icon("folder", 15),
+    manageIconHtml: icon("folder", 16),
   });
   if (!html) {
     mount.hidden = true;
@@ -413,11 +418,21 @@ function syncSubsSelectUi() {
   const bar = $("subsSelectBar");
   const del = $("btnSubsDeleteSelected");
   const move = $("btnSubsMoveGroup");
+  const star = $("btnSubsStarSelected");
   const count = $("subsSelectCount");
   const toggle = $("btnSubsSelect");
   setHidden(bar, !selectState.mode);
   if (del) del.disabled = selectState.keys.size === 0;
   if (move) move.disabled = selectState.keys.size === 0;
+  if (star) {
+    const selected = (getData().subs || []).filter((s) => s && selectState.keys.has(s.id));
+    const allStarred =
+      selected.length > 0 &&
+      selected.length === selectState.keys.size &&
+      selected.every((s) => typeof s.starredAt === "number" && s.starredAt > 0);
+    star.disabled = selectState.keys.size === 0;
+    star.textContent = allStarred ? "取消星标" : "星标";
+  }
   if (count) {
     count.textContent = selectState.mode
       ? selectState.keys.size
@@ -457,11 +472,71 @@ function subCoverHtml(sub) {
   );
 }
 
+/** Compact list only: show star rail + 「所有订阅」 when starred and not searching. */
+function shouldShowStarredSections(all) {
+  return (
+    subsLayout === "compact" &&
+    !subQuery.trim() &&
+    starredSubs(all).length > 0
+  );
+}
+
+function paintAllSubsTitle(all) {
+  const el = $("subsAllTitle");
+  if (!el) return;
+  el.hidden = !shouldShowStarredSections(all);
+}
+
+/** 「星标订阅」horizontal cover rail: compact + has stars + no search. No unstar control. */
+function paintStarStrip(all) {
+  const mount = $("subsStarStrip");
+  if (!mount) {
+    paintAllSubsTitle(all);
+    return;
+  }
+  const starred = starredSubs(all);
+  if (!shouldShowStarredSections(all)) {
+    mount.hidden = true;
+    mount.innerHTML = "";
+    paintAllSubsTitle(all);
+    return;
+  }
+  mount.hidden = false;
+  mount.innerHTML =
+    `<div class="subs-star-strip__title">星标订阅</div>` +
+    `<div class="subs-star-strip__track">` +
+    starred
+      .map((sub) => {
+        const label = sub.title || sub.url || "频道";
+        const id = escapeHtml(sub.id);
+        return (
+          `<span class="subs-star-strip__cell">` +
+          `<button type="button" class="subs-star-strip__item" data-star-open="${id}" title="${escapeHtml(
+            label
+          )}" aria-label="${escapeHtml(label)}">` +
+          subCoverHtml(sub) +
+          `</button>` +
+          `</span>`
+        );
+      })
+      .join("") +
+    `</div>`;
+  bindCoverFallbacks(mount);
+  mount.querySelectorAll("[data-star-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-star-open");
+      if (id) void openEpisodes(id);
+    });
+  });
+  paintAllSubsTitle(all);
+}
+
 export function renderSubs() {
   const box = $("subList");
   if (!box) return;
   const all = getData().subs || [];
   syncSubsLayoutUi();
+  paintStarStrip(all);
   paintSubsGroupChips(all);
   if (!all.length) {
     box.innerHTML = '<div class="empty">还没有订阅。点右上角「+」粘贴 RSS URL 或导入 OPML。</div>';
@@ -516,6 +591,12 @@ export function renderSubs() {
                 attrs: `data-idx="${idx}" data-sub-id="${escapeHtml(s.id)}"`,
               },
               {
+                key: typeof s.starredAt === "number" && s.starredAt > 0 ? "unstar" : "star",
+                label: typeof s.starredAt === "number" && s.starredAt > 0 ? "取消星标" : "星标",
+                iconName: "star",
+                attrs: `data-idx="${idx}"`,
+              },
+              {
                 key: "set-group",
                 label: "设置分组",
                 iconName: "folder",
@@ -543,12 +624,19 @@ export function renderSubs() {
             ],
             "sub-" + s.id
           );
+      const isStarred = typeof s.starredAt === "number" && s.starredAt > 0;
+      const starBadge = isStarred
+        ? `<span class="sub-card__star-badge" aria-hidden="true" title="已星标">` +
+          icon("star", 12) +
+          `</span>`
+        : "";
       return (
         `<div class="sub-card${selectState.mode ? " select-mode" : ""}${
           selected ? " is-selected" : ""
         }" data-sub-card data-sub-id="${escapeHtml(s.id)}" data-idx="${idx}" role="button" tabindex="0">` +
         lead +
         subCoverHtml(s) +
+        starBadge +
         `<div class="sub-card__body">` +
         `<div class="sub-card__title">${escapeHtml(s.title || s.url)}</div>` +
         authorHtml +
@@ -685,6 +773,20 @@ export function renderSubs() {
             notify(String(e), "err");
           } finally {
             btn.disabled = false;
+          }
+        } else if (act === "star" || act === "unstar") {
+          const starred = act === "star";
+          try {
+            const r = await api.starSubscription(sub.id, starred);
+            if (!r || !r.ok) {
+              notify((r && r.error) || "星标保存失败", "err");
+              return;
+            }
+            notify(starred ? "已星标" : "已取消星标", "ok");
+            await reloadSubs();
+            renderSubs();
+          } catch (e) {
+            notify(String(e), "err");
           }
         } else if (act === "set-group") {
           await openSetGroupModal(sub);
@@ -828,6 +930,31 @@ export function bindSubsToolbar() {
     moveSelected.addEventListener("click", () => {
       if (!selectState.keys.size) return;
       void openMoveSelectedToGroupModal();
+    });
+  }
+  const starSelected = $("btnSubsStarSelected");
+  if (starSelected) {
+    starSelected.addEventListener("click", async () => {
+      const ids = Array.from(selectState.keys);
+      if (!ids.length) return;
+      const selected = (getData().subs || []).filter((s) => s && selectState.keys.has(s.id));
+      const starred = selected.some(
+        (s) => !(typeof s.starredAt === "number" && s.starredAt > 0)
+      );
+      try {
+        const r = await api.batchStarSubscriptions(ids, starred);
+        if (!r || !r.ok) {
+          notify((r && r.error) || "星标保存失败", "err");
+          return;
+        }
+        notify(starred ? "已星标" : "已取消星标", "ok");
+        selectState.keys.clear();
+        setSubsSelectMode(false);
+        await reloadSubs();
+        renderSubs();
+      } catch (e) {
+        notify(String(e), "err");
+      }
     });
   }
 

@@ -25,26 +25,26 @@
     </div>
     <div class="toolbar">
       <button type="button" class="icon-btn" id="btnToggleQueue" title="隐藏「播客」列表" aria-label="「播客」列表" aria-pressed="true" aria-controls="queuePanel">
-        <span data-icon="listMusic" data-size="17"></span>
+        <span data-icon="listMusic" data-size="16"></span>
       </button>
     </div>
   </header>
 
   <nav class="nav" aria-label="主导航">
     <button type="button" data-tab="recent" aria-current="page" title="Updates · 订阅频道新上架">
-      <span data-icon="clock" data-size="15"></span><span>更新</span>
+      <span data-icon="clock" data-size="14"></span><span>更新</span>
     </button>
     <button type="button" data-tab="favorites">
-      <span data-icon="star" data-size="15"></span><span>收藏</span>
+      <span data-icon="star" data-size="14"></span><span>收藏</span>
     </button>
     <button type="button" data-tab="history" title="收听记录">
-      <span data-icon="history" data-size="15"></span><span>历史</span>
+      <span data-icon="history" data-size="14"></span><span>历史</span>
     </button>
     <button type="button" data-tab="subs">
-      <span data-icon="rss" data-size="15"></span><span>订阅</span>
+      <span data-icon="rss" data-size="14"></span><span>订阅</span>
     </button>
     <button type="button" data-tab="settings">
-      <span data-icon="settings" data-size="15"></span><span>设置</span>
+      <span data-icon="settings" data-size="14"></span><span>设置</span>
     </button>
   </nav>
 
@@ -86,16 +86,18 @@
           </div>
           <div class="history-tools">
             <div class="search">
-              <span data-icon="search" data-size="15"></span>
+              <span data-icon="search" data-size="16"></span>
               <input id="historySearch" type="search" placeholder="搜索标题或节目" aria-label="搜索历史" />
               <button type="button" class="search__clear hidden" id="historySearchClear" title="清除">
                 <span data-icon="x" data-size="14"></span>
               </button>
             </div>
-            <label class="switch-field" title="进度标记已听完，或距结尾 ≤3 秒">
-              <span class="switch-field__label">只看已听完</span>
-              <input type="checkbox" id="historyCompletedOnly" class="switch" role="switch" aria-checked="false" />
-            </label>
+            <div class="history-filter" id="historyFilter" role="radiogroup" aria-label="按收听状态筛选" title="已听完：进度标记已听完，或距结尾 ≤3 秒">
+              <button type="button" class="history-filter__opt" role="radio" data-history-filter="all" aria-checked="true" tabindex="0">全部</button>
+              <button type="button" class="history-filter__opt" role="radio" data-history-filter="uncompleted" aria-checked="false" tabindex="-1">未听完</button>
+              <button type="button" class="history-filter__opt" role="radio" data-history-filter="completed" aria-checked="false" tabindex="-1">已听完</button>
+            </div>
+            <button type="button" class="history-filter-cycle" id="historyFilterCycle" data-filter="all" aria-label="收听状态筛选：当前全部，点击切换到未听完" title="点击切换：全部 → 未听完 → 已听完"><span class="history-filter-cycle__label">全部</span></button>
           </div>
           <div id="historySelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnHistoryDeleteSelected" disabled>删除所选</button>
@@ -114,7 +116,7 @@
               <h2>收藏 · 单集</h2>
             </div>
             <div class="search">
-              <span data-icon="search" data-size="15"></span>
+              <span data-icon="search" data-size="16"></span>
               <input id="favSearch" type="search" placeholder="搜索标题或节目" aria-label="搜索收藏" />
               <button type="button" class="search__clear hidden" id="favSearchClear" title="清除">
                 <span data-icon="x" data-size="14"></span>
@@ -135,7 +137,7 @@
               <h2>订阅</h2>
             </div>
             <div class="search">
-              <span data-icon="search" data-size="15"></span>
+              <span data-icon="search" data-size="16"></span>
               <input id="subSearch" type="search" placeholder="搜索频道或 URL" aria-label="搜索订阅" />
               <button type="button" class="search__clear hidden" id="subSearchClear" title="清除">
                 <span data-icon="x" data-size="14"></span>
@@ -156,10 +158,13 @@
               </button>
             </div>
           </div>
+          <div id="subsStarStrip" class="subs-star-strip" hidden></div>
+          <div id="subsAllTitle" class="subs-section-title" hidden>所有订阅</div>
           <div id="subsGroupChips" class="sub-group-chips-mount" hidden></div>
           <div id="subsSelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnSubsDeleteSelected" disabled>删除所选</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btnSubsMoveGroup" disabled>移到分组</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="btnSubsStarSelected" disabled>星标</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btnSubsSelectCancel">取消</button>
             <span id="subsSelectCount" class="muted"></span>
           </div>
@@ -183,7 +188,7 @@
           </div>
 
           <details class="disclosure" style="margin-top:12px">
-            <summary><span data-icon="upload" data-size="15"></span>OPML 导入</summary>
+            <summary><span data-icon="upload" data-size="14"></span>OPML 导入</summary>
             <div class="disclosure__body">
               <label for="opmlFile">上传 .opml</label>
               <input id="opmlFile" type="file" accept=".opml,.xml,text/xml,application/xml" />
@@ -284,8 +289,15 @@
             </div>
           </div>
           <p class="muted">
-            需先安装并登录「智能音箱」插件。投放后音箱从这一集在「播客」列表中的位置起顺序播放，不会改动列表顺序。
+            需先安装并登录「智能音箱」插件。单集投放从你点的那一集开始；「播客」列表菜单的整表投放在有正在播的播客单集时从这一集开始，否则从列表第一集开始，都按列表顺序播放，不会改动列表顺序。
           </p>
+          <label class="switch-card" for="speakerResumeFromProgress">
+            <input id="speakerResumeFromProgress" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
+            <span class="switch-card__text">
+              <span class="switch-card__label">投放到音箱时从已保存进度接力</span>
+              <span class="switch-card__hint muted">投放成功后，尝试跳到这一集已保存的进度。关闭后，投放到音箱从这一集开头播放。</span>
+            </span>
+          </label>
           <div id="castDeviceList" class="cast-devices">
             <div class="empty">正在读取音箱…</div>
           </div>
@@ -311,11 +323,11 @@
           <button type="button" class="settings-foot__version" id="pluginVersion" title="打开 GitHub 仓库">v—</button>
           <span class="settings-foot__sep" aria-hidden="true">·</span>
           <button type="button" class="settings-foot__link" id="btnRepo" title="打开 GitHub 仓库">
-            <span data-icon="github" data-size="13"></span><span>仓库</span>
+            <span data-icon="github" data-size="14"></span><span>仓库</span>
           </button>
           <span class="settings-foot__sep" aria-hidden="true">·</span>
           <button type="button" class="settings-foot__link" id="btnFeedback" title="到 GitHub 提 issue">
-            <span data-icon="messageSquare" data-size="13"></span><span>反馈</span>
+            <span data-icon="messageSquare" data-size="14"></span><span>反馈</span>
           </button>
         </div>
       </section>
@@ -332,17 +344,17 @@
           </div>
           <div class="more-wrap" data-more-wrap="queue-panel">
             <button type="button" class="icon-btn" id="btnQueueMenu" title="「播客」列表操作">
-              <span data-icon="moreHorizontal" data-size="17"></span>
+              <span data-icon="moreHorizontal" data-size="16"></span>
             </button>
             <div class="more-menu more-menu--down">
-              <button type="button" data-queue-act="replace"><span data-icon="play" data-size="15"></span><span>从列表开头播放</span></button>
-              <button type="button" data-queue-act="cast-all"><span data-icon="speaker" data-size="15"></span><span>投放到音箱</span></button>
-              <button type="button" data-queue-act="adopt-host-order" title="把正在播的队列顺序写回「播客」列表"><span data-icon="listMusic" data-size="15"></span><span>写入正在播的顺序</span></button>
-              <button type="button" data-queue-act="select"><span data-icon="listChecks" data-size="15"></span><span>多选</span></button>
-              <button type="button" data-queue-act="refresh"><span data-icon="rotateCcw" data-size="15"></span><span>刷新</span></button>
+              <button type="button" data-queue-act="replace"><span data-icon="play" data-size="14"></span><span>从列表开头播放</span></button>
+              <button type="button" data-queue-act="cast-all"><span data-icon="speaker" data-size="14"></span><span>投放到音箱</span></button>
+              <button type="button" data-queue-act="adopt-host-order" title="把正在播的队列顺序写回「播客」列表"><span data-icon="listMusic" data-size="14"></span><span>写入正在播的顺序</span></button>
+              <button type="button" data-queue-act="select"><span data-icon="listChecks" data-size="14"></span><span>多选</span></button>
+              <button type="button" data-queue-act="refresh"><span data-icon="rotateCcw" data-size="14"></span><span>刷新</span></button>
               <div class="sep"></div>
-              <button type="button" data-queue-act="remove-played"><span data-icon="checkCircle" data-size="15"></span><span>移除已听完</span></button>
-              <button type="button" class="danger-text" data-queue-act="clear"><span data-icon="trash" data-size="15"></span><span>清空「播客」列表</span></button>
+              <button type="button" data-queue-act="remove-played"><span data-icon="checkCircle" data-size="14"></span><span>移除已听完</span></button>
+              <button type="button" class="danger-text" data-queue-act="clear"><span data-icon="trash" data-size="14"></span><span>清空「播客」列表</span></button>
             </div>
           </div>
         </div>

@@ -13,6 +13,8 @@ export type QueueSongLite = {
   duration?: number | null;
   progress?: {
     completed?: boolean;
+    manualCompleted?: boolean;
+    manualUncompleted?: boolean;
     positionSec?: number;
     durationSec?: number | null;
   } | null;
@@ -21,6 +23,8 @@ export type QueueSongLite = {
 export type ProgressLite = {
   lastSongId?: number | null;
   completed?: boolean;
+  manualCompleted?: boolean;
+  manualUncompleted?: boolean;
   positionSec?: number;
   durationSec?: number | null;
 };
@@ -37,7 +41,7 @@ export function pickPlayedSongIds(
 ): number[] {
   const completedSongIds = new Set<number>();
   for (const p of progressList) {
-    if (!p || p.completed !== true) continue;
+    if (!p || p.completed !== true || p.manualUncompleted === true) continue;
     const id = p.lastSongId;
     if (typeof id === "number" && Number.isFinite(id)) completedSongIds.add(id);
   }

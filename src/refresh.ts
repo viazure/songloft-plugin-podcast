@@ -851,6 +851,7 @@ async function addSubscriptionUnlocked(
     skipIntroSec: 0,
     skipOutroSec: 0,
     group: null,
+    starredAt: null,
     episodes: [],
   };
   await upsertSubscription(stub);
