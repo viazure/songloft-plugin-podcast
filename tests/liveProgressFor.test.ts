@@ -153,4 +153,57 @@ describe("liveProgressFor", () => {
     // livePositionSec may advance a fraction while phase === "playing".
     expect(prog?.positionSec).toBeCloseTo(400, 0);
   });
+
+  it("keeps an explicit cancel while the player is still ended", () => {
+    Playback.setPhase("ended", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 600 },
+      hostSongId: 7,
+      positionSec: 600,
+      durationSec: 600,
+    });
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 600,
+        progress: {
+          positionSec: 600,
+          durationSec: 600,
+          completed: false,
+          manualCompleted: false,
+          manualUncompleted: true,
+        },
+      },
+      Playback.get()
+    );
+
+    expect(prog?.manualUncompleted).toBe(true);
+    expect(prog?.completed).toBe(false);
+  });
+
+  it("still treats ended as completed when the cancel flag is not set", () => {
+    Playback.setPhase("ended", {
+      current: { songId: 7, feedUrl: "https://ex/f", guid: "g", durationSec: 600 },
+      hostSongId: 7,
+      positionSec: 600,
+      durationSec: 600,
+    });
+
+    const prog = Playback.liveProgressFor(
+      {
+        id: 7,
+        duration: 600,
+        progress: {
+          positionSec: 600,
+          durationSec: 600,
+          completed: true,
+          manualUncompleted: false,
+        },
+      },
+      Playback.get()
+    );
+
+    expect(prog?.completed).toBe(true);
+    expect(prog?.manualUncompleted).toBe(false);
+  });
 });

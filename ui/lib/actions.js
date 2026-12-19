@@ -166,7 +166,10 @@ export async function flushProgress(opts = {}) {
   ) {
     return false;
   }
-  const completed = snap.phase === "ended";
+  notePlayingAfterManualUncomplete(snap);
+  const ended = snap.phase === "ended";
+  const completed =
+    ended && !keepManualUncompletedOnEnded(cur.songId, cur.feedUrl, cur.guid);
   const allowPausedWrite = opts.force === true || opts.seek === true;
   if (
     !allowPausedWrite &&
@@ -450,11 +453,71 @@ async function autoRemoveFinished(songId) {
   const snap = Playback.get();
   // Still actively playing this id — wait for ended / track-change cleanup.
   if (snap.phase === "playing" && Number(Playback.currentSongId(snap)) === id) return;
-  const inQueue = (getData().queueSongs || []).some((s) => Number(s && s.id) === id);
-  if (!inQueue) return;
+  const queued = (getData().queueSongs || []).find((s) => Number(s && s.id) === id);
+  if (!queued) return;
+  if (keepManualUncompletedOnEnded(id, queued.feedUrl, queued.guid)) return;
   // dropCurrentIfMissing: finished row is often still host current_song; without
   // this flag live-queue rebuild refuses to touch it and the bar keeps the row.
   await removeSongs([id], { quiet: true, dropCurrentIfMissing: true }).catch(() => {});
+}
+
+
+/**
+ * Songs that started playing after an explicit「取消已听完」.
+ * While the player is still on the ended state from before that cancel,
+ * later ended writes must not mark the episode finished again.
+ * A replay (phase playing) clears this hold, so the next real finish can.
+ */
+const playedSinceManualUncomplete = new Set();
+
+function itemManualUncompleted(item) {
+  if (!item) return false;
+  if (item.manualUncompleted === true) return true;
+  return !!(item.progress && item.progress.manualUncompleted === true);
+}
+
+function storedManualUncompleted(songId, feedUrl, guid) {
+  const data = getData();
+  const id = Number(songId);
+  const key = episodeKey(feedUrl, guid);
+  const lists = [data.queueSongs, data.history, data.recent, data.episodes, data.favorites];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item) continue;
+      const sameSong =
+        Number.isFinite(id) &&
+        id > 0 &&
+        ((item.id != null && Number(item.id) === id) ||
+          (item.songId != null && Number(item.songId) === id));
+      const sameEp = !!key && episodeKey(item.feedUrl, item.guid) === key;
+      if (!sameSong && !sameEp) continue;
+      if (itemManualUncompleted(item)) return true;
+    }
+  }
+  return false;
+}
+
+function notePlayingAfterManualUncomplete(snap) {
+  if (!snap || snap.phase !== "playing") return;
+  const id = Playback.currentSongId(snap);
+  if (id == null) return;
+  const cur = snap.current || {};
+  if (storedManualUncompleted(id, cur.feedUrl, cur.guid)) {
+    playedSinceManualUncomplete.add(Number(id));
+  }
+}
+
+function keepManualUncompletedOnEnded(songId, feedUrl, guid) {
+  if (!storedManualUncompleted(songId, feedUrl, guid)) return false;
+  const id = Number(songId);
+  if (Number.isFinite(id) && playedSinceManualUncomplete.has(id)) return false;
+  return true;
+}
+
+function forgetPlayedSinceManualUncomplete(songId) {
+  const id = Number(songId);
+  if (Number.isFinite(id)) playedSinceManualUncomplete.delete(id);
 }
 
 /** Mark a「播客」row completed in local state. */
@@ -465,6 +528,7 @@ function markQueueSongCompleted(songId) {
   let changed = false;
   const next = songs.map((s) => {
     if (!s || Number(s.id) !== id) return s;
+    if (s.progress && s.progress.manualUncompleted === true && !playedSinceManualUncomplete.has(id)) return s;
     if (s.progress && s.progress.completed) return s;
     changed = true;
     return {
@@ -601,6 +665,7 @@ async function completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) 
 
   const feedUrl = (prevCurrent && prevCurrent.feedUrl) || song.feedUrl;
   const guid = (prevCurrent && prevCurrent.guid) || song.guid;
+  if (keepManualUncompletedOnEnded(prevId, feedUrl, guid)) return;
   if (feedUrl && guid) {
     api
       .saveProgress({
@@ -1344,6 +1409,7 @@ export function startProgressTracking() {
       Playback.applyHostState(st);
       hydrateCurrentIdentityFromLists();
       const snap = Playback.get();
+      notePlayingAfterManualUncomplete(snap);
       const nextId = Playback.currentSongId(snap);
       const rawNextPos =
         typeof st.current_time === "number"
@@ -1401,9 +1467,12 @@ export function startProgressTracking() {
       if (nextId != null) void maybeHoldHostPrevPromotion(nextId);
       if (snap.phase === "ended") {
         const endedId = Playback.currentSongId(snap);
-        markQueueSongCompleted(endedId);
-        // Host paused at the true tail: nothing else will fire, so clean up here.
-        void autoRemoveFinished(endedId);
+        const endedCur = snap.current || {};
+        if (!keepManualUncompletedOnEnded(endedId, endedCur.feedUrl, endedCur.guid)) {
+          markQueueSongCompleted(endedId);
+          // Host paused at the true tail: nothing else will fire, so clean up here.
+          void autoRemoveFinished(endedId);
+        }
       }
       void maybeFireSkipOutro();
       const cur = snap.current;
@@ -1425,7 +1494,9 @@ export function startProgressTracking() {
       // progressDedupeKey so sparse duplicate ticks still coalesce.
       const pos =
         snap.phase === "playing" ? Playback.livePositionSec(snap) : snap.positionSec;
-      const completed = snap.phase === "ended";
+      const completed =
+        snap.phase === "ended" &&
+        !keepManualUncompletedOnEnded(cur.songId, cur.feedUrl, cur.guid);
       // Playing / ended only — paused host ticks on a second client would push
       // an older playhead into shared plugin storage as「最新」.
       if (!completed && snap.phase !== "playing") {
@@ -2899,6 +2970,16 @@ export async function toggleEpisodeCompleted(ep) {
     ep.progress = { ...saved };
     if (typeof ep.completed === "boolean") ep.completed = completed;
     syncEpisodeCompletionInStore(ep.feedUrl, ep.guid, saved);
+    if (!next && saved.manualUncompleted === true) {
+      const snap = Playback.get();
+      const cur = snap.current || {};
+      const sameSong =
+        (ep.songId != null && cur.songId != null && Number(ep.songId) === Number(cur.songId)) ||
+        (ep.id != null && cur.songId != null && Number(ep.id) === Number(cur.songId)) ||
+        (!!episodeKey(ep.feedUrl, ep.guid) &&
+          episodeKey(ep.feedUrl, ep.guid) === episodeKey(cur.feedUrl, cur.guid));
+      if (sameSong) forgetPlayedSinceManualUncomplete(Playback.currentSongId(snap));
+    }
     paintEpisodeCompletionRows(ep.feedUrl, ep.guid, saved, completed);
     notify(next ? "已标记为已听完" : "已取消已听完", "ok");
     return { ok: true, completed, manualCompleted: next };
