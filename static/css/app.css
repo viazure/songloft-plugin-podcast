@@ -272,6 +272,9 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .row--tight { margin-top: 0; }
 .toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+/* 收藏页：搜索框 + 导出按钮同一行，按钮贴搜索右侧 */
+.fav-tools { flex: 1 1 220px; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
+.fav-tools .search { flex: 1 1 180px; min-width: 0; }
 
 /* ---------- app shell ---------- */
 .app-head {
@@ -1211,6 +1214,18 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 .more-menu button:hover { background: var(--surface-3); }
 .more-menu button.danger-text { color: var(--err); }
 .more-menu button .ico { width: var(--ico-sm); height: var(--ico-sm); color: var(--muted); }
+/* Check column keeps every radio row's label on the same left edge. Empty
+   slots are still reserved so the checkmark does not shift the text. */
+.more-menu__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--ico-sm);
+  width: var(--ico-sm);
+  height: var(--ico-sm);
+  color: var(--brand);
+}
+.more-menu__check .ico { width: var(--ico-sm); height: var(--ico-sm); }
 /* Inset focus ring — outer outline clips oddly on fixed menus (orange arc). */
 .more-menu button:focus-visible {
   outline: none;
@@ -1657,6 +1672,56 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
   color: color-mix(in srgb, var(--star) 80%, #ffffff);
   box-shadow: 0 0 0 1px color-mix(in srgb, #ffffff 14%, transparent);
 }
+/* 「常听」: backend-driven badge. Compact shows an inline light-blue label on
+   the right; large covers reuse the star badge treatment at 20px high. */
+.sub-card__frequent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #3b82f6 14%, var(--canvas));
+  color: #2563eb;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.sub-card__frequent-badge { display: none; }
+.sub-grid.is-large .sub-card__frequent { display: none; }
+.sub-grid.is-large .sub-card__frequent-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--cover-radius);
+  pointer-events: none;
+  background: color-mix(in srgb, var(--canvas) 72%, transparent);
+  color: #2563eb;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+/* Both badges: star keeps the bottom-left corner, 「常听」sits 4px to its right. */
+.sub-grid.is-large .sub-card__star-badge + .sub-card__frequent-badge {
+  left: calc(6px + 20px + 4px);
+}
+html[data-theme="dark"] .sub-grid.is-large .sub-card__frequent-badge,
+html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
+  background: color-mix(in srgb, #000000 42%, transparent);
+  color: color-mix(in srgb, #60a5fa 82%, #ffffff);
+  box-shadow: 0 0 0 1px color-mix(in srgb, #ffffff 14%, transparent);
+}
 .sub-card__group {
   font-size: 0.72rem;
   color: var(--muted-soft);
@@ -1724,6 +1789,7 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
   -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  text-overflow: ellipsis;
   word-break: break-word;
 }
 .sub-card__author {
@@ -1747,6 +1813,106 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
 .sub-card__meta,
 .sub-card__url,
 .sub-card__actions { display: none; }
+
+/* Custom-order handle: same grab/muted treatment as other .drag-handle rows,
+   but sized to the compact card row so the cover and title stay aligned. */
+.sub-card__drag {
+  width: 24px;
+  height: var(--action-size);
+  flex: 0 0 auto;
+  margin-left: -4px;
+  color: var(--muted);
+}
+.sub-card.dragging {
+  opacity: 0.55;
+  background: var(--surface-3);
+  box-shadow: var(--shadow-2);
+  position: relative;
+  z-index: 2;
+}
+
+/* ---------- Apple Podcasts search (inside 添加订阅) ---------- */
+.podcast-search {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: var(--space-3);
+}
+.podcast-search > label { font-size: 0.85rem; color: var(--muted); }
+/* The add-card search always owns the full card width, unlike the toolbar
+   search that shares a row with buttons. */
+.podcast-search .search {
+  flex: 1 1 100%;
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+}
+.podcast-search__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 0;
+  flex-wrap: wrap;
+}
+.podcast-search__status[hidden] { display: none; }
+.podcast-search__retry { flex: 0 0 auto; }
+.podcast-search__results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(320px, 46vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+.podcast-search__results[hidden] { display: none; }
+.podcast-search__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+}
+.podcast-search__row:hover { background: var(--surface-3); }
+.podcast-search__cover {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: var(--cover-radius);
+  object-fit: cover;
+  background: var(--surface-3);
+}
+.podcast-search__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.podcast-search__title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.podcast-search__author {
+  font-size: 0.75rem;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Keep 「订阅 / 已订阅」 pinned to the row end; it never wraps or shrinks. */
+.podcast-search__sub {
+  flex: 0 0 auto;
+  margin-left: auto;
+  white-space: nowrap;
+}
 
 /* Row-level action: same visual weight as the icon buttons next to it
    (outlined, muted) instead of a filled tonal pill. */
@@ -1782,6 +1948,85 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
 .chip-btn .ico { color: currentColor; }
 .sub-card__err { font-size: 0.73rem; color: var(--err); }
 
+/* ---------- history stats ---------- */
+.history-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.history-stats[hidden] { display: none; }
+.history-stats__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.history-stats__metric {
+  flex: 1 1 110px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+.history-stats__label {
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.history-stats__value {
+  font-size: 0.95rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.history-stats__sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+  min-width: 0;
+}
+.history-stats__block { min-width: 0; }
+.history-stats__title {
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.history-stats__row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 0.78rem;
+}
+.history-stats__row-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+.history-stats__row-meta {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.history-stats__rank {
+  flex: 0 0 auto;
+  width: 16px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-align: right;
+}
+.history-stats__hint { font-size: 0.78rem; }
 /* ---------- history tools ---------- */
 .history-tools {
   display: flex;
@@ -3030,6 +3275,18 @@ input.skip-edit__field {
   .search { max-width: none; flex: 1 1 100%; }
   /* 订阅页 DOM 顺序为 标题 → 搜索 → 按钮；窄屏让搜索排到最后，落到第二行占满整行，标题和按钮留在第一行 */
   #tab-subs .card__head > .search { order: 1; }
+  /* 排序/布局等图标按钮保持 32px 且不折行。 */
+  #tab-subs .card__head > .toolbar { flex-wrap: nowrap; flex: 0 0 auto; }
+  #tab-subs .card__head > .toolbar .icon-btn,
+  #tab-subs .card__head > .toolbar .more-wrap {
+    flex: 0 0 var(--action-size);
+    width: var(--action-size);
+  }
+  .podcast-search,
+  .podcast-search .search { width: 100%; max-width: none; }
+  .podcast-search__row { gap: 8px; }
+  .podcast-search__title,
+  .podcast-search__author { white-space: nowrap; }
   /* 历史页窄屏：搜索的 flex-grow 远大于分段，同一行时剩余空间几乎全给搜索，分段保持内容宽度、紧挨搜索右侧。
      放不下「完整占位的搜索框 + 三段」时由上面的容器查询收成单按钮，不再换到下一行。 */
   .history-tools .search { min-width: 180px; flex: 10000 1 180px; }

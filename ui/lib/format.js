@@ -104,6 +104,7 @@ export function effectiveProgress(prog, durationSec) {
   const positionSec = typeof prog.positionSec === "number" ? prog.positionSec : 0;
   const dur = resolveDurationSec(prog, durationSec, positionSec);
   // Explicit user「已听完」mark wins even when position is still mid-track.
+  // A stored completed flag is sticky until the writers clear it at the intro.
   const completed =
     prog.manualUncompleted === true
       ? false
@@ -111,9 +112,7 @@ export function effectiveProgress(prog, durationSec) {
         ? true
         : isNearEnd(positionSec, dur)
           ? true
-          : prog.completed === true && (!(dur > 0) || !(positionSec > 0))
-            ? true
-            : false;
+          : prog.completed === true;
   return { ...prog, positionSec, durationSec: dur, completed };
 }
 

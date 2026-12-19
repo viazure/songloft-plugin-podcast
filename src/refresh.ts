@@ -35,6 +35,8 @@ import {
   removeSubscriptions,
   sanitizeReason,
   upsertSubscription,
+  replaceSubscription,
+  reorderSubscriptions as reorderSubscriptionsStore,
   type EpisodeSummary,
   type Subscription,
 } from "./store";
@@ -892,7 +894,6 @@ async function updateSubscriptionUrlUnlocked(
   const newId = feedIdFromUrl(url);
   const now = (deps.now || Date.now)();
   if (newId !== sub.id) {
-    await removeSubscription(sub.id);
     const migrated: Subscription = {
       ...sub,
       id: newId,
@@ -907,7 +908,7 @@ async function updateSubscriptionUrlUnlocked(
       episodeCount: 0,
       ...defaultHistoryIndexFields(),
     };
-    await upsertSubscription(migrated);
+    await replaceSubscription(sub.id, migrated);
     await appendLog("info", `已改订阅 URL「${sub.title}」→「${migrated.title}」`);
     return refreshSubscription(newId, deps);
   }
@@ -991,6 +992,17 @@ export async function updateSubscriptionGroup(
         : `已清除「${next.title}」的分组`
     );
     return { ok: true, subscription: next };
+  });
+}
+
+/** Persist a custom display order for the ids provided (group-scoped drags). */
+export async function reorderSubscriptions(
+  ids: string[]
+): Promise<{ ok: true; subscriptions: Subscription[] } | { ok: false; reason: string }> {
+  return runStoreMutation(async () => {
+    if (!Array.isArray(ids) || !ids.length) return { ok: false, reason: "需要频道" };
+    const next = await reorderSubscriptionsStore(ids);
+    return { ok: true, subscriptions: next };
   });
 }
 

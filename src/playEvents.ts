@@ -28,6 +28,12 @@ import {
 } from "./playbackTrim";
 import { resumeSeekSec } from "./progressMath";
 import {
+  __resetListeningSessionsForTests,
+  recordListeningFinish,
+  recordListeningLeave,
+  recordListeningStart,
+} from "./listeningLog";
+import {
   findByUrl,
   getProgress,
   isNearEnd,
@@ -723,7 +729,32 @@ export async function pollOutroWatch(): Promise<boolean> {
   return true;
 }
 
-async function applyPlay(songId: number, at: number): Promise<void> {
+/** Best-effort listening-log start when only the songId is known. */
+async function logListeningStartForSong(
+  songId: number,
+  source: string,
+  at: number
+): Promise<void> {
+  try {
+    const id = await resolveEpisodeIdentity(songId, { remember: true });
+    if (!id) return;
+    await recordListeningStart(
+      {
+        feedUrl: id.feedUrl,
+        guid: id.guid,
+        feedTitle: id.showTitle,
+        episodeTitle: id.title,
+        durationSec: id.durationSec ?? null,
+        source,
+      },
+      at
+    );
+  } catch {
+    /* listening ledger is best-effort; playback must not be blocked */
+  }
+}
+
+async function applyPlay(songId: number, at: number, source = "unknown"): Promise<void> {
   const prevId = lastSongId;
 
   // Host「上一曲」mid-track: skip → play same songId. Promote before identity /
@@ -741,6 +772,8 @@ async function applyPlay(songId: number, at: number): Promise<void> {
     // Backend often has no player — hand off to the open plugin page.
     markUiPrevPromoteNeed(songId);
     pushDiag("play", songId, "restart_left_at_zero");
+    // The preceding skip closed the old session; this replay is a new start.
+    await logListeningStartForSong(songId, source, at);
     await startOutroWatch(songId);
     return;
   }
@@ -753,6 +786,21 @@ async function applyPlay(songId: number, at: number): Promise<void> {
   }
 
   await rememberSongMapping(songId, id.feedUrl, id.guid).catch(() => {});
+
+  // Append-only listening ledger: a new episode opens a session; a pause →
+  // resume play for the same episode keeps the existing session (no second
+  // start row). Switching episodes closes the previous session with `leave`.
+  await recordListeningStart(
+    {
+      feedUrl: id.feedUrl,
+      guid: id.guid,
+      feedTitle: id.showTitle,
+      episodeTitle: id.title,
+      durationSec: id.durationSec ?? null,
+      source,
+    },
+    at
+  ).catch(() => undefined);
 
   // Track change: previous song already has a history row from its play event;
   // ensure the new song is recorded (deduped by feedUrl+guid inside recordHistory).
@@ -796,7 +844,7 @@ async function applyPlay(songId: number, at: number): Promise<void> {
   }
 }
 
-async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
+async function applyFinish(songId: number, event: PlayEvent, at = Date.now()): Promise<void> {
   if (outroWatchSongId != null && Number(outroWatchSongId) === Number(songId)) {
     stopOutroWatch();
   }
@@ -809,13 +857,29 @@ async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
   );
 
   if (!trusted) return;
-  if (!ledgerOn) return;
 
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) {
     songloft.log.info(`[podcast] finish event songId=${songId}: no feedUrl+guid — skip write`);
     return;
   }
+
+  // Append-only listening ledger: finish is recorded even when the ledger write
+  // switch is off (that switch is about progress/history, not stats).
+  await recordListeningFinish(
+    {
+      feedUrl: id.feedUrl,
+      guid: id.guid,
+      feedTitle: id.showTitle,
+      episodeTitle: id.title,
+      durationSec: id.durationSec ?? null,
+      positionSec: id.durationSec != null && id.durationSec > 0 ? id.durationSec : null,
+      source,
+    },
+    at
+  ).catch(() => undefined);
+
+  if (!ledgerOn) return;
 
   const durationSec = id.durationSec ?? null;
   // Idempotent: re-finish keeps completed + full duration.
@@ -855,7 +919,7 @@ async function applyFinish(songId: number, event: PlayEvent): Promise<void> {
   await autoRemoveFinishedFromQueue(songId);
 }
 
-async function applySkip(songId: number, at: number): Promise<void> {
+async function applySkip(songId: number, at: number, source = "unknown"): Promise<void> {
   // Skip = leaving this track early. Do not invent a position (events have none).
   // Do not mark completed from skip alone — near-end completion stays on
   // foreground / already-stored progress paths.
@@ -890,6 +954,19 @@ async function applySkip(songId: number, at: number): Promise<void> {
 
   const id = await resolveEpisodeIdentity(songId, { remember: true });
   if (!id) return;
+  // Leaving the current episode (switch / stop / host skip) closes the session.
+  await recordListeningLeave(
+    {
+      feedUrl: id.feedUrl,
+      guid: id.guid,
+      feedTitle: id.showTitle,
+      episodeTitle: id.title,
+      durationSec: id.durationSec ?? null,
+      positionSec: leavePos,
+      source,
+    },
+    at
+  ).catch(() => undefined);
   if (leavePos != null) {
     await upsertProgress({
       feedUrl: id.feedUrl,
@@ -933,9 +1010,10 @@ export async function handlePlayEvent(event: PlayEvent): Promise<void> {
     }
     if (pendingRestart) recent.set(key, now);
 
-    if (type === "play") await applyPlay(songId as number, now);
-    else if (type === "finish") await applyFinish(songId as number, event);
-    else if (type === "skip") await applySkip(songId as number, now);
+    const source = typeof event.source === "string" ? event.source : "unknown";
+    if (type === "play") await applyPlay(songId as number, now, source);
+    else if (type === "finish") await applyFinish(songId as number, event, now);
+    else if (type === "skip") await applySkip(songId as number, now, source);
   } catch (e) {
     songloft.log.warn(`[podcast] play event handler failed: ${String(e ?? "")}`);
   }
@@ -1002,4 +1080,5 @@ export function __resetPlayEventStateForTests(): void {
   outroArmGen++;
   outroFiredSongId = null;
   playEventDiag.length = 0;
+  __resetListeningSessionsForTests();
 }

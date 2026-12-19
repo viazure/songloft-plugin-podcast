@@ -122,7 +122,7 @@ describe("progress accounting (P0)", () => {
     expect(p?.positionSec).toBe(0);
   });
 
-  it("seek mode allows rewind and clears sticky completed away from tail", async () => {
+  it("seek mode allows rewind while keeping completed away from the intro", async () => {
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -141,7 +141,7 @@ describe("progress accounting (P0)", () => {
     );
     const p = await getProgress("https://ex.com/f.xml", "g1");
     expect(p?.positionSec).toBe(30);
-    expect(p?.completed).toBe(false);
+    expect(p?.completed).toBe(true);
   });
 
   it("rejects a much longer host duration once position already sits at the prior tail", async () => {
@@ -165,7 +165,7 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(true);
   });
 
-  it("latest replaces an older completed high bookmark with a replay position", async () => {
+  it("latest replaces an older completed high bookmark but keeps completed mid-track", async () => {
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -182,7 +182,7 @@ describe("progress accounting (P0)", () => {
     });
     const p = await getProgress("https://ex.com/f.xml", "g1");
     expect(p?.positionSec).toBe(432);
-    expect(p?.completed).toBe(false);
+    expect(p?.completed).toBe(true);
   });
 
   it("latest keeps completed when the new position is still near the end", async () => {
@@ -205,7 +205,7 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(true);
   });
 
-  it("seek mode can clear sticky completed for re-listen", async () => {
+  it("seek mode keeps completed until the playhead returns to the intro", async () => {
     await upsertProgress({
       feedUrl: "https://ex.com/f.xml",
       guid: "g1",
@@ -225,7 +225,7 @@ describe("progress accounting (P0)", () => {
     );
     const p = await getProgress("https://ex.com/f.xml", "g1");
     expect(p?.positionSec).toBe(432);
-    expect(p?.completed).toBe(false);
+    expect(p?.completed).toBe(true);
   });
 
   it("metadata-only latest writes keep completed when duration is unknown", async () => {
@@ -270,7 +270,7 @@ describe("progress accounting (P0)", () => {
     expect(p?.completed).toBe(true);
   });
 
-  it("a latest write with a new earlier position still clears completed", async () => {
+  it("a latest write with a new earlier mid-track position keeps completed", async () => {
     const feedUrl = "https://ex.com/f.xml";
     const guid = "latest-position-only";
     await upsertProgress({
@@ -288,7 +288,7 @@ describe("progress accounting (P0)", () => {
     });
     const p = await getProgress(feedUrl, guid);
     expect(p?.positionSec).toBe(432);
-    expect(p?.completed).toBe(false);
+    expect(p?.completed).toBe(true);
   });
 
   it("serialises upserts; latest keeps the last applied position", async () => {

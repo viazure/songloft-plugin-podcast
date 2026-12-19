@@ -55,8 +55,10 @@ export function resumeSeekSec(
 
 /**
  * Completed for badges / remove-played.
- * Sticky `completed` must not win when live position is clearly mid-track —
- * that caused「已听完」while many minutes remained (bad/short metadata).
+ *
+ * A stored `completed` flag is sticky: once an episode was naturally finished
+ * (or manually marked), a later mid-track position write must not drop it. The
+ * writers clear the flag when the playhead returns to the intro.
  */
 export function isEpisodeCompleted(
   positionSec: number,
@@ -70,13 +72,7 @@ export function isEpisodeCompleted(
   // Explicit user mark wins over mid-track position heuristics.
   if (manualCompleted === true) return true;
   if (isNearEnd(positionSec, durationSec)) return true;
-  if (completedFlag !== true) return false;
-  const pos = Number(positionSec) || 0;
-  const dur = typeof durationSec === "number" && Number.isFinite(durationSec) ? durationSec : 0;
-  // No trustworthy mid-track position → honour sticky flag.
-  if (!(dur > 0) || !(pos > 0)) return true;
-  // Position contradicts "done" → treat as not completed for UI / filters.
-  return false;
+  return completedFlag === true;
 }
 
 /**

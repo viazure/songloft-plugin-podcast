@@ -214,6 +214,8 @@ export function defaultHistoryIndexFields(): {
 }
 
 export type SubsLayout = "compact" | "large";
+/** Subscription list order: user-dragged custom order vs display-only auto sort. */
+export type SubsSort = "custom" | "name" | "added";
 
 export interface PluginSettings {
   maxEpisodes: number;
@@ -239,6 +241,8 @@ export interface PluginSettings {
   speakerResumeFromProgress: boolean;
   /** Subscription directory layout: compact rows vs large covers. */
   subsLayout: SubsLayout;
+  /** Display-only subscription sort. Absent/upgraded installs stay custom. */
+  subsSort: SubsSort;
   /** Optional subtle border around each row card; default off. */
   listCardBorders: boolean;
   /** Show the collapsible chapters panel in the episode detail view. */
@@ -247,6 +251,10 @@ export interface PluginSettings {
 
 export function normalizeSubsLayout(raw: unknown, fallback: SubsLayout = "compact"): SubsLayout {
   return raw === "large" ? "large" : raw === "compact" ? "compact" : fallback;
+}
+
+export function normalizeSubsSort(raw: unknown, fallback: SubsSort = "custom"): SubsSort {
+  return raw === "name" || raw === "added" || raw === "custom" ? raw : fallback;
 }
 
 export interface EpisodeProgress {
@@ -303,6 +311,17 @@ const LOG_KEY = "recent_log";
 const PROGRESS_KEY = "progress";
 const FAVORITES_KEY = "favorites";
 const HISTORY_KEY = "play_history";
+/**
+ * Append-only listening ledger (start/finish/leave). Independent from the
+ * deduped, 200-row `play_history`; see src/listeningLog.ts.
+ */
+export const LISTENING_LOG_KEY = "listening_log";
+/**
+ * Per-session cumulative listening state (listenedSec + last position).
+ * Kept separate from the append-only log so a plugin reload can resume the
+ * session without writing progress rows into the ledger.
+ */
+export const LISTENING_SESSIONS_KEY = "listening_sessions";
 /** songId → { feedUrl, guid }. Short-lived bridge; SoT keys stay feedUrl+guid. */
 const SONG_MAPPING_KEY = "song_mapping";
 const MAX_LOG = 40;
@@ -450,6 +469,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   removeFinishedFromQueue: true,
   speakerResumeFromProgress: true,
   subsLayout: "compact",
+  subsSort: "custom",
   listCardBorders: false,
   showChapters: true,
 };
@@ -782,10 +802,20 @@ export async function recordHistory(
       input.durationSec !== undefined
         ? input.durationSec
         : (existing && existing.durationSec) || null;
+    // Completed is sticky until the playhead genuinely returns to the intro.
+    // A mid-track position write (including `latest` / `seek`) must not drop a
+    // natural finish or a manual「已听完」mark.
+    const atIntro = incomingPos != null && incomingPos <= RESUME_MIN_SEC;
+    const rewindToHead =
+      input.completed !== true && atIntro && existingPos > RESUME_MIN_SEC;
+    const clearCompletedAtIntro =
+      input.completed !== true &&
+      rewindToHead &&
+      (existing?.completed === true || existing?.manualCompleted === true);
     const completedFlag =
       input.completed !== undefined
         ? !!input.completed
-        : incomingPos != null
+        : clearCompletedAtIntro
           ? false
           : (existing && existing.completed) || false;
     const metadataOnly =
@@ -836,13 +866,13 @@ export async function recordHistory(
       }
     }
 
-    // P2: only an explicit head-seek / real rewind to the head clears the
-    // manual mark — an ordinary forward tick near 3s must keep it.
+    // Only a genuine return to the intro clears the manual mark; an ordinary
+    // mid-track position write keeps it.
     const explicitHeadSeek =
       input.completed !== true &&
       incomingPos != null &&
-      incomingPos < RESUME_MIN_SEC &&
-      existingPos >= RESUME_MIN_SEC;
+      incomingPos <= RESUME_MIN_SEC &&
+      existingPos > RESUME_MIN_SEC;
     let manualCompleted =
       input.manualCompleted !== undefined
         ? input.manualCompleted === true
@@ -940,39 +970,38 @@ export async function touchHistoryProgress(
         }
       }
       const durationSec = patch.durationSec !== undefined ? patch.durationSec : h.durationSec;
-      // Same rule as upsertProgress: latest/seek let completed follow the new
-      // position (plus explicit completed:true); only legacy max keeps stickiness.
+      // A metadata-only write must not change completion.
       const metadataOnly =
         mode !== "max" &&
         patch.positionSec === undefined &&
         patch.completed === undefined &&
         patch.manualCompleted === undefined &&
         patch.manualUncompleted === undefined;
-      let completedFlag = h.completed === true;
-      if (patch.completed === true) {
-        completedFlag = true;
-      } else if (
-        mode !== "max" &&
-        (patch.positionSec !== undefined || patch.completed === false)
-      ) {
-        completedFlag = false;
-      }
-      // P2: only an explicit head-seek / real rewind to the head clears the
-      // manual mark — an ordinary forward tick near 3s must keep it.
+      // Unified completion rule: natural finish and manual「已听完」both stay
+      // sticky until the playhead genuinely returns to the intro.
+      const atIntro =
+        patch.positionSec !== undefined && positionSec <= RESUME_MIN_SEC;
       const explicitHeadSeek =
-        mode === "seek" &&
-        patch.completed !== true &&
-        patch.positionSec !== undefined &&
-        positionSec < RESUME_MIN_SEC;
+        mode === "seek" && patch.completed !== true && atIntro;
       const rewindToHead =
         patch.completed !== true &&
         patch.positionSec !== undefined &&
-        prevPositionSec >= RESUME_MIN_SEC &&
-        positionSec < RESUME_MIN_SEC;
+        prevPositionSec > RESUME_MIN_SEC &&
+        atIntro;
+      const clearCompletedAtIntro =
+        patch.completed !== true &&
+        (h.completed === true || h.manualCompleted === true) &&
+        (explicitHeadSeek || rewindToHead);
+      let completedFlag = h.completed === true;
+      if (patch.completed === true) {
+        completedFlag = true;
+      } else if (clearCompletedAtIntro) {
+        completedFlag = false;
+      }
       let manualCompleted = h.manualCompleted === true;
       if (patch.manualCompleted !== undefined) {
         manualCompleted = patch.manualCompleted === true;
-      } else if (explicitHeadSeek || rewindToHead) {
+      } else if (clearCompletedAtIntro) {
         manualCompleted = false;
       }
 
@@ -1194,6 +1223,65 @@ export async function upsertSubscription(sub: Subscription): Promise<Subscriptio
   return saveSubscriptions(list);
 }
 
+/**
+ * Replace a subscription while keeping its custom-order slot. Used when a URL
+ * change remints the feed id: the rebuilt channel must not jump to the end.
+ */
+export async function replaceSubscription(
+  oldId: string,
+  sub: Subscription
+): Promise<Subscription[]> {
+  const list = await loadSubscriptions();
+  const oldIndex = list.findIndex((s) => s.id === oldId);
+  const sameIdIndex = list.findIndex((s) => s.id === sub.id && s.id !== oldId);
+  if (sameIdIndex >= 0) list.splice(sameIdIndex, 1);
+  if (oldIndex >= 0) list[oldIndex] = sub;
+  else {
+    const i = list.findIndex((s) => s.id === sub.id);
+    if (i >= 0) list[i] = sub;
+    else list.push(sub);
+  }
+  return saveSubscriptions(list);
+}
+
+/**
+ * Apply a display order to the ids that were dragged, writing each id into the
+ * original slot of the affected group. Untouched rows (other groups) keep both
+ * position and relative order.
+ */
+export async function reorderSubscriptions(ids: string[]): Promise<Subscription[]> {
+  const wanted = (Array.isArray(ids) ? ids : [])
+    .map((x) => String(x == null ? "" : x).trim())
+    .filter(Boolean);
+  const list = await loadSubscriptions();
+  if (!wanted.length) return list;
+  const wantedSet = new Set(wanted);
+  const slots: number[] = [];
+  for (let i = 0; i < list.length; i++) {
+    if (wantedSet.has(list[i].id)) slots.push(i);
+  }
+  if (!slots.length) return list;
+  const byId = new Map(list.map((s) => [s.id, s]));
+  const seen = new Set<string>();
+  const ordered: Subscription[] = [];
+  for (const id of wanted) {
+    const sub = byId.get(id);
+    if (!sub || seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(sub);
+  }
+  // Any dragged id missing from the request keeps its old slot; append unknown
+  // requested ids is impossible (all came from the same list).
+  for (const idx of slots) {
+    if (!seen.has(list[idx].id)) ordered.push(list[idx]);
+  }
+  const next = list.slice();
+  slots.forEach((slot, i) => {
+    if (ordered[i]) next[slot] = ordered[i];
+  });
+  return saveSubscriptions(next);
+}
+
 export async function removeSubscription(id: string): Promise<{
   removed: Subscription | null;
   list: Subscription[];
@@ -1317,6 +1405,7 @@ export async function loadSettings(): Promise<PluginSettings> {
       // Absent (older installs) keeps the speaker relay on.
       speakerResumeFromProgress: data.speakerResumeFromProgress !== false,
       subsLayout: normalizeSubsLayout(data.subsLayout, DEFAULT_SETTINGS.subsLayout),
+      subsSort: normalizeSubsSort(data.subsSort, DEFAULT_SETTINGS.subsSort),
       // Migrate the short-lived listDividers field without losing a user's choice.
       listCardBorders:
         typeof data.listCardBorders === "boolean"
@@ -1359,6 +1448,10 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
       partial.subsLayout !== undefined
         ? normalizeSubsLayout(partial.subsLayout, cur.subsLayout)
         : cur.subsLayout,
+    subsSort:
+      partial.subsSort !== undefined
+        ? normalizeSubsSort(partial.subsSort, cur.subsSort)
+        : cur.subsSort,
     listCardBorders:
       partial.listCardBorders !== undefined
         ? partial.listCardBorders === true
@@ -1579,42 +1672,41 @@ export async function upsertProgress(
       }
     }
 
-    // A metadata-only write must not clear an existing completed flag. latest/seek
-    // change completion only when a position or explicit completed flag is supplied;
-    // legacy max keeps its previous sticky behavior.
+    // A metadata-only write must not clear an existing completed flag. Completion
+    // (natural or manual) is sticky until the playhead genuinely returns to the
+    // intro; mid-track position writes keep it.
     const metadataOnly =
       mode !== "max" &&
       partial.positionSec === undefined &&
       partial.completed === undefined &&
       partial.manualCompleted === undefined &&
       partial.manualUncompleted === undefined;
+    const atIntro =
+      partial.positionSec !== undefined && positionSec <= RESUME_MIN_SEC;
+    const explicitHeadSeek =
+      mode === "seek" && partial.completed !== true && atIntro;
+    const rewindToHead =
+      partial.completed !== true &&
+      partial.positionSec !== undefined &&
+      prevPositionSec > RESUME_MIN_SEC &&
+      atIntro;
+    const clearCompletedAtIntro =
+      partial.completed !== true &&
+      (cur?.completed === true || cur?.manualCompleted === true) &&
+      (explicitHeadSeek || rewindToHead);
     let completedFlag = cur?.completed === true;
     if (partial.completed === true) {
       completedFlag = true;
-    } else if (
-      mode !== "max" &&
-      (partial.positionSec !== undefined || partial.completed === false)
-    ) {
+    } else if (clearCompletedAtIntro) {
       completedFlag = false;
     }
 
     // The explicit user mark is independent from the sticky `completed` flag.
-    // P2: ordinary forward ticks keep it; only an explicit head-seek or a real
-    // rewind from >= RESUME_MIN_SEC down to the head clears it.
-    const explicitHeadSeek =
-      mode === "seek" &&
-      partial.completed !== true &&
-      partial.positionSec !== undefined &&
-      positionSec < RESUME_MIN_SEC;
-    const rewindToHead =
-      partial.completed !== true &&
-      partial.positionSec !== undefined &&
-      prevPositionSec >= RESUME_MIN_SEC &&
-      positionSec < RESUME_MIN_SEC;
+    // A genuine return to the intro clears both; ordinary mid-track writes don't.
     let manualCompleted = cur?.manualCompleted === true;
     if (partial.manualCompleted !== undefined) {
       manualCompleted = partial.manualCompleted === true;
-    } else if (explicitHeadSeek || rewindToHead) {
+    } else if (clearCompletedAtIntro) {
       manualCompleted = false;
     }
 

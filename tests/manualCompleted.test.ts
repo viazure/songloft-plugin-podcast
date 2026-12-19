@@ -197,11 +197,11 @@ describe("manual「已听完」", () => {
     ).toBe(false);
   });
 
-  it("regression: sticky completed mid-track without a manual mark stays incomplete", () => {
+  it("sticky completed mid-track stays completed without a manual mark", () => {
     expect(effectiveProgress({ positionSec: 120, durationSec: 600, completed: true }, 600)?.completed).toBe(
-      false
+      true
     );
-    expect(isEpisodeCompleted(120, 600, true, false)).toBe(false);
+    expect(isEpisodeCompleted(120, 600, true, false)).toBe(true);
   });
 });
 
@@ -357,7 +357,7 @@ describe("explicit「取消已听完」(manualUncompleted)", () => {
       true
     );
     expect(effectiveProgress({ positionSec: 120, durationSec: 600, completed: true }, 600)?.completed).toBe(
-      false
+      true
     );
     expect(isEpisodeCompleted(600, 600, true, false, undefined)).toBe(true);
   });

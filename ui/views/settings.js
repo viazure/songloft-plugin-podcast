@@ -138,8 +138,9 @@ export async function loadSettings() {
     }
     // Lazy import avoids a cycle: settings ↔ subs both touch boot wiring.
     try {
-      const { applySubsLayoutSetting } = await import("./subs.js");
+      const { applySubsLayoutSetting, applySubsSortSetting } = await import("./subs.js");
       applySubsLayoutSetting(r.subsLayout);
+      applySubsSortSetting(r.subsSort);
     } catch (_) {
       /* layout sync is best-effort */
     }

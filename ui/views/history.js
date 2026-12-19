@@ -15,6 +15,9 @@ import {
 } from "../lib/queueMembership.js";
 import * as Playback from "../lib/playback.js";
 import { bindRowInteractions } from "./row-events.js";
+import { closePopovers, togglePopover } from "../lib/modal.js";
+import { api } from "../lib/api.js";
+import { downloadOrCopyExport } from "../lib/exportDownload.js";
 import {
   batchDeleteHistoryItems,
   clearPlayHistory,
@@ -125,6 +128,185 @@ function setSelectMode(on) {
 function syncSearchClear() {
   const clear = $("historySearchClear");
   if (clear) clear.classList.toggle("hidden", !query.trim());
+}
+
+/** Seconds →「3 小时 12 分」/「18 分钟」/「0 分钟」. */
+function fmtListeningDuration(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  if (total <= 0) return "0 分钟";
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  if (h > 0) return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
+  if (m > 0) return `${m} 分钟`;
+  return `${total} 秒`;
+}
+
+function renderHistoryStats(stats) {
+  const mount = $("historyStats");
+  if (!mount) return;
+  const totalListenedSec = Number(stats && stats.totalListenedSec) || 0;
+  const startCount = Number(stats && stats.startCount) || 0;
+  const finishCount = Number(stats && stats.finishCount) || 0;
+  const byDay = Array.isArray(stats && stats.byDay) ? stats.byDay : [];
+  const byChannel = Array.isArray(stats && stats.byChannel) ? stats.byChannel : [];
+  const hasFlow = totalListenedSec > 0 || startCount > 0 || finishCount > 0;
+
+  const dayHtml = byDay
+    .map(
+      (d) =>
+        `<div class="history-stats__row">` +
+        `<span class="history-stats__row-label">${escapeHtml(d.date || "")}</span>` +
+        `<span class="history-stats__row-meta">${escapeHtml(fmtListeningDuration(d.listenedSec))}` +
+        ` · 开始 ${Number(d.startCount) || 0} · 听完 ${Number(d.finishCount) || 0}</span>` +
+        `</div>`
+    )
+    .join("");
+
+  const channelHtml = byChannel
+    .map((c, idx) => {
+      const name = String(c.feedTitle || c.feedUrl || "未知频道");
+      return (
+        `<div class="history-stats__row">` +
+        `<span class="history-stats__rank">${idx + 1}</span>` +
+        `<span class="history-stats__row-label" title="${escapeHtml(name)}">${escapeHtml(name)}</span>` +
+        `<span class="history-stats__row-meta">${escapeHtml(fmtListeningDuration(c.listenedSec))}</span>` +
+        `</div>`
+      );
+    })
+    .join("");
+
+  mount.hidden = false;
+  mount.innerHTML =
+    `<div class="history-stats__metrics">` +
+    `<div class="history-stats__metric"><span class="history-stats__label">总收听时长</span>` +
+    `<strong class="history-stats__value">${escapeHtml(fmtListeningDuration(totalListenedSec))}</strong></div>` +
+    `<div class="history-stats__metric"><span class="history-stats__label">开始次数</span>` +
+    `<strong class="history-stats__value">${startCount}</strong></div>` +
+    `<div class="history-stats__metric"><span class="history-stats__label">听完次数</span>` +
+    `<strong class="history-stats__value">${finishCount}</strong></div>` +
+    `</div>` +
+    (hasFlow
+      ? `<div class="history-stats__sections">` +
+        (dayHtml
+          ? `<div class="history-stats__block"><div class="history-stats__title">按天汇总</div>${dayHtml}</div>`
+          : "") +
+        (channelHtml
+          ? `<div class="history-stats__block"><div class="history-stats__title">频道排行</div>${channelHtml}</div>`
+          : "") +
+        `</div>`
+      : `<div class="history-stats__hint muted">还没有收听流水，开始收听后会在这里统计。</div>`);
+}
+
+/** Refresh only from GET /api/listening-stats (never derived from history/progress). */
+export async function refreshHistoryStats() {
+  const mount = $("historyStats");
+  if (!mount) return;
+  try {
+    const r = await api.listeningStats();
+    if (!r || !r.ok) {
+      mount.hidden = true;
+      return;
+    }
+    renderHistoryStats(r);
+  } catch (_) {
+    mount.hidden = true;
+  }
+}
+
+/** True when the 历史 tab is the currently visible page. */
+function isHistoryTabVisible() {
+  const tab = $("tab-history");
+  return !!tab && !tab.classList.contains("hidden");
+}
+
+/**
+ * Finish / leave also write the append-only ledger, but history itself is only
+ * written when playback starts. Repaint the visible stats after the host state
+ * settles (a short one-shot delay lets the backend append the end row first).
+ * No polling: this only runs on playback state transitions.
+ */
+let statsRefreshTimer = null;
+let lastPlaybackPhase = null;
+let lastPlaybackSongId = null;
+let historyPlaybackBound = false;
+
+function scheduleHistoryStatsRefresh() {
+  if (!isHistoryTabVisible()) return;
+  if (statsRefreshTimer != null) clearTimeout(statsRefreshTimer);
+  statsRefreshTimer = setTimeout(() => {
+    statsRefreshTimer = null;
+    if (isHistoryTabVisible()) refreshHistoryStats();
+  }, 400);
+}
+
+function playbackSongIdOf(snap) {
+  const current = snap && snap.current;
+  if (current && current.songId != null) return Number(current.songId);
+  if (snap && snap.hostSongId != null) return Number(snap.hostSongId);
+  return null;
+}
+
+function bindHistoryPlaybackStats() {
+  if (historyPlaybackBound) return;
+  historyPlaybackBound = true;
+  const initial = Playback.get();
+  lastPlaybackPhase = initial.phase || null;
+  lastPlaybackSongId = playbackSongIdOf(initial);
+  Playback.onChange((snap) => {
+    const phase = snap && snap.phase ? snap.phase : null;
+    const songId = playbackSongIdOf(snap);
+    const prevPhase = lastPlaybackPhase;
+    const prevSongId = lastPlaybackSongId;
+    lastPlaybackPhase = phase;
+    lastPlaybackSongId = songId;
+    if (prevPhase == null) return;
+
+    const finished = phase === "ended" && prevPhase !== "ended";
+    const changedSong =
+      prevSongId != null && songId != null && Number(prevSongId) !== Number(songId);
+    const stopped =
+      (prevPhase === "playing" || prevPhase === "play_request" || prevPhase === "preparing") &&
+      (phase === "paused" ||
+        phase === "idle" ||
+        phase === "play_error" ||
+        phase === "prepare_error" ||
+        phase === "ended");
+    if (finished || changedSong || stopped) scheduleHistoryStatsRefresh();
+  });
+}
+
+/** Export the full listening ledger; the format menu is JSON / CSV. */
+async function exportListeningLog(format) {
+  try {
+    const r = await api.exportListeningLog(format);
+    if (!r || !r.ok) {
+      notify("导出失败", "err");
+      return;
+    }
+    if (!r.count) {
+      notify("还没有可导出的收听流水", "warn");
+      return;
+    }
+    const isCsv = format === "csv";
+    const stamp = String(r.exportedAt || new Date().toISOString()).slice(0, 10).replace(/-/g, "");
+    await downloadOrCopyExport({
+      content: isCsv
+        ? String(r.content || "")
+        : JSON.stringify(
+            { ok: true, count: r.count, exportedAt: r.exportedAt, items: r.items || [] },
+            null,
+            2
+          ),
+      filename: isCsv
+        ? r.filename || `podcast-listening-log-${stamp}.csv`
+        : `podcast-listening-log-${stamp}.json`,
+      mimeType: isCsv ? r.mimeType || "text/csv;charset=utf-8" : "application/json;charset=utf-8",
+      title: isCsv ? "导出收听流水 CSV" : "导出收听流水 JSON",
+      successMessage: "已导出收听流水",
+    });
+  } catch (_) {
+    notify("导出失败", "err");
+  }
 }
 
 export function renderHistory() {
@@ -284,6 +466,27 @@ export function bindHistoryQueueState() {
 }
 
 export function bindHistoryToolbar() {
+  bindHistoryPlaybackStats();
+  const exportBtn = $("btnHistoryExport");
+  const exportWrap = exportBtn ? exportBtn.closest(".more-wrap") : null;
+  if (exportBtn && exportWrap) {
+    exportBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover(exportWrap);
+    });
+    const menu = $("historyExportMenu");
+    if (menu) {
+      menu.addEventListener("click", (ev) => {
+        const hit =
+          ev.target instanceof Element ? ev.target.closest("[data-history-export]") : null;
+        if (!hit) return;
+        ev.stopPropagation();
+        closePopovers();
+        exportListeningLog(hit.getAttribute("data-history-export") || "json");
+      });
+    }
+  }
+
   const clear = $("btnClearHistory");
   if (clear) {
     clear.addEventListener("click", async () => {
@@ -414,12 +617,16 @@ export function bindHistoryToolbar() {
   setHistoryChangeHandler(() => {
     if (!$("tab-history") || $("tab-history").classList.contains("hidden")) return;
     renderHistory();
+    // Playback progress also feeds the append-only ledger, so keep the visible
+    // stats in step with the history repaint.
+    refreshHistoryStats();
   });
 }
 
 /** Called when switching to the tab. Paint cache first so a slow reload cannot blank the view. */
 export async function loadHistoryView() {
   renderHistory();
+  refreshHistoryStats();
   await reloadHistory();
   renderHistory();
 }

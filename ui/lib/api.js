@@ -44,6 +44,7 @@ export const api = {
   saveSettings: (body) => post("/api/settings", body),
 
   listSubscriptions: () => get("/api/subscriptions"),
+  searchPodcasts: (term) => get(`/api/subscriptions/search?q=${enc(term)}`),
   /** One subscription row (no episodes): cheap enough to use for skip settings. */
   getSubscription: (id) => get(`/api/subscriptions/${enc(id)}`),
   addSubscription: (url) => post("/api/subscriptions", { url }),
@@ -89,6 +90,7 @@ export const api = {
     post("/api/subscriptions/batch-delete", { ids }),
   moveSubscriptionsToGroup: (ids, group) =>
     post("/api/subscriptions/group-move", { ids, group }),
+  reorderSubscriptions: (ids) => post("/api/subscriptions/reorder", { ids }),
   /** Channel-level star (separate from episode favourites). */
   starSubscription: (id, starred) =>
     post(`/api/subscriptions/${enc(id)}/star`, { starred }),
@@ -113,6 +115,7 @@ export const api = {
   queueAddIds: (songIds) => post("/api/queue/add-ids", { songIds }),
 
   favorites: () => get("/api/favorites"),
+  exportFavorites: () => get("/api/favorites/export"),
   toggleFavorite: (body) => post("/api/favorites/toggle", body),
 
   history: () => get("/api/history"),
@@ -121,6 +124,9 @@ export const api = {
   batchDeleteHistory: (items, pruneMappings = true) =>
     post("/api/history/batch-delete", { items, pruneMappings }),
   clearHistory: () => post("/api/history/clear", {}),
+  exportListeningLog: (format = "json") =>
+    get(`/api/listening-log/export?format=${format === "csv" ? "csv" : "json"}`),
+  listeningStats: () => get("/api/listening-stats"),
 
   saveProgress: (body) => post("/api/progress", body),
   markEpisodeCompleted: (body) => post("/api/progress/mark-completed", body),

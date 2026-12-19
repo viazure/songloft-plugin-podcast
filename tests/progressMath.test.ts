@@ -62,13 +62,15 @@ describe("progressMath", () => {
       1941
     );
     expect(healed?.durationSec).toBe(7623);
-    expect(healed?.completed).toBe(false);
+    // Completion is sticky now: only a return to the intro clears it.
+    expect(healed?.completed).toBe(true);
   });
 
-  it("ignores sticky completed while position is mid-track", () => {
-    expect(isEpisodeCompleted(300, 3600, true)).toBe(false);
+  it("keeps sticky completed even while position is mid-track", () => {
+    expect(isEpisodeCompleted(300, 3600, true)).toBe(true);
     expect(isEpisodeCompleted(3597, 3600, true)).toBe(true);
-    expect(isEpisodeCompleted(3590, 3600, true)).toBe(false);
+    expect(isEpisodeCompleted(3590, 3600, true)).toBe(true);
+    expect(isEpisodeCompleted(300, 3600, true, false, true)).toBe(false);
   });
 
   it("resumeSeekSec returns mid-track bookmarks only", () => {
