@@ -554,7 +554,7 @@ function subCoverHtml(sub) {
   );
 }
 
-/** Compact list only: show star rail + 「所有订阅」 when starred and not searching. */
+/** Compact list only: show the star rail when starred and not searching. */
 function shouldShowStarredSections(all) {
   return (
     subsLayout === "compact" &&
@@ -563,10 +563,17 @@ function shouldShowStarredSections(all) {
   );
 }
 
+/** The 「所有订阅」 bar owns the sort entry, so it stays visible whenever there
+ * is at least one subscription — in both layouts, with or without stars, and
+ * while searching. It only disappears when there is nothing to sort. */
+function shouldShowAllSubsBar(all) {
+  return Array.isArray(all) && all.length > 0;
+}
+
 function paintAllSubsTitle(all) {
-  const el = $("subsAllTitle");
-  if (!el) return;
-  el.hidden = !shouldShowStarredSections(all);
+  const bar = $("subsAllBar") || $("subsAllTitle");
+  if (!bar) return;
+  bar.hidden = !shouldShowAllSubsBar(all);
 }
 
 /** 「星标订阅」horizontal cover rail: compact + has stars + no search. No unstar control. */

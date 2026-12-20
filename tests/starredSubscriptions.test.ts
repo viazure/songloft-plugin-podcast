@@ -165,7 +165,7 @@ describe("starred subscriptions", () => {
     expect(js).toContain("btnSubsStarSelected");
   });
 
-  it("list layout shows 星标订阅 + 所有订阅 only when compact, starred, and not searching", () => {
+  it("star rail shows only when compact, starred, and not searching", () => {
     const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
     expect(js).toContain("shouldShowStarredSections");
     expect(js).toContain('subsLayout === "compact"');
@@ -173,24 +173,75 @@ describe("starred subscriptions", () => {
     expect(js).toContain("paintAllSubsTitle");
     expect(js).toContain("所有订阅");
     expect(js).toContain("星标订阅");
+    // The 「所有订阅」 bar no longer follows the star-rail condition.
+    const paintIdx = js.indexOf("function paintAllSubsTitle");
+    const paintEnd = js.indexOf("\n}", paintIdx);
+    expect(js.slice(paintIdx, paintEnd)).not.toContain("shouldShowStarredSections");
+    expect(js.slice(paintIdx, paintEnd)).toContain("shouldShowAllSubsBar");
   });
 
-  it("DOM order: star strip, 所有订阅 title, then group chips (chips sit under the title)", () => {
+  it("所有订阅 bar stays visible whenever subscriptions exist (any layout, stars, search)", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    expect(js).toContain("function shouldShowAllSubsBar(all)");
+    expect(js).toMatch(
+      /function shouldShowAllSubsBar\(all\)\s*\{\s*return Array\.isArray\(all\)\s*&&\s*all\.length > 0;/
+    );
+    const paintIdx = js.indexOf("function paintAllSubsTitle");
+    const paintEnd = js.indexOf("\n}", paintIdx);
+    const paint = js.slice(paintIdx, paintEnd);
+    expect(paint).toContain('$("subsAllBar")');
+    expect(paint).toContain("!shouldShowAllSubsBar(all)");
+  });
+
+  it("DOM order: star strip, 所有订阅 bar/title, then group chips (chips sit under the title)", () => {
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     const search = html.indexOf('id="subSearch"');
     const rail = html.indexOf('id="subsStarStrip"');
+    const allBar = html.indexOf('id="subsAllBar"');
     const allTitle = html.indexOf('id="subsAllTitle"');
     const chips = html.indexOf('id="subsGroupChips"');
     const select = html.indexOf('id="subsSelectBar"');
     const list = html.indexOf('id="subList"');
     expect(search).toBeGreaterThan(-1);
     expect(rail).toBeGreaterThan(search);
-    expect(allTitle).toBeGreaterThan(rail);
+    expect(allBar).toBeGreaterThan(rail);
+    expect(allTitle).toBeGreaterThan(allBar);
+    expect(allTitle).toBeLessThan(chips);
     expect(chips).toBeGreaterThan(allTitle);
     expect(select).toBeGreaterThan(chips);
     expect(list).toBeGreaterThan(select);
     expect(html).toContain(">所有订阅<");
     expect(html).toContain('id="btnSubsStarSelected"');
+  });
+
+  it("sort entry lives at the right of the 所有订阅 bar, not in the toolbar", () => {
+    const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
+    const toolbarStart = html.indexOf('<div class="toolbar">');
+    const toolbarEnd = html.indexOf("</div>", html.indexOf('id="btnOpenAddSub"'));
+    const toolbar = html.slice(toolbarStart, toolbarEnd);
+    expect(toolbar).not.toContain('data-more-wrap="subs-sort"');
+    expect(toolbar).not.toContain('id="btnSubsSort"');
+    const barStart = html.indexOf('id="subsAllBar"');
+    const barEnd = html.indexOf('id="subsGroupChips"');
+    const bar = html.slice(barStart, barEnd);
+    expect(bar).toContain('data-more-wrap="subs-sort"');
+    expect(bar).toContain('id="btnSubsSort"');
+    expect(bar).toContain('id="subsSortMenu"');
+    // Title then button (left title, right control).
+    expect(bar.indexOf('id="subsAllTitle"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
+  });
+
+  it("sort button uses the new arrow-down-wide-narrow icon", () => {
+    const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
+    const icons = fs.readFileSync(path.join(process.cwd(), "ui/lib/icons.js"), "utf8");
+    expect(icons).toContain("arrowDownWideNarrow:");
+    expect(icons).toContain('<path d="m3 16 4 4 4-4"></path>');
+    expect(icons).toContain('<path d="M11 4h10"></path>');
+    expect(icons).toContain('<path d="M11 8h7"></path>');
+    expect(icons).toContain('<path d="M11 12h4"></path>');
+    const btn = html.slice(html.indexOf('id="btnSubsSort"'), html.indexOf("</button>", html.indexOf('id="btnSubsSort"')));
+    expect(btn).toContain('data-icon="arrowDownWideNarrow"');
+    expect(btn).not.toContain('data-icon="arrowUpDown"');
   });
 
   it("large layout paints a display-only bottom-left star badge on starred covers", () => {

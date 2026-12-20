@@ -165,12 +165,6 @@
               </button>
             </div>
             <div class="toolbar">
-              <div class="more-wrap" data-more-wrap="subs-sort">
-                <button type="button" class="icon-btn" id="btnSubsSort" title="排序：自定义顺序" aria-haspopup="menu" aria-expanded="false">
-                  <span data-icon="arrowUpDown" data-size="16"></span>
-                </button>
-                <div class="more-menu more-menu--down" id="subsSortMenu"></div>
-              </div>
               <button type="button" class="icon-btn" id="btnSubsLayout" title="大图布局" aria-pressed="false">
                 <span data-icon="layoutGrid" data-size="16"></span>
               </button>
@@ -186,7 +180,15 @@
             </div>
           </div>
           <div id="subsStarStrip" class="subs-star-strip" hidden></div>
-          <div id="subsAllTitle" class="subs-section-title" hidden>所有订阅</div>
+          <div id="subsAllBar" class="subs-all-bar" hidden>
+            <div id="subsAllTitle" class="subs-section-title">所有订阅</div>
+            <div class="more-wrap" data-more-wrap="subs-sort">
+              <button type="button" class="icon-btn" id="btnSubsSort" title="排序：自定义顺序" aria-haspopup="menu" aria-expanded="false">
+                <span data-icon="arrowDownWideNarrow" data-size="16"></span>
+              </button>
+              <div class="more-menu more-menu--down" id="subsSortMenu"></div>
+            </div>
+          </div>
           <div id="subsGroupChips" class="sub-group-chips-mount" hidden></div>
           <div id="subsSelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnSubsDeleteSelected" disabled>删除所选</button>

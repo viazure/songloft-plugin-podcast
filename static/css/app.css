@@ -1437,6 +1437,23 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   padding: 2px 0 8px;
 }
 .subs-section-title[hidden] { display: none; }
+/* 「所有订阅」 + sort entry row. The title aligns with the list's left edge;
+   padding-right mirrors the compact row's inner inset so the sort button lines
+   up with the row「更多」buttons. The same 10px inset is correct at desktop
+   widths too: the list's -8px margin and the 8px scrollbar gutter cancel out,
+   so the card content keeps the same inset. No overflow here: the fixed
+   .more-menu must never be clipped by this bar. */
+.subs-all-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 10px 8px 0;
+  /* Keep the row compact despite the 32px icon button. */
+  margin-top: -4px;
+}
+.subs-all-bar[hidden] { display: none; }
+.subs-all-bar .subs-section-title { padding: 0; }
 .subs-star-strip__track {
   display: flex;
   gap: 8px;
