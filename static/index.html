@@ -79,6 +79,9 @@
               <button type="button" class="icon-btn" id="btnHistorySelect" title="多选" aria-pressed="false">
                 <span data-icon="listChecks" data-size="16"></span>
               </button>
+              <button type="button" class="icon-btn" id="btnHistoryStats" title="收听统计" aria-haspopup="dialog">
+                <span data-icon="barChart" data-size="16"></span>
+              </button>
               <div class="more-wrap" data-more-wrap="history-export">
                 <button type="button" class="icon-btn" id="btnHistoryExport" title="导出收听流水" aria-haspopup="menu" aria-expanded="false">
                   <span data-icon="download" data-size="16"></span>
@@ -112,7 +115,6 @@
             </div>
             <button type="button" class="history-filter-cycle" id="historyFilterCycle" data-filter="all" aria-label="收听状态筛选：当前全部，点击切换到未听完" title="点击切换：全部 → 未听完 → 已听完"><span class="history-filter-cycle__label">全部</span></button>
           </div>
-          <div id="historyStats" class="history-stats" aria-live="polite" hidden></div>
           <div id="historySelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnHistoryDeleteSelected" disabled>删除所选</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btnHistorySelectCancel">取消</button>

@@ -45,7 +45,7 @@ describe("subs sort menu in large layout", () => {
 
 describe("history channel ranking", () => {
   it("renders every channel returned by the backend, in backend order", () => {
-    const channelBlock = between(history, "const channelHtml = byChannel", "mount.hidden = false;");
+    const channelBlock = between(history, "const channelHtml = byChannel", "return (");
     expect(channelBlock).not.toContain(".slice(0, 5)");
     expect(channelBlock).toContain("byChannel\n    .map");
   });

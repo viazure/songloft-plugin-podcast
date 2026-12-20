@@ -62,7 +62,26 @@ describe("export buttons", () => {
   it("keeps the existing five nav tabs (no new top-level page)", () => {
     const tabs = Array.from(html.matchAll(/data-tab="([^"]+)"/g)).map((m) => m[1]);
     expect(tabs).toEqual(["recent", "favorites", "history", "subs", "settings"]);
-    expect(html).toContain('id="historyStats"');
+    // Stats live in a dialog, not under the search/filter row.
+    expect(html).not.toContain('id="historyStats"');
+    expect(html).toContain('id="btnHistoryStats"');
+  });
+
+  it("puts a same-size stats icon button in the history toolbar", () => {
+    const statsAt = html.indexOf('id="btnHistoryStats"');
+    expect(statsAt).toBeGreaterThanOrEqual(0);
+    const button = html.slice(
+      html.lastIndexOf("<button", statsAt),
+      html.indexOf("</button>", statsAt) + "</button>".length
+    );
+    expect(button).toContain('class="icon-btn"');
+    expect(button).toContain('data-icon="barChart"');
+    expect(button).toContain('data-size="16"');
+
+    // The modal body is built from the same GET /api/listening-stats data.
+    expect(history).toContain('id="historyStats"');
+    expect(history).toContain("openModal({");
+    expect(history).toContain("api.listeningStats()");
   });
 
   it("wires the API and reuses one download/copy fallback", () => {

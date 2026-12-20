@@ -51,13 +51,22 @@ let subGroupFilter = "";
 let subsLayout = "compact";
 /** custom | name | added — display-only; custom keeps the saved order. */
 let subsSort = "custom";
+/** Sort icon toggles drag handles on only while this is true. */
+let subsSorting = false;
 let dragJustFinished = false;
 const pendingState = { opmlText: null };
 const selectState = { mode: false, keys: new Set() };
 
+/** Drag handles only exist in compact custom order, outside multi-select. */
+function canSortSubsNow() {
+  return subsLayout === "compact" && subsSort === SUB_SORT_CUSTOM && !selectState.mode;
+}
+
 function syncSubsLayoutUi() {
   const box = $("subList");
   if (box) box.classList.toggle("is-large", subsLayout === "large");
+  // Large covers never drag. Leaving the compact layout must also hide handles.
+  if (subsLayout !== "compact") subsSorting = false;
   const btn = $("btnSubsLayout");
   if (btn) {
     const large = subsLayout === "large";
@@ -79,10 +88,11 @@ function syncSubsSortUi() {
   const current = normalizeSubsSort(subsSort);
   const label =
     current === SUB_SORT_NAME ? "按名称" : current === SUB_SORT_ADDED ? "按添加时间" : "自定义顺序";
-  btn.title = `排序：${label}`;
-  btn.setAttribute("aria-label", `排序：${label}`);
+  btn.title = subsSorting ? `排序：${label}（拖动手柄已显示）` : `排序：${label}`;
+  btn.setAttribute("aria-label", btn.title);
+  btn.classList.toggle("is-on", subsSorting);
   if (!menu) return;
-  menu.innerHTML = SUB_SORT_OPTIONS.map((opt) => {
+  const options = SUB_SORT_OPTIONS.map((opt) => {
     const on = opt.key === current;
     return (
       `<button type="button" data-sort-option="${opt.key}" role="menuitemradio" aria-checked="${on ? "true" : "false"}">` +
@@ -91,6 +101,23 @@ function syncSubsSortUi() {
       `</button>`
     );
   }).join("");
+  const done = subsSorting
+    ? `<button type="button" data-sort-done role="menuitem">` +
+      `<span class="more-menu__check"></span><span>完成排序</span>` +
+      `</button>`
+    : "";
+  menu.innerHTML = options + done;
+}
+
+function setSubsSorting(on) {
+  const next = !!on && canSortSubsNow();
+  if (next === subsSorting) {
+    syncSubsSortUi();
+    return;
+  }
+  subsSorting = next;
+  syncSubsSortUi();
+  if ($("subList")) renderSubs();
 }
 
 /** Apply layout from /api/settings (or saveSettings response). */
@@ -100,8 +127,10 @@ export function applySubsLayoutSetting(raw) {
     syncSubsLayoutUi();
     return;
   }
+  const wasSorting = subsSorting;
   subsLayout = next;
   syncSubsLayoutUi();
+  if (wasSorting) renderSubs();
 }
 
 /** Apply sort mode from /api/settings without rebuilding the saved order. */
@@ -499,7 +528,11 @@ function syncSubsSelectUi() {
 function setSubsSelectMode(on) {
   selectState.mode = !!on;
   if (!on) selectState.keys.clear();
-  if (selectState.mode) closePopovers();
+  if (selectState.mode) {
+    // Multi-select only manages rows; leave sortable mode and its handles.
+    subsSorting = false;
+    closePopovers();
+  }
   syncSubsSelectUi();
   renderSubs();
 }
@@ -620,7 +653,7 @@ export function renderSubs() {
         ? `<input type="checkbox" class="sel-box" data-sel-key="${escapeHtml(s.id)}" ${
             selected ? "checked" : ""
           } aria-label="选择订阅" />`
-        : subsLayout === "compact" && subsSort === "custom"
+        : subsLayout === "compact" && subsSort === "custom" && subsSorting
           ? `<span class="drag-handle sub-card__drag" data-sub-drag title="拖拽排序" aria-hidden="true">${icon(
               "gripVertical",
               16
@@ -935,7 +968,7 @@ function bindLargeCustomDragHint(box) {
  * reordered live, then persisted once on release. Auto sort never binds here.
  */
 function bindSubDrag(box, list) {
-  if (!box || subsLayout !== "compact" || subsSort !== "custom" || selectState.mode) return;
+  if (!box || subsLayout !== "compact" || subsSort !== "custom" || !subsSorting || selectState.mode) return;
   const cards = Array.from(box.querySelectorAll("[data-sub-card]"));
   cards.forEach((card) => {
     const handle = card.querySelector("[data-sub-drag]");
@@ -1062,8 +1095,10 @@ export function bindSubsToolbar() {
     layoutBtn.addEventListener("click", async () => {
       const next = subsLayout === "large" ? "compact" : "large";
       const prev = subsLayout;
+      const wasSorting = subsSorting;
       subsLayout = next;
       syncSubsLayoutUi();
+      if (wasSorting) renderSubs();
       try {
         const r = await api.saveSettings({ subsLayout: next });
         if (!r || r.ok === false) {
@@ -1092,27 +1127,46 @@ export function bindSubsToolbar() {
       ev.stopPropagation();
       // Multi-select owns the toolbar; do not open the sort menu mid-selection.
       if (selectState.mode) return;
+      // First click in compact custom order enters sort mode; auto sorts and the
+      // large layout only open the menu (they have no drag handles). Once sort
+      // mode is on, the icon keeps opening the menu so the user can switch sort
+      // without leaving sort mode first; exiting stays on「完成排序」/auto sort.
+      if (canSortSubsNow()) setSubsSorting(true);
       syncSubsSortUi();
       togglePopover(sortWrap);
     });
     const menu = $("subsSortMenu");
     if (menu) {
       menu.addEventListener("click", async (ev) => {
-        const btn = ev.target instanceof Element ? ev.target.closest("[data-sort-option]") : null;
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (target && target.closest("[data-sort-done]")) {
+          ev.stopPropagation();
+          closePopovers();
+          setSubsSorting(false);
+          return;
+        }
+        const btn = target ? target.closest("[data-sort-option]") : null;
         if (!btn) return;
         ev.stopPropagation();
         closePopovers();
         if (selectState.mode) return;
         const next = normalizeSubsSort(btn.getAttribute("data-sort-option"));
-        if (next === subsSort) return;
+        if (next === subsSort) {
+          // Re-choosing 自定义顺序 is an explicit way to enter sort mode.
+          if (next === SUB_SORT_CUSTOM) setSubsSorting(true);
+          return;
+        }
         const prev = subsSort;
         subsSort = next;
+        // Choosing an automatic sort leaves sortable mode immediately.
+        subsSorting = next === SUB_SORT_CUSTOM && canSortSubsNow();
         syncSubsLayoutUi();
         renderSubs();
         try {
           const r = await api.saveSettings({ subsSort: next });
           if (!r || r.ok === false) {
             subsSort = prev;
+            subsSorting = false;
             syncSubsLayoutUi();
             renderSubs();
             notify((r && r.error) || "排序保存失败", "err");
@@ -1121,6 +1175,7 @@ export function bindSubsToolbar() {
           patch({ settings: { ...(getData().settings || {}), subsSort } });
         } catch (e) {
           subsSort = prev;
+          subsSorting = false;
           syncSubsLayoutUi();
           renderSubs();
           notify(String((e && e.message) || e), "err");

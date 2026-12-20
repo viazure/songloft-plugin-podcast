@@ -15,7 +15,7 @@ import {
 } from "../lib/queueMembership.js";
 import * as Playback from "../lib/playback.js";
 import { bindRowInteractions } from "./row-events.js";
-import { closePopovers, togglePopover } from "../lib/modal.js";
+import { closePopovers, openModal, togglePopover } from "../lib/modal.js";
 import { api } from "../lib/api.js";
 import { downloadOrCopyExport } from "../lib/exportDownload.js";
 import {
@@ -141,9 +141,7 @@ function fmtListeningDuration(sec) {
   return `${total} 秒`;
 }
 
-function renderHistoryStats(stats) {
-  const mount = $("historyStats");
-  if (!mount) return;
+function historyStatsHtml(stats) {
   const totalListenedSec = Number(stats && stats.totalListenedSec) || 0;
   const startCount = Number(stats && stats.startCount) || 0;
   const finishCount = Number(stats && stats.finishCount) || 0;
@@ -175,8 +173,7 @@ function renderHistoryStats(stats) {
     })
     .join("");
 
-  mount.hidden = false;
-  mount.innerHTML =
+  return (
     `<div class="history-stats__metrics">` +
     `<div class="history-stats__metric"><span class="history-stats__label">总收听时长</span>` +
     `<strong class="history-stats__value">${escapeHtml(fmtListeningDuration(totalListenedSec))}</strong></div>` +
@@ -194,22 +191,63 @@ function renderHistoryStats(stats) {
           ? `<div class="history-stats__block"><div class="history-stats__title">频道排行</div>${channelHtml}</div>`
           : "") +
         `</div>`
-      : `<div class="history-stats__hint muted">还没有收听流水，开始收听后会在这里统计。</div>`);
+      : `<div class="history-stats__hint muted">还没有收听流水，开始收听后会在这里统计。</div>`)
+  );
+}
+
+function renderHistoryStats(stats, mount) {
+  const target = mount || $("historyStats");
+  if (!target) return;
+  target.innerHTML = historyStatsHtml(stats);
+}
+
+/**
+ * The stats dialog is the live #appModal whose body still contains
+ * #historyStats. closeModal does not clear the body, so a closed dialog can
+ * still hold that node; the `open` check is what proves it is on screen.
+ */
+function isHistoryStatsVisible() {
+  const dialog = document.getElementById("appModal");
+  if (!dialog) return false;
+  const open =
+    dialog.open === true ||
+    (typeof dialog.hasAttribute === "function" && dialog.hasAttribute("open"));
+  if (!open) return false;
+  return typeof dialog.querySelector === "function" && !!dialog.querySelector("#historyStats");
+}
+
+/** Open listening stats in a dialog; the list itself stays free of the cards. */
+export function openHistoryStats() {
+  if (isHistoryStatsVisible()) return;
+  const body = document.createElement("div");
+  body.className = "history-stats-modal";
+  body.innerHTML =
+    '<div id="historyStats" class="history-stats history-stats--modal" aria-live="polite">' +
+    '<div class="history-stats__hint muted">正在读取统计…</div></div>';
+  void openModal({
+    title: "收听统计",
+    body,
+    size: "wide",
+    actions: [{ label: "关闭", close: true }],
+  });
+  void refreshHistoryStats(true);
 }
 
 /** Refresh only from GET /api/listening-stats (never derived from history/progress). */
-export async function refreshHistoryStats() {
+export async function refreshHistoryStats(force = false) {
+  if (!force && !isHistoryStatsVisible()) return;
   const mount = $("historyStats");
   if (!mount) return;
   try {
     const r = await api.listeningStats();
     if (!r || !r.ok) {
-      mount.hidden = true;
+      mount.innerHTML =
+        '<div class="history-stats__hint muted">统计读取失败，请稍后再试。</div>';
       return;
     }
-    renderHistoryStats(r);
+    renderHistoryStats(r, mount);
   } catch (_) {
-    mount.hidden = true;
+    mount.innerHTML = '<div class="history-stats__hint muted">统计读取失败，请稍后再试。</div>';
   }
 }
 
@@ -485,6 +523,11 @@ export function bindHistoryToolbar() {
         exportListeningLog(hit.getAttribute("data-history-export") || "json");
       });
     }
+  }
+
+  const statsBtn = $("btnHistoryStats");
+  if (statsBtn) {
+    statsBtn.addEventListener("click", () => openHistoryStats());
   }
 
   const clear = $("btnClearHistory");

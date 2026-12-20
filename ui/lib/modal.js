@@ -82,6 +82,32 @@ export function closeModal(result) {
  */
 export function openModal(opts = {}) {
   const dialog = ensureModalRoot();
+  const wasOpen =
+    dialog.open === true ||
+    (typeof dialog.hasAttribute === "function" && dialog.hasAttribute("open"));
+  if (wasOpen) {
+    // Replacing a live dialog skips closeModal, so the previous caller's
+    // onClose would never run and any external "is open" flag would stay stuck.
+    // Settle the old state first; a throwing old cleanup must not block this one.
+    const previousOnClose = modalOnClose;
+    const previousResolve = modalResolve;
+    modalOnClose = null;
+    modalResolve = null;
+    if (typeof previousOnClose === "function") {
+      try {
+        previousOnClose(undefined);
+      } catch (_) {
+        /* ignore: the replacement dialog still needs to open */
+      }
+    }
+    if (typeof previousResolve === "function") {
+      try {
+        previousResolve(undefined);
+      } catch (_) {
+        /* ignore a bad old resolver */
+      }
+    }
+  }
   const headEl = dialog.querySelector(".modal__head");
   const titleEl = dialog.querySelector("#appModalTitle");
   const closeBtn = dialog.querySelector("#appModalClose");
