@@ -231,17 +231,30 @@ describe("starred subscriptions", () => {
     expect(bar.indexOf('id="subsAllTitle"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
   });
 
-  it("sort button uses the new arrow-down-wide-narrow icon", () => {
+  it("sort button reuses the slim arrowUpDown glyph with a plain, backgroundless style", () => {
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     const icons = fs.readFileSync(path.join(process.cwd(), "ui/lib/icons.js"), "utf8");
-    expect(icons).toContain("arrowDownWideNarrow:");
-    expect(icons).toContain('<path d="m3 16 4 4 4-4"></path>');
-    expect(icons).toContain('<path d="M11 4h10"></path>');
-    expect(icons).toContain('<path d="M11 8h7"></path>');
-    expect(icons).toContain('<path d="M11 12h4"></path>');
-    const btn = html.slice(html.indexOf('id="btnSubsSort"'), html.indexOf("</button>", html.indexOf('id="btnSubsSort"')));
-    expect(btn).toContain('data-icon="arrowDownWideNarrow"');
-    expect(btn).not.toContain('data-icon="arrowUpDown"');
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    // arrowUpDown is the side-by-side pair: left arrow up, right arrow down.
+    const upDown =
+      icons.match(/arrowUpDown:\s*'([^']*)'/)?.[1] || "";
+    expect(upDown).toContain('<path d="m21 16-4 4-4-4"></path>');
+    expect(upDown).toContain('<path d="M17 20V4"></path>');
+    expect(upDown).toContain('<path d="m3 8 4-4 4 4"></path>');
+    expect(upDown).toContain('<path d="M7 4v16"></path>');
+    const sortId = html.indexOf('id="btnSubsSort"');
+    const btn = html.slice(html.lastIndexOf("<button", sortId), html.indexOf("</button>", sortId));
+    expect(btn).toContain('data-icon="arrowUpDown"');
+    expect(btn).toContain("icon-btn--plain");
+    expect(btn).not.toContain('data-icon="arrowDownWideNarrow"');
+    // The dedicated class removes the grey tile on default, hover and sort mode,
+    // while the base .icon-btn still supplies the 32px tap target.
+    const plainRule =
+      css.match(/\.icon-btn--plain,\s*\.icon-btn--plain:hover,\s*\.icon-btn--plain\.is-on\s*\{([^}]*)\}/)?.[1] || "";
+    expect(plainRule).toContain("background: transparent");
+    expect(css).toMatch(/\.icon-btn--plain\s*\{\s*color:\s*var\(--muted\);/);
+    expect(css).toMatch(/\.icon-btn--plain:hover\s*\{\s*color:\s*var\(--text\);/);
+    expect(css).toMatch(/\.icon-btn--plain\.is-on\s*\{\s*color:\s*var\(--brand\);/);
   });
 
   it("large layout paints a display-only bottom-left star badge on starred covers", () => {

@@ -261,6 +261,20 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   background: var(--brand-soft);
   color: var(--brand);
 }
+/* Bare-glyph button for the 「所有订阅」 sort entry. It keeps the same 32px
+   tap target as other icon buttons but drops the filled tile, so the glyph
+   reads lighter than row actions. Hover / sort-mode only tint the stroke and
+   never paint a background (the generic .icon-btn hover / .is-on rules are
+   overridden here on purpose). */
+.icon-btn--plain,
+.icon-btn--plain:hover,
+.icon-btn--plain.is-on {
+  background: transparent;
+}
+.icon-btn--plain { color: var(--muted); }
+.icon-btn--plain:hover { color: var(--text); }
+.icon-btn--plain.is-on { color: var(--brand); }
+.icon-btn--plain .ico { width: 18px; height: 18px; }
 
 .ico { display: block; }
 .ico svg {
