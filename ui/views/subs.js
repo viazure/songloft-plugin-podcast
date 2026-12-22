@@ -102,7 +102,8 @@ function syncSubsSortUi() {
     );
   }).join("");
   const done = subsSorting
-    ? `<button type="button" data-sort-done role="menuitem">` +
+    ? `<div class="sep"></div>` +
+      `<button type="button" class="brand-text" data-sort-done role="menuitem">` +
       `<span class="more-menu__check"></span><span>完成排序</span>` +
       `</button>`
     : "";

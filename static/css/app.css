@@ -1227,6 +1227,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 }
 .more-menu button:hover { background: var(--surface-3); }
 .more-menu button.danger-text { color: var(--err); }
+.more-menu button.brand-text { color: var(--brand); }
 .more-menu button .ico { width: var(--ico-sm); height: var(--ico-sm); color: var(--muted); }
 /* Check column keeps every radio row's label on the same left edge. Empty
    slots are still reserved so the checkmark does not shift the text. */

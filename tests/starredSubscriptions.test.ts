@@ -231,6 +231,40 @@ describe("starred subscriptions", () => {
     expect(bar.indexOf('id="subsAllTitle"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
   });
 
+  it("separates 完成排序 from the sort options with a brand-purple, check-free row", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    const menuFn = js.slice(
+      js.indexOf("function syncSubsSortUi()"),
+      js.indexOf("function setSubsSorting(")
+    );
+    const optionsTemplate = menuFn.slice(
+      menuFn.indexOf("const options"),
+      menuFn.indexOf("const done")
+    );
+    const doneTemplate = menuFn.slice(
+      menuFn.indexOf("const done"),
+      menuFn.indexOf("menu.innerHTML")
+    );
+    // Only the sorting-mode branch adds the separator, and it sits above 完成排序.
+    expect(optionsTemplate).not.toContain('<div class="sep"></div>');
+    expect(doneTemplate).toContain("subsSorting");
+    expect(doneTemplate).toContain(': "";');
+    expect(doneTemplate).toContain('<div class="sep"></div>');
+    expect(doneTemplate.indexOf('<div class="sep"></div>')).toBeLessThan(
+      doneTemplate.indexOf("data-sort-done")
+    );
+    // 完成排序 is brand purple and keeps an empty check column (no checkmark).
+    expect(doneTemplate).toContain('class="brand-text" data-sort-done');
+    expect(doneTemplate).toContain(
+      '<span class="more-menu__check"></span><span>完成排序</span>'
+    );
+    expect(doneTemplate).not.toContain('icon("check"');
+    const brandRule =
+      css.match(/\.more-menu button\.brand-text\s*\{([^}]*)\}/)?.[1] || "";
+    expect(brandRule).toContain("color: var(--brand)");
+  });
+
   it("sort button reuses the slim arrowUpDown glyph with a plain, backgroundless style", () => {
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     const icons = fs.readFileSync(path.join(process.cwd(), "ui/lib/icons.js"), "utf8");
