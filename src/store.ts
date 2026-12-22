@@ -1182,32 +1182,43 @@ function normalizeSub(raw: unknown): Subscription | null {
   };
 }
 
+/**
+ * Read the subscriptions blob while the caller already holds SUBS_KEY's lock.
+ *
+ * The host persists regular storage values with a non-atomic WriteFile. Never
+ * turn a failed/partial read into an empty list here: writers would then save
+ * only their own change and silently wipe every other subscription. A missing
+ * key is the only legitimate empty state.
+ */
+async function readSubscriptionsUnlocked(): Promise<Subscription[]> {
+  const raw = await songloft.storage.get(SUBS_KEY);
+  if (raw == null || raw === "") return [];
+  const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!Array.isArray(data)) throw new Error("订阅数据格式异常（期望数组）");
+  return data.map(normalizeSub).filter((x): x is Subscription => !!x);
+}
+
+async function writeSubscriptionsUnlocked(list: Subscription[]): Promise<Subscription[]> {
+  await songloft.storage.set(SUBS_KEY, list);
+  return list;
+}
+
 export async function loadSubscriptions(): Promise<Subscription[]> {
-  try {
-    const raw = await songloft.storage.get(SUBS_KEY);
-    const data = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(data)) return [];
-    return data.map(normalizeSub).filter((x): x is Subscription => !!x);
-  } catch {
-    return [];
-  }
+  return withStorageLock(SUBS_KEY, readSubscriptionsUnlocked);
 }
 
 /** Load and persist-collapse duplicate feeds (www / mirror paths / same title). */
 export async function loadSubscriptionsDeduped(): Promise<Subscription[]> {
-  const list = await loadSubscriptions();
-  const { list: kept, removedIds } = dedupeSubscriptionList(list);
-  if (!removedIds.length) return kept;
-  // Persist off the request path so GET /api/subscriptions stays snappy on open.
-  void saveSubscriptions(kept).catch(() => {
-    /* best-effort collapse; next open retries */
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    const { list: kept, removedIds } = dedupeSubscriptionList(list);
+    if (removedIds.length) await writeSubscriptionsUnlocked(kept);
+    return kept;
   });
-  return kept;
 }
 
 export async function saveSubscriptions(list: Subscription[]): Promise<Subscription[]> {
-  await songloft.storage.set(SUBS_KEY, list);
-  return list;
+  return withStorageLock(SUBS_KEY, () => writeSubscriptionsUnlocked(list));
 }
 
 export async function getSubscription(id: string): Promise<Subscription | null> {
@@ -1216,11 +1227,13 @@ export async function getSubscription(id: string): Promise<Subscription | null> 
 }
 
 export async function upsertSubscription(sub: Subscription): Promise<Subscription[]> {
-  const list = await loadSubscriptions();
-  const i = list.findIndex((s) => s.id === sub.id);
-  if (i >= 0) list[i] = sub;
-  else list.push(sub);
-  return saveSubscriptions(list);
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    const i = list.findIndex((s) => s.id === sub.id);
+    if (i >= 0) list[i] = sub;
+    else list.push(sub);
+    return writeSubscriptionsUnlocked(list);
+  });
 }
 
 /**
@@ -1231,17 +1244,19 @@ export async function replaceSubscription(
   oldId: string,
   sub: Subscription
 ): Promise<Subscription[]> {
-  const list = await loadSubscriptions();
-  const oldIndex = list.findIndex((s) => s.id === oldId);
-  const sameIdIndex = list.findIndex((s) => s.id === sub.id && s.id !== oldId);
-  if (sameIdIndex >= 0) list.splice(sameIdIndex, 1);
-  if (oldIndex >= 0) list[oldIndex] = sub;
-  else {
-    const i = list.findIndex((s) => s.id === sub.id);
-    if (i >= 0) list[i] = sub;
-    else list.push(sub);
-  }
-  return saveSubscriptions(list);
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    const oldIndex = list.findIndex((s) => s.id === oldId);
+    const sameIdIndex = list.findIndex((s) => s.id === sub.id && s.id !== oldId);
+    if (sameIdIndex >= 0) list.splice(sameIdIndex, 1);
+    if (oldIndex >= 0) list[oldIndex] = sub;
+    else {
+      const i = list.findIndex((s) => s.id === sub.id);
+      if (i >= 0) list[i] = sub;
+      else list.push(sub);
+    }
+    return writeSubscriptionsUnlocked(list);
+  });
 }
 
 /**
@@ -1253,46 +1268,50 @@ export async function reorderSubscriptions(ids: string[]): Promise<Subscription[
   const wanted = (Array.isArray(ids) ? ids : [])
     .map((x) => String(x == null ? "" : x).trim())
     .filter(Boolean);
-  const list = await loadSubscriptions();
-  if (!wanted.length) return list;
-  const wantedSet = new Set(wanted);
-  const slots: number[] = [];
-  for (let i = 0; i < list.length; i++) {
-    if (wantedSet.has(list[i].id)) slots.push(i);
-  }
-  if (!slots.length) return list;
-  const byId = new Map(list.map((s) => [s.id, s]));
-  const seen = new Set<string>();
-  const ordered: Subscription[] = [];
-  for (const id of wanted) {
-    const sub = byId.get(id);
-    if (!sub || seen.has(id)) continue;
-    seen.add(id);
-    ordered.push(sub);
-  }
-  // Any dragged id missing from the request keeps its old slot; append unknown
-  // requested ids is impossible (all came from the same list).
-  for (const idx of slots) {
-    if (!seen.has(list[idx].id)) ordered.push(list[idx]);
-  }
-  const next = list.slice();
-  slots.forEach((slot, i) => {
-    if (ordered[i]) next[slot] = ordered[i];
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    if (!wanted.length) return list;
+    const wantedSet = new Set(wanted);
+    const slots: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      if (wantedSet.has(list[i].id)) slots.push(i);
+    }
+    if (!slots.length) return list;
+    const byId = new Map(list.map((s) => [s.id, s]));
+    const seen = new Set<string>();
+    const ordered: Subscription[] = [];
+    for (const id of wanted) {
+      const sub = byId.get(id);
+      if (!sub || seen.has(id)) continue;
+      seen.add(id);
+      ordered.push(sub);
+    }
+    // Any dragged id missing from the request keeps its old slot; append unknown
+    // requested ids is impossible (all came from the same list).
+    for (const idx of slots) {
+      if (!seen.has(list[idx].id)) ordered.push(list[idx]);
+    }
+    const next = list.slice();
+    slots.forEach((slot, i) => {
+      if (ordered[i]) next[slot] = ordered[i];
+    });
+    return writeSubscriptionsUnlocked(next);
   });
-  return saveSubscriptions(next);
 }
 
 export async function removeSubscription(id: string): Promise<{
   removed: Subscription | null;
   list: Subscription[];
 }> {
-  const list = await loadSubscriptions();
-  const i = list.findIndex((s) => s.id === id);
-  if (i < 0) return { removed: null, list };
-  const removed = list[i];
-  list.splice(i, 1);
-  await saveSubscriptions(list);
-  return { removed, list };
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    const i = list.findIndex((s) => s.id === id);
+    if (i < 0) return { removed: null, list };
+    const removed = list[i];
+    list.splice(i, 1);
+    await writeSubscriptionsUnlocked(list);
+    return { removed, list };
+  });
 }
 
 export async function removeSubscriptions(ids: string[]): Promise<{
@@ -1300,17 +1319,19 @@ export async function removeSubscriptions(ids: string[]): Promise<{
   list: Subscription[];
 }> {
   const idSet = new Set((ids || []).map((x) => String(x || "").trim()).filter(Boolean));
-  const list = await loadSubscriptions();
-  if (!idSet.size) return { removed: [], list };
-  const removed: Subscription[] = [];
-  const next: Subscription[] = [];
-  for (const sub of list) {
-    if (idSet.has(sub.id)) removed.push(sub);
-    else next.push(sub);
-  }
-  if (!removed.length) return { removed: [], list };
-  await saveSubscriptions(next);
-  return { removed, list: next };
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    if (!idSet.size) return { removed: [], list };
+    const removed: Subscription[] = [];
+    const next: Subscription[] = [];
+    for (const sub of list) {
+      if (idSet.has(sub.id)) removed.push(sub);
+      else next.push(sub);
+    }
+    if (!removed.length) return { removed: [], list };
+    await writeSubscriptionsUnlocked(next);
+    return { removed, list: next };
+  });
 }
 
 export function findByUrl(list: Subscription[], url: string): Subscription | null {
@@ -1330,16 +1351,18 @@ export async function setSubscriptionStar(
   id: string,
   starred: boolean
 ): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
-  const list = await loadSubscriptions();
-  const sub = list.find((s) => s.id === id);
-  if (!sub) return { ok: false, reason: "订阅不存在" };
-  if (starred === true) {
-    if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) sub.starredAt = Date.now();
-  } else {
-    sub.starredAt = null;
-  }
-  await saveSubscriptions(list);
-  return { ok: true, subscription: sub };
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    const sub = list.find((s) => s.id === id);
+    if (!sub) return { ok: false, reason: "订阅不存在" };
+    if (starred === true) {
+      if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) sub.starredAt = Date.now();
+    } else {
+      sub.starredAt = null;
+    }
+    await writeSubscriptionsUnlocked(list);
+    return { ok: true, subscription: sub };
+  });
 }
 
 /**
@@ -1357,23 +1380,25 @@ export async function setSubscriptionsStar(
     (Array.isArray(ids) ? ids : []).map((x) => String(x ?? "").trim()).filter(Boolean)
   );
   if (!idSet.size) return { ok: false, reason: "需要 ids" };
-  const list = await loadSubscriptions();
-  const now = Date.now();
-  let updated = 0;
-  for (const sub of list) {
-    if (!idSet.has(sub.id)) continue;
-    if (starred === true) {
-      if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) {
-        sub.starredAt = now;
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionsUnlocked();
+    const now = Date.now();
+    let updated = 0;
+    for (const sub of list) {
+      if (!idSet.has(sub.id)) continue;
+      if (starred === true) {
+        if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) {
+          sub.starredAt = now;
+          updated += 1;
+        }
+      } else if (sub.starredAt != null) {
+        sub.starredAt = null;
         updated += 1;
       }
-    } else if (sub.starredAt != null) {
-      sub.starredAt = null;
-      updated += 1;
     }
-  }
-  if (updated > 0) await saveSubscriptions(list);
-  return { ok: true, updated };
+    if (updated > 0) await writeSubscriptionsUnlocked(list);
+    return { ok: true, updated };
+  });
 }
 
 export async function loadSettings(): Promise<PluginSettings> {
