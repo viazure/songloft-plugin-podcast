@@ -73,7 +73,7 @@ describe("filterSubsByGroup", () => {
     expect(html).not.toContain("管理分组");
   });
 
-  it("collapses non-current groups into 更多分组 when there are many groups", () => {
+  it("lists every group directly when there are many groups", () => {
     const html = groupFilterChipsHtml(
       [
         { id: "1", group: "甲" },
@@ -85,16 +85,18 @@ describe("filterSubsByGroup", () => {
       "丙",
       (s) => s
     );
-    const [visible, overflow] = html.split("<details");
-    expect(visible).toContain('data-group-filter=""');
-    expect(visible).not.toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
-    expect(visible).not.toContain("未分组");
-    expect(visible).toContain('data-group-filter="丙"');
-    expect(visible).not.toContain('data-group-filter="甲"');
-    expect(overflow).toContain("更多分组");
-    expect(overflow).toContain('data-group-filter="甲"');
-    expect(overflow).toContain('data-group-filter="乙"');
-    expect(overflow).toContain('data-group-filter="丁"');
-    expect(overflow).not.toContain('data-group-filter="丙"');
+    expect(html).not.toContain("<details");
+    expect(html).not.toContain("更多分组");
+    expect(html).toContain('role="toolbar"');
+    expect(html).toContain('data-group-filter=""');
+    expect(html).not.toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(html).not.toContain("未分组");
+    for (const g of ["甲", "乙", "丙", "丁"]) {
+      expect(html).toContain(`data-group-filter="${g}"`);
+    }
+    // The decorative right-edge scroll hint is part of the row.
+    expect(html).toContain("sub-group-chips__more");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toMatch(/<svg[\s\S]*<path d="m9 18 6-6-6-6"/);
   });
 });

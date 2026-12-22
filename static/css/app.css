@@ -1523,25 +1523,35 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   object-fit: cover;
 }
 .sub-group-chips-mount {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
   padding: 0 2px 8px;
 }
+.sub-group-chips-mount[hidden] { display: none; }
+/* Single-line filter row: all badges stay on one line and scroll sideways
+   instead of wrapping; the scrollbar stays hidden like the starred strip. */
 .sub-group-chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
+.sub-group-chips::-webkit-scrollbar { display: none; }
 /* Group filters are compact rounded-rectangle badges (not full pills):
    24px tall, small text, 8px side padding, no outline. The resting fill is
    kept very light (surface-2) with soft, regular-weight ink so the row reads
    quieter than surface-3; the selected badge stays a blue tint with blue ink.
    The scoped selectors keep the generic .chip-btn (channel dialog, group
    form hints, skip-editor chips) at its original 34px size. */
-.sub-group-chips > .sub-group-chip,
-.chip-btn.sub-group-overflow__toggle {
+.sub-group-chips > .sub-group-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
   height: 24px;
   padding: 0 8px;
   border: 0;
@@ -1551,8 +1561,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   font-size: 0.72rem;
   font-weight: 400;
 }
-.sub-group-chips > .sub-group-chip:hover,
-.chip-btn.sub-group-overflow__toggle:hover {
+.sub-group-chips > .sub-group-chip:hover {
   background: var(--surface-2);
   color: var(--muted);
 }
@@ -1565,44 +1574,29 @@ html[data-theme="dark"] .sub-group-chips > .sub-group-chip.is-on,
 html.theme-dark .sub-group-chips > .sub-group-chip.is-on {
   color: #8ab8ff;
 }
-.sub-group-overflow { position: relative; }
-.sub-group-overflow__toggle {
-  list-style: none;
-  gap: 4px;
-  cursor: pointer;
-}
-.sub-group-overflow__toggle::-webkit-details-marker { display: none; }
-.sub-group-overflow__toggle::after {
-  content: "▾";
-  font-size: 0.7em;
-  line-height: 1;
-}
-.sub-group-overflow[open] > .sub-group-overflow__toggle::after {
-  transform: rotate(180deg);
-}
-.sub-group-overflow__menu {
+/* Right-edge scroll hint: a fade to the page canvas plus a thin grey chevron.
+   It sits above the scroller (never scrolls with it) and ignores pointer events
+   so the badge underneath stays clickable. The mount adds `has-more-right`
+   only while there is content beyond the right edge. */
+.sub-group-chips__more {
   position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 30;
-  min-width: 140px;
-  max-width: min(260px, 72vw);
-  max-height: min(300px, 50vh);
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--card);
-  box-shadow: var(--shadow-2);
+  top: 0;
+  right: 0;
+  bottom: 8px;
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 40px;
+  padding-right: 2px;
+  color: var(--muted-soft);
+  background: linear-gradient(to right, transparent, var(--canvas) 70%);
+  pointer-events: none;
 }
-.sub-group-overflow__menu .chip-btn {
-  width: 100%;
-  height: 32px;
-  justify-content: flex-start;
-  border-color: transparent;
+.sub-group-chips__more svg {
+  display: block;
+}
+.sub-group-chips-mount.has-more-right > .sub-group-chips__more {
+  display: flex;
 }
 .sub-group-manager {
   display: flex;

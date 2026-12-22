@@ -140,6 +140,27 @@ export function applySubsSortSetting(raw) {
   if ($("subList")) renderSubs();
 }
 
+let groupChipsResizeBound = false;
+
+/** Reveal the right fade/chevron only while chips are hidden past the edge. */
+function updateSubsGroupChipsHint() {
+  const mount = $("subsGroupChips");
+  if (!mount || mount.hidden) return;
+  const scroller = mount.querySelector(".sub-group-chips");
+  if (!scroller) {
+    mount.classList.remove("has-more-right");
+    return;
+  }
+  const remaining = scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft;
+  mount.classList.toggle("has-more-right", remaining > 1);
+}
+
+function bindSubsGroupChipsResize() {
+  if (groupChipsResizeBound || typeof window === "undefined") return;
+  groupChipsResizeBound = true;
+  window.addEventListener("resize", updateSubsGroupChipsHint);
+}
+
 function paintSubsGroupChips(all) {
   const mount = $("subsGroupChips");
   if (!mount) return;
@@ -147,6 +168,7 @@ function paintSubsGroupChips(all) {
   if (!groups.length) {
     subGroupFilter = "";
     mount.hidden = true;
+    mount.classList.remove("has-more-right");
     mount.innerHTML = "";
     return;
   }
@@ -166,11 +188,21 @@ function paintSubsGroupChips(all) {
   const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml);
   if (!html) {
     mount.hidden = true;
+    mount.classList.remove("has-more-right");
     mount.innerHTML = "";
     return;
   }
+  // Rebuilding innerHTML resets scrollLeft; remember it so picking a filter
+  // deep in the row does not snap the strip back to its left edge.
+  const prevScroll = mount.querySelector(".sub-group-chips")?.scrollLeft || 0;
   mount.hidden = false;
   mount.innerHTML = html;
+  const scroller = mount.querySelector(".sub-group-chips");
+  if (scroller) {
+    if (prevScroll > 0) scroller.scrollLeft = prevScroll;
+    // Listeners live on the freshly created scroller, so each rebuild drops them.
+    scroller.addEventListener("scroll", updateSubsGroupChipsHint, { passive: true });
+  }
   mount.querySelectorAll("[data-group-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-group-filter") || "";
@@ -178,6 +210,8 @@ function paintSubsGroupChips(all) {
       renderSubs();
     });
   });
+  updateSubsGroupChipsHint();
+  bindSubsGroupChipsResize();
 }
 
 async function openSetGroupModal(sub) {

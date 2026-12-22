@@ -67,9 +67,7 @@ describe("subscription group management UI wiring", () => {
 
   it("styles group filters as compact 24px rounded badges, leaving generic chips alone", () => {
     const badgeRule =
-      css.match(
-        /\.sub-group-chips > \.sub-group-chip,\s*\.chip-btn\.sub-group-overflow__toggle\s*\{([^}]*)\}/
-      )?.[1] || "";
+      css.match(/\.sub-group-chips > \.sub-group-chip\s*\{([^}]*)\}/)?.[1] || "";
     expect(badgeRule).toContain("height: 24px");
     expect(badgeRule).toContain("padding: 0 8px");
     expect(badgeRule).toContain("border: 0");
@@ -87,15 +85,50 @@ describe("subscription group management UI wiring", () => {
     expect(css).toMatch(
       /html\[data-theme="dark"\] \.sub-group-chips > \.sub-group-chip\.is-on[\s\S]{0,200}color:\s*#8ab8ff/
     );
-    // Expanded menu items keep their 32px tap target.
-    expect(css).toMatch(
-      /\.sub-group-overflow__menu \.chip-btn\s*\{[^}]*height:\s*32px/s
-    );
     // Generic chip-btn stays 34px — dialog/forms/skip editor must not shrink.
     const generic = css.match(/(?:^|\n)\.chip-btn\s*\{([^}]*)\}/)?.[1] || "";
     expect(generic).toContain("height: 34px");
     // The old chip-row manage button rule is gone (manager sheet rules remain).
     expect(css).not.toMatch(/\.sub-group-manage\s*\{/);
+    // The old overflow menu styles are gone too.
+    expect(css).not.toContain("sub-group-overflow");
+  });
+
+  it("keeps the group row on one scrolling line with a right-edge hint", () => {
+    const row = css.match(/\.sub-group-chips\s*\{([^}]*)\}/)?.[1] || "";
+    expect(row).toContain("flex-wrap: nowrap");
+    expect(row).toContain("overflow-x: auto");
+    expect(row).toContain("scrollbar-width: none");
+    expect(css).toMatch(/\.sub-group-chips::-webkit-scrollbar\s*\{\s*display:\s*none/);
+    expect(css).toMatch(/\.sub-group-chips-mount\s*\{[^}]*position:\s*relative/s);
+    // Badges never shrink or wrap to a second line.
+    expect(css).toMatch(
+      /\.sub-group-chips > \.sub-group-chip\s*\{[^}]*flex:\s*0 0 auto[^}]*white-space:\s*nowrap/s
+    );
+    // Hint = fade to canvas + thin chevron, click-through and not scrolled away.
+    const hint = css.match(/\.sub-group-chips__more\s*\{([^}]*)\}/)?.[1] || "";
+    expect(hint).toContain("position: absolute");
+    expect(hint).toContain("pointer-events: none");
+    expect(hint).toContain("linear-gradient(to right, transparent, var(--canvas)");
+    expect(css).toMatch(
+      /\.sub-group-chips-mount\.has-more-right > \.sub-group-chips__more\s*\{[^}]*display:\s*flex/s
+    );
+    expect(groupsSrc).not.toContain("sub-group-overflow");
+    expect(groupsSrc).not.toContain("GROUP_CHIP_VISIBLE_MAX");
+  });
+
+  it("preserves the strip scroll position across repaints and updates the hint", () => {
+    const paint = subsSrc.slice(
+      subsSrc.indexOf("function updateSubsGroupChipsHint"),
+      subsSrc.indexOf("async function openSetGroupModal")
+    );
+    expect(paint).toContain("scrollLeft");
+    expect(paint).toContain("has-more-right");
+    expect(paint).toContain('addEventListener("scroll"');
+    expect(paint).toContain('addEventListener("resize"');
+    expect(paint).toContain("scrollWidth - scroller.clientWidth - scroller.scrollLeft");
+    // Scroll listeners are attached to the freshly created scroller each paint.
+    expect(paint).toMatch(/mount\.querySelector\("\.sub-group-chips"\)/);
   });
 
   it("opens a bottom sheet with rename/delete rows and no create action", () => {

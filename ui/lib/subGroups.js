@@ -8,8 +8,6 @@
  */
 
 export const UNGROUPED_FILTER = "__ungrouped__";
-/** Until there are more groups than this, every chip stays visible. */
-export const GROUP_CHIP_VISIBLE_MAX = 3;
 
 export function collectGroupNames(subs) {
   const set = new Set();
@@ -43,9 +41,10 @@ export function starredSubs(subs) {
 
 /**
  * Chip strip HTML. `active` is the current filter key.
- * Beyond GROUP_CHIP_VISIBLE_MAX groups, only 全部 / the active group stay
- * outside; the rest move into a「更多分组」details menu. The ungrouped filter
- * stays supported internally for old saved state, but is never offered here.
+ * Every named group gets its own chip in a single horizontally scrolling row —
+ * nothing is collapsed into a secondary menu. The mount adds a fade + chevron
+ * on the right when more chips are off-screen. The ungrouped filter stays
+ * supported internally for old saved state, but is never offered here.
  */
 export function groupFilterChipsHtml(subs, active, escapeHtml) {
   const groups = collectGroupNames(subs);
@@ -63,20 +62,19 @@ export function groupFilterChipsHtml(subs, active, escapeHtml) {
     );
   };
   const parts = [chip("", "全部")];
-  const collapse = groups.length > GROUP_CHIP_VISIBLE_MAX;
-  const currentGroup = cur && cur !== UNGROUPED_FILTER ? cur : "";
-  const visibleGroups = collapse ? groups.filter((g) => g === currentGroup) : groups;
-  const hiddenGroups = collapse ? groups.filter((g) => g !== currentGroup) : [];
-  for (const g of visibleGroups) parts.push(chip(g, g));
-  if (hiddenGroups.length) {
-    parts.push(
-      `<details class="sub-group-overflow">` +
-        `<summary class="chip-btn sub-group-overflow__toggle">更多分组</summary>` +
-        `<div class="sub-group-overflow__menu" role="group" aria-label="更多分组">` +
-        hiddenGroups.map((g) => chip(g, g)).join("") +
-        `</div>` +
-        `</details>`
-    );
-  }
-  return `<div class="sub-group-chips" role="toolbar" aria-label="按分组筛选">${parts.join("")}</div>`;
+  for (const g of groups) parts.push(chip(g, g));
+  // Decorative scroll hint (fade + chevron); never intercepts clicks, and the
+  // mount toggles `has-more-right` to reveal it only while content overflows.
+  const more =
+    `<span class="sub-group-chips__more" aria-hidden="true">` +
+    `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" ` +
+    `stroke="currentColor" stroke-width="2" stroke-linecap="round" ` +
+    `stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg>` +
+    `</span>`;
+  return (
+    `<div class="sub-group-chips" role="toolbar" aria-label="按分组筛选">` +
+    `${parts.join("")}` +
+    `</div>` +
+    more
+  );
 }
