@@ -182,11 +182,16 @@
           <div id="subsStarStrip" class="subs-star-strip" hidden></div>
           <div id="subsAllBar" class="subs-all-bar" hidden>
             <div id="subsAllTitle" class="subs-section-title">所有订阅</div>
-            <div class="more-wrap" data-more-wrap="subs-sort">
-              <button type="button" class="icon-btn icon-btn--plain" id="btnSubsSort" title="排序：自定义顺序" aria-haspopup="menu" aria-expanded="false">
-                <span data-icon="arrowUpDown" data-size="16"></span>
+            <div class="subs-all-bar__actions">
+              <button type="button" class="icon-btn icon-btn--plain" id="btnSubsManageGroups" title="管理分组" aria-label="管理分组" hidden>
+                <span data-icon="folder" data-size="16"></span>
               </button>
-              <div class="more-menu more-menu--down" id="subsSortMenu"></div>
+              <div class="more-wrap" data-more-wrap="subs-sort">
+                <button type="button" class="icon-btn icon-btn--plain" id="btnSubsSort" title="排序：自定义顺序" aria-haspopup="menu" aria-expanded="false">
+                  <span data-icon="arrowUpDown" data-size="16"></span>
+                </button>
+                <div class="more-menu more-menu--down" id="subsSortMenu"></div>
+              </div>
             </div>
           </div>
           <div id="subsGroupChips" class="sub-group-chips-mount" hidden></div>

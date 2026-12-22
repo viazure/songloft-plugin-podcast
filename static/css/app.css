@@ -1469,6 +1469,13 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 }
 .subs-all-bar[hidden] { display: none; }
 .subs-all-bar .subs-section-title { padding: 0; }
+/* Folder (manage groups) + sort entries share the slim, backgroundless icon
+   style; the folder stays left of sort. */
+.subs-all-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .subs-star-strip__track {
   display: flex;
   gap: 8px;
@@ -1514,29 +1521,41 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   gap: 6px;
   width: 100%;
 }
-.sub-group-chip.is-on {
-  background: color-mix(in srgb, var(--accent, #4c8bf5) 18%, var(--surface-2, var(--card)));
-  color: var(--text);
-}
-.sub-group-manage {
-  width: var(--action-size);
-  height: var(--action-size);
-  margin-left: auto;
-  padding: 0;
+/* Group filters are compact rounded-rectangle badges (not full pills):
+   24px tall, small text, 8px side padding, no outline. The resting fill is
+   kept very light (surface-2) with soft, regular-weight ink so the row reads
+   quieter than surface-3; the selected badge stays a blue tint with blue ink.
+   The scoped selectors keep the generic .chip-btn (channel dialog, group
+   form hints, skip-editor chips) at its original 34px size. */
+.sub-group-chips > .sub-group-chip,
+.chip-btn.sub-group-overflow__toggle {
+  height: 24px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--surface-2);
+  color: var(--muted-soft);
+  font-size: 0.72rem;
+  font-weight: 400;
+}
+.sub-group-chips > .sub-group-chip:hover,
+.chip-btn.sub-group-overflow__toggle:hover {
+  background: var(--surface-2);
   color: var(--muted);
 }
-.sub-group-manage:hover {
-  background: var(--surface-3);
-  color: var(--text);
+.sub-group-chips > .sub-group-chip.is-on {
+  background: color-mix(in srgb, var(--accent, #4c8bf5) 18%, var(--surface-2, var(--card)));
+  color: #2f80ed;
+}
+/* Dark theme needs a brighter blue ink to stay legible on the tinted fill. */
+html[data-theme="dark"] .sub-group-chips > .sub-group-chip.is-on,
+html.theme-dark .sub-group-chips > .sub-group-chip.is-on {
+  color: #8ab8ff;
 }
 .sub-group-overflow { position: relative; }
 .sub-group-overflow__toggle {
   list-style: none;
   gap: 4px;
-  padding: 0 10px;
   cursor: pointer;
 }
 .sub-group-overflow__toggle::-webkit-details-marker { display: none; }

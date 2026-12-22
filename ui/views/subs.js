@@ -161,9 +161,7 @@ function paintSubsGroupChips(all) {
   if (subGroupFilter === UNGROUPED_FILTER && !countUngrouped(all)) {
     subGroupFilter = "";
   }
-  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml, {
-    manageIconHtml: icon("folder", 16),
-  });
+  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml);
   if (!html) {
     mount.hidden = true;
     mount.innerHTML = "";
@@ -178,12 +176,6 @@ function paintSubsGroupChips(all) {
       renderSubs();
     });
   });
-  const manage = mount.querySelector("[data-group-manage]");
-  if (manage) {
-    manage.addEventListener("click", () => {
-      void openManageGroupsSheet();
-    });
-  }
 }
 
 async function openSetGroupModal(sub) {
@@ -575,6 +567,12 @@ function paintAllSubsTitle(all) {
   const bar = $("subsAllBar") || $("subsAllTitle");
   if (!bar) return;
   bar.hidden = !shouldShowAllSubsBar(all);
+  // The folder entry only appears when named groups exist — the same
+  // condition that makes the group-filter row (and its old manage button)
+  // visible. It is a static button, so its listener is bound once in
+  // bindSubsToolbar instead of being re-attached on every repaint.
+  const manage = $("btnSubsManageGroups");
+  if (manage) manage.hidden = collectGroupNames(all).length === 0;
 }
 
 /** 「星标订阅」horizontal cover rail: compact + has stars + no search. No unstar control. */
@@ -1125,6 +1123,13 @@ export function bindSubsToolbar() {
         syncSubsLayoutUi();
         notify(String((e && e.message) || e), "err");
       }
+    });
+  }
+
+  const manageGroupsBtn = $("btnSubsManageGroups");
+  if (manageGroupsBtn) {
+    manageGroupsBtn.addEventListener("click", () => {
+      void openManageGroupsSheet();
     });
   }
 

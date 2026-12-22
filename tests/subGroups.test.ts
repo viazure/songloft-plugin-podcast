@@ -50,30 +50,26 @@ describe("filterSubsByGroup", () => {
     expect(html).toContain('aria-pressed="true"');
   });
 
-  it("hides the whole chip row and manage entry when no named group exists", () => {
+  it("hides the whole chip row when no named group exists", () => {
     const html = groupFilterChipsHtml(
       [{ id: "1", group: null }, { id: "2", group: "  " }],
       "",
-      (s) => s,
-      { manageIconHtml: '<span data-test-icon="manage"></span>' }
+      (s) => s
     );
     expect(html).toBe("");
   });
 
-  it("keeps all chips visible for one group and adds an icon-only manage button", () => {
+  it("keeps all chips visible for one group without a manage button", () => {
     const html = groupFilterChipsHtml(
       [{ id: "1", group: "商业" }, { id: "2", group: null }],
       "商业",
-      (s) => s,
-      { manageIconHtml: '<span data-test-icon="list"></span>' }
+      (s) => s
     );
     expect(html).not.toContain("<details");
     expect(html).toContain('data-group-filter="商业"');
-    expect(html).toContain('data-group-manage');
-    expect(html).toContain('title="管理分组"');
-    expect(html).toContain('aria-label="管理分组"');
-    expect(html).toContain('<span data-test-icon="list"></span>');
-    expect(html).not.toMatch(/>管理</);
+    expect(html).toContain("sub-group-chip");
+    expect(html).not.toContain("data-group-manage");
+    expect(html).not.toContain("管理分组");
   });
 
   it("collapses non-current groups into 更多分组 when there are many groups", () => {

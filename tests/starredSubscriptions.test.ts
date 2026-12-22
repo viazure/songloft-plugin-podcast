@@ -227,7 +227,11 @@ describe("starred subscriptions", () => {
     expect(bar).toContain('data-more-wrap="subs-sort"');
     expect(bar).toContain('id="btnSubsSort"');
     expect(bar).toContain('id="subsSortMenu"');
-    // Title then button (left title, right control).
+    // Folder (manage groups) sits in the same row, left of the sort entry.
+    expect(bar).toContain('id="btnSubsManageGroups"');
+    expect(bar.indexOf('id="btnSubsManageGroups"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
+    expect(bar).toContain('data-icon="folder"');
+    // Title then controls (left title, right controls).
     expect(bar.indexOf('id="subsAllTitle"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
   });
 

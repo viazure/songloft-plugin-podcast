@@ -46,10 +46,10 @@ export function starredSubs(subs) {
  * Beyond GROUP_CHIP_VISIBLE_MAX groups, only 全部 / 未分组 / the active group
  * stay outside; the rest move into a「更多分组」details menu.
  */
-export function groupFilterChipsHtml(subs, active, escapeHtml, opts = {}) {
+export function groupFilterChipsHtml(subs, active, escapeHtml) {
   const groups = collectGroupNames(subs);
   const ungrouped = countUngrouped(subs);
-  // No named group means the row has no filtering purpose: hide chips + manage.
+  // No named group means the row has no filtering purpose: hide the whole row.
   if (!groups.length) return "";
   const esc = typeof escapeHtml === "function" ? escapeHtml : (s) => String(s || "");
   const cur = active == null ? "" : String(active);
@@ -79,8 +79,5 @@ export function groupFilterChipsHtml(subs, active, escapeHtml, opts = {}) {
         `</details>`
     );
   }
-  const manage = opts && opts.manageIconHtml
-    ? `<button type="button" class="icon-btn sub-group-manage" data-group-manage title="管理分组" aria-label="管理分组">${opts.manageIconHtml}</button>`
-    : "";
-  return `<div class="sub-group-chips" role="toolbar" aria-label="按分组筛选">${parts.join("")}${manage}</div>`;
+  return `<div class="sub-group-chips" role="toolbar" aria-label="按分组筛选">${parts.join("")}</div>`;
 }
