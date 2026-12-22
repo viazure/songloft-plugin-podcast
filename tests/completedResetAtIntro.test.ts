@@ -228,3 +228,103 @@ describe("已听完只在回到片头时清除", () => {
     expect(history?.completed).toBe(true);
   });
 });
+
+describe("已听完且已存位置已在开头时，再保存开头附近进度应清除", () => {
+  beforeEach(() => installStorage());
+
+  async function seedFinishedThenResetToZero() {
+    await seedNaturalFinish();
+    // Position rewritten to 0 while the finish flag stayed (completed:true write).
+    await upsertProgress({
+      feedUrl: FEED,
+      guid: GUID,
+      positionSec: 0,
+      durationSec: DURATION,
+      completed: true,
+    });
+    await touchHistoryProgress(FEED, GUID, {
+      positionSec: 0,
+      durationSec: DURATION,
+      completed: true,
+    });
+    const { progress, history } = await readBoth();
+    expect(progress?.positionSec).toBe(0);
+    expect(progress?.completed).toBe(true);
+    expect(history?.positionSec).toBe(0);
+    expect(history?.completed).toBe(true);
+  }
+
+  it("ordinary intro write clears completed in progress and history", async () => {
+    await seedFinishedThenResetToZero();
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 0, durationSec: DURATION });
+    await touchHistoryProgress(FEED, GUID, { positionSec: 0, durationSec: DURATION });
+
+    const { progress, history } = await readBoth();
+    expect(progress?.completed).toBe(false);
+    expect(effectiveProgress(progress, DURATION)?.completed).toBe(false);
+    expect(history?.completed).toBe(false);
+  });
+
+  it("ordinary write a few seconds in (<= 5s) also clears", async () => {
+    await seedFinishedThenResetToZero();
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 3, durationSec: DURATION });
+    await touchHistoryProgress(FEED, GUID, { positionSec: 3, durationSec: DURATION });
+
+    const { progress, history } = await readBoth();
+    expect(progress?.completed).toBe(false);
+    expect(history?.completed).toBe(false);
+  });
+
+  it("mid-track write still keeps completed", async () => {
+    await seedFinishedThenResetToZero();
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 240, durationSec: DURATION });
+    await touchHistoryProgress(FEED, GUID, { positionSec: 240, durationSec: DURATION });
+
+    const { progress, history } = await readBoth();
+    expect(progress?.positionSec).toBe(240);
+    expect(progress?.completed).toBe(true);
+    expect(history?.completed).toBe(true);
+  });
+
+  it("metadata-only write does not clear completed", async () => {
+    await seedFinishedThenResetToZero();
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, lastSongId: 9, lastPlayedAt: 5 });
+    await touchHistoryProgress(FEED, GUID, { durationSec: DURATION });
+
+    const { progress, history } = await readBoth();
+    expect(progress?.completed).toBe(true);
+    expect(history?.completed).toBe(true);
+  });
+
+  it("recordHistory with an intro position clears a completed row stored at 0", async () => {
+    await seedFinishedThenResetToZero();
+
+    await recordHistory({
+      feedUrl: FEED,
+      guid: GUID,
+      positionSec: 1,
+      durationSec: DURATION,
+    });
+
+    const { history } = await readBoth();
+    expect(history?.completed).toBe(false);
+  });
+
+  it("manual mark made at the intro survives a forward intro tick, but a backward move clears it", async () => {
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2, durationSec: DURATION });
+    await markManualCompleted({ feedUrl: FEED, guid: GUID, completed: true, durationSec: DURATION });
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2.5, durationSec: DURATION });
+    let progress = await getProgress(FEED, GUID);
+    expect(progress?.manualCompleted).toBe(true);
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 0, durationSec: DURATION });
+    progress = await getProgress(FEED, GUID);
+    expect(progress?.manualCompleted).toBe(false);
+    expect(progress?.completed).toBe(false);
+  });
+});

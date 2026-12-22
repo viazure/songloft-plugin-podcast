@@ -55,8 +55,8 @@ describe("export buttons", () => {
 
     // Both formats live in a lightweight .more-menu.
     const menu = between(html, 'id="historyExportMenu"', "</div>");
-    expect(menu).toContain("导出 JSON");
-    expect(menu).toContain("导出 CSV");
+    expect(menu).toContain("导出收听流水 JSON");
+    expect(menu).toContain("导出收听流水 CSV");
   });
 
   it("keeps the existing five nav tabs (no new top-level page)", () => {

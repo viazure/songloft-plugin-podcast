@@ -79,11 +79,12 @@ describe("subscription group management UI wiring", () => {
     const selected = css.match(
       /\.sub-group-chips > \.sub-group-chip\.is-on\s*\{([^}]*)\}/
     )?.[1] || "";
-    expect(selected).toContain("background: color-mix");
-    expect(selected).toMatch(/color:\s*#2f80ed/);
-    // Dark theme gets a brighter blue ink for the selected badge.
+    // Selected badge uses the plugin purple, not the host blue accent.
+    expect(selected).toContain("background: var(--brand-soft)");
+    expect(selected).toMatch(/color:\s*var\(--brand\)/);
+    expect(selected).not.toMatch(/#2f80ed|#4c8bf5/);
     expect(css).toMatch(
-      /html\[data-theme="dark"\] \.sub-group-chips > \.sub-group-chip\.is-on[\s\S]{0,200}color:\s*#8ab8ff/
+      /html\[data-theme="dark"\] \.sub-group-chips > \.sub-group-chip\.is-on[\s\S]{0,200}color:\s*var\(--brand\)/
     );
     // Generic chip-btn stays 34px — dialog/forms/skip editor must not shrink.
     const generic = css.match(/(?:^|\n)\.chip-btn\s*\{([^}]*)\}/)?.[1] || "";

@@ -782,6 +782,23 @@ async function saveHistoryUnlocked(list: HistoryEntry[]): Promise<HistoryEntry[]
  * the list reads as "recently listened", not as a raw event log.
  * positionSec stores the newest reported playhead (may rewind).
  */
+/**
+ * A manual「已听完」marked while the playhead was already inside the intro
+ * (<= RESUME_MIN_SEC) must survive ordinary forward ticks that stay in the
+ * intro. Only a backward move inside the intro counts as returning to the head.
+ */
+function keepsNearHeadManualMark(
+  manualCompleted: boolean,
+  prevPositionSec: number,
+  positionSec: number
+): boolean {
+  return (
+    manualCompleted &&
+    prevPositionSec <= RESUME_MIN_SEC &&
+    positionSec >= prevPositionSec
+  );
+}
+
 export async function recordHistory(
   input: Partial<HistoryEntry> & { feedUrl: string; guid: string }
 ): Promise<HistoryEntry[]> {
@@ -807,11 +824,19 @@ export async function recordHistory(
     // natural finish or a manual「已听完」mark.
     const atIntro = incomingPos != null && incomingPos <= RESUME_MIN_SEC;
     const rewindToHead =
-      input.completed !== true && atIntro && existingPos > RESUME_MIN_SEC;
+      // No "previous position > 5s" requirement: a completed episode whose saved
+      // position is already at the intro (e.g. 0) must still clear when a write
+      // lands within the first 5s.
+      input.completed !== true && atIntro;
     const clearCompletedAtIntro =
       input.completed !== true &&
       rewindToHead &&
-      (existing?.completed === true || existing?.manualCompleted === true);
+      (existing?.completed === true || existing?.manualCompleted === true) &&
+      !keepsNearHeadManualMark(
+        existing?.manualCompleted === true,
+        existingPos,
+        positionSec
+      );
     const completedFlag =
       input.completed !== undefined
         ? !!input.completed
@@ -872,7 +897,11 @@ export async function recordHistory(
       input.completed !== true &&
       incomingPos != null &&
       incomingPos <= RESUME_MIN_SEC &&
-      existingPos > RESUME_MIN_SEC;
+      !keepsNearHeadManualMark(
+        existing?.manualCompleted === true,
+        existingPos,
+        positionSec
+      );
     let manualCompleted =
       input.manualCompleted !== undefined
         ? input.manualCompleted === true
@@ -986,12 +1015,21 @@ export async function touchHistoryProgress(
       const rewindToHead =
         patch.completed !== true &&
         patch.positionSec !== undefined &&
-        prevPositionSec > RESUME_MIN_SEC &&
         atIntro;
+      // A manual mark made inside the intro stays while ordinary ticks keep
+      // moving forward within the intro; a seek or a backward move clears it.
+      const keepNearHeadManual =
+        mode !== "seek" &&
+        keepsNearHeadManualMark(
+          h.manualCompleted === true,
+          prevPositionSec,
+          positionSec
+        );
       const clearCompletedAtIntro =
         patch.completed !== true &&
         (h.completed === true || h.manualCompleted === true) &&
-        (explicitHeadSeek || rewindToHead);
+        (explicitHeadSeek || rewindToHead) &&
+        !keepNearHeadManual;
       let completedFlag = h.completed === true;
       if (patch.completed === true) {
         completedFlag = true;
@@ -1713,12 +1751,21 @@ export async function upsertProgress(
     const rewindToHead =
       partial.completed !== true &&
       partial.positionSec !== undefined &&
-      prevPositionSec > RESUME_MIN_SEC &&
       atIntro;
+    // A manual mark made inside the intro stays while ordinary ticks keep
+    // moving forward within the intro; a seek or a backward move clears it.
+    const keepNearHeadManual =
+      mode !== "seek" &&
+      keepsNearHeadManualMark(
+        cur?.manualCompleted === true,
+        prevPositionSec,
+        positionSec
+      );
     const clearCompletedAtIntro =
       partial.completed !== true &&
       (cur?.completed === true || cur?.manualCompleted === true) &&
-      (explicitHeadSeek || rewindToHead);
+      (explicitHeadSeek || rewindToHead) &&
+      !keepNearHeadManual;
     let completedFlag = cur?.completed === true;
     if (partial.completed === true) {
       completedFlag = true;

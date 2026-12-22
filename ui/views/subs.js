@@ -1329,7 +1329,8 @@ export function bindSubsToolbar() {
   if (btnOpenAdd && addCard) {
     btnOpenAdd.addEventListener("click", () => {
       setHidden(addCard, false);
-      const field = $("feedUrl");
+      // Default focus goes to the program search box, not the RSS URL field.
+      const field = $("podcastSearch") || $("feedUrl");
       if (field) field.focus();
     });
   }

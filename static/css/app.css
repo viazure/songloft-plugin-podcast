@@ -1479,8 +1479,12 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
      leaves both glyphs high. Nudge the action group to optically center their
      ink on the "所有订阅" ink; measuring the rendered 6x pixels put the folder
      ~0.9px and sort ~1.2px low at +1.5px, so the group now lifts by ~1px while
-     keeping folder/sort mutually aligned. */
-  transform: translateY(0.5px);
+     keeping folder/sort mutually aligned.
+     Use relative positioning rather than transform: a transform would make
+     this box the containing block and a stacking context for the fixed sort
+     menu, trapping it below the group badge row that follows. */
+  position: relative;
+  top: 0.5px;
 }
 /* Only the two bar entries get a shorter hit-box so the 32px buttons no longer
    force this slim header to 40px. Width stays 32px to keep sort's right edge
@@ -1546,7 +1550,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
 /* Group filters are compact rounded-rectangle badges (not full pills):
    24px tall, small text, 8px side padding, no outline. The resting fill is
    kept very light (surface-2) with soft, regular-weight ink so the row reads
-   quieter than surface-3; the selected badge stays a blue tint with blue ink.
+   quieter than surface-3; the selected badge uses the plugin purple tint and ink.
    The scoped selectors keep the generic .chip-btn (channel dialog, group
    form hints, skip-editor chips) at its original 34px size. */
 .sub-group-chips > .sub-group-chip {
@@ -1566,13 +1570,13 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   color: var(--muted);
 }
 .sub-group-chips > .sub-group-chip.is-on {
-  background: color-mix(in srgb, var(--accent, #4c8bf5) 18%, var(--surface-2, var(--card)));
-  color: #2f80ed;
+  background: var(--brand-soft);
+  color: var(--brand);
 }
-/* Dark theme needs a brighter blue ink to stay legible on the tinted fill. */
+/* Dark theme keeps the same plugin purple ink on the tinted fill. */
 html[data-theme="dark"] .sub-group-chips > .sub-group-chip.is-on,
 html.theme-dark .sub-group-chips > .sub-group-chip.is-on {
-  color: #8ab8ff;
+  color: var(--brand);
 }
 /* Right-edge scroll hint: a fade to the page canvas plus a thin grey chevron.
    It sits above the scroller (never scrolls with it) and ignores pointer events

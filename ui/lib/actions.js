@@ -152,6 +152,35 @@ function progressDedupeKey(feedUrl, guid, positionSec, completed) {
  * endpoint's host clock into shared plugin storage — another device may hold
  * a newer bookmark (multi-client overwrite).
  */
+/**
+ * True when any loaded list still shows this episode as「已听完」.
+ * Used only to decide whether a near-zero playhead may be saved so the server
+ * can clear「已听完」when the user is back at the intro.
+ */
+function currentEpisodeMarkedCompleted(cur) {
+  if (!cur || !cur.feedUrl || !cur.guid) return false;
+  const data = getData();
+  const pools = [data.queueSongs, data.recent, data.favorites, data.history];
+  for (const list of pools) {
+    for (const item of list || []) {
+      if (!item) continue;
+      if (String(item.feedUrl || "") !== String(cur.feedUrl)) continue;
+      if (String(item.guid || "") !== String(cur.guid)) continue;
+      const p = item.progress && typeof item.progress === "object" ? item.progress : item;
+      if (p.manualUncompleted === true || item.manualUncompleted === true) continue;
+      if (
+        p.completed === true ||
+        p.manualCompleted === true ||
+        item.completed === true ||
+        item.manualCompleted === true
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function flushProgress(opts = {}) {
   const snap = Playback.get();
   const cur = snap.current;
@@ -189,10 +218,15 @@ export async function flushProgress(opts = {}) {
         : snap.positionSec;
   // Track-start / next-song host samples sit near 0 — do not persist as「最新」
   // (would wipe mid-track bookmarks). Explicit seek/replay may write ~0.
+  // A「已听完」episode sitting at the intro still needs this near-zero point
+  // saved; otherwise returning to the start is never written and the menu keeps
+  // offering「取消已听完」. Unfinished episodes keep the guard so intro noise
+  // cannot wipe a mid-track bookmark.
   if (
     opts.seek !== true &&
     !completed &&
-    !(Number(positionSec) >= HOST_PREV_RESTART_TO_SEC)
+    !(Number(positionSec) >= HOST_PREV_RESTART_TO_SEC) &&
+    !currentEpisodeMarkedCompleted(cur)
   ) {
     return false;
   }
