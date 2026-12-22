@@ -44,6 +44,27 @@ describe("subscription group management UI wiring", () => {
     expect(subsSrc).not.toContain("AbortController");
   });
 
+  it("never offers an ungrouped chip and resets a stale ungrouped filter to 全部", () => {
+    expect(groupsSrc).not.toContain('chip(UNGROUPED_FILTER, "未分组")');
+    const paint = subsSrc.slice(
+      subsSrc.indexOf("function paintSubsGroupChips"),
+      subsSrc.indexOf("async function openSetGroupModal")
+    );
+    expect(paint).toMatch(
+      /if \(subGroupFilter === UNGROUPED_FILTER\) \{\s*subGroupFilter = "";\s*\}/
+    );
+  });
+
+  it("keeps the 所有订阅 bar slim with scoped button heights", () => {
+    const rule = css.match(
+      /\.subs-all-bar__actions > \.icon-btn,\s*\.subs-all-bar__actions \.more-wrap > \.icon-btn\s*\{([^}]*)\}/
+    )?.[1] || "";
+    expect(rule).toContain("height: 24px");
+    // Global icon buttons and the queue/list action size stay untouched.
+    expect(css).toMatch(/\.icon-btn \{[^}]*width: var\(--action-size\);\s*height: var\(--action-size\);/);
+    expect(css).toMatch(/--action-size:\s*32px;/);
+  });
+
   it("styles group filters as compact 24px rounded badges, leaving generic chips alone", () => {
     const badgeRule =
       css.match(

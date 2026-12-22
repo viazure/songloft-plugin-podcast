@@ -1475,6 +1475,19 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   display: flex;
   align-items: center;
   gap: 4px;
+  /* The title's glyph box sits below its layout box, so flex centering alone
+     leaves both glyphs high. Nudge the action group to optically center their
+     ink on the "所有订阅" ink; measuring the rendered 6x pixels put the folder
+     ~0.9px and sort ~1.2px low at +1.5px, so the group now lifts by ~1px while
+     keeping folder/sort mutually aligned. */
+  transform: translateY(0.5px);
+}
+/* Only the two bar entries get a shorter hit-box so the 32px buttons no longer
+   force this slim header to 40px. Width stays 32px to keep sort's right edge
+   flush with the list「更多」buttons; the glyph itself keeps its 16px size. */
+.subs-all-bar__actions > .icon-btn,
+.subs-all-bar__actions .more-wrap > .icon-btn {
+  height: 24px;
 }
 .subs-star-strip__track {
   display: flex;

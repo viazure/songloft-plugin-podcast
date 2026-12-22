@@ -27,7 +27,6 @@ import { icon, setButtonIcon } from "../lib/icons.js";
 import {
   UNGROUPED_FILTER,
   collectGroupNames,
-  countUngrouped,
   filterSubsByGroup,
   groupFilterChipsHtml,
   starredSubs,
@@ -158,7 +157,10 @@ function paintSubsGroupChips(all) {
   ) {
     subGroupFilter = "";
   }
-  if (subGroupFilter === UNGROUPED_FILTER && !countUngrouped(all)) {
+  // The ungrouped entry is no longer offered in the UI. If an old saved state
+  // (or a stale click) left the filter there, fall back to 全部 so the list
+  // cannot stay filtered with no way back.
+  if (subGroupFilter === UNGROUPED_FILTER) {
     subGroupFilter = "";
   }
   const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml);

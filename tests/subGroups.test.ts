@@ -42,10 +42,11 @@ describe("filterSubsByGroup", () => {
     expect(countUngrouped(subs)).toBe(2);
   });
 
-  it("renders chips when groups exist", () => {
+  it("renders chips when groups exist, without an ungrouped entry", () => {
     const html = groupFilterChipsHtml(subs, "科技", (s) => s);
     expect(html).toContain("data-group-filter=\"\"");
-    expect(html).toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(html).not.toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(html).not.toContain("未分组");
     expect(html).toContain('data-group-filter="科技"');
     expect(html).toContain('aria-pressed="true"');
   });
@@ -86,7 +87,8 @@ describe("filterSubsByGroup", () => {
     );
     const [visible, overflow] = html.split("<details");
     expect(visible).toContain('data-group-filter=""');
-    expect(visible).toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(visible).not.toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(visible).not.toContain("未分组");
     expect(visible).toContain('data-group-filter="丙"');
     expect(visible).not.toContain('data-group-filter="甲"');
     expect(overflow).toContain("更多分组");

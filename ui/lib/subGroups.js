@@ -43,12 +43,12 @@ export function starredSubs(subs) {
 
 /**
  * Chip strip HTML. `active` is the current filter key.
- * Beyond GROUP_CHIP_VISIBLE_MAX groups, only 全部 / 未分组 / the active group
- * stay outside; the rest move into a「更多分组」details menu.
+ * Beyond GROUP_CHIP_VISIBLE_MAX groups, only 全部 / the active group stay
+ * outside; the rest move into a「更多分组」details menu. The ungrouped filter
+ * stays supported internally for old saved state, but is never offered here.
  */
 export function groupFilterChipsHtml(subs, active, escapeHtml) {
   const groups = collectGroupNames(subs);
-  const ungrouped = countUngrouped(subs);
   // No named group means the row has no filtering purpose: hide the whole row.
   if (!groups.length) return "";
   const esc = typeof escapeHtml === "function" ? escapeHtml : (s) => String(s || "");
@@ -63,7 +63,6 @@ export function groupFilterChipsHtml(subs, active, escapeHtml) {
     );
   };
   const parts = [chip("", "全部")];
-  if (ungrouped) parts.push(chip(UNGROUPED_FILTER, "未分组"));
   const collapse = groups.length > GROUP_CHIP_VISIBLE_MAX;
   const currentGroup = cur && cur !== UNGROUPED_FILTER ? cur : "";
   const visibleGroups = collapse ? groups.filter((g) => g === currentGroup) : groups;
