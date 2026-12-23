@@ -363,10 +363,10 @@ describe("explicit「取消已听完」(manualUncompleted)", () => {
   });
 });
 
-describe("P2: near-head manual mark survives ordinary heartbeat", () => {
+describe("P2: near-head manual mark is cleared by an ordinary intro write", () => {
   beforeEach(() => installStorage());
 
-  it("3s mark stays completed on a 3.5s forward tick (progress + history)", async () => {
+  it("3s mark is cleared by a 3.5s forward tick (progress + history)", async () => {
     await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 3, durationSec: 600 });
     await recordHistory({
       feedUrl: FEED,
@@ -382,10 +382,12 @@ describe("P2: near-head manual mark survives ordinary heartbeat", () => {
     await touchHistoryProgress(FEED, GUID, { positionSec: 3.5, durationSec: 600 });
 
     const stored = await getProgress(FEED, GUID);
-    expect(stored?.manualCompleted).toBe(true);
+    expect(stored?.manualCompleted).toBe(false);
+    expect(stored?.completed).toBe(false);
     expect(stored?.positionSec).toBe(3.5);
     const history = await loadHistory();
-    expect(history[0].manualCompleted).toBe(true);
+    expect(history[0].manualCompleted).toBe(false);
+    expect(history[0].completed).toBe(false);
     expect(history[0].positionSec).toBe(3.5);
   });
 

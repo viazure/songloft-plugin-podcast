@@ -9,7 +9,7 @@
 import { $, setHidden } from "../lib/dom.js";
 import { icon, setButtonIcon } from "../lib/icons.js";
 import { getData, patch } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem, episodeIsCompleted, paintCompletionMenuOnRow } from "../lib/rows.js";
 import { absoluteCoverUrl } from "../lib/format.js";
 import { currentSongId } from "../lib/playback.js";
 import {
@@ -142,6 +142,27 @@ export function syncQueueProgressFromMemory(box, songs) {
       Number(row.getAttribute("data-duration")) ||
       null;
     slot.innerHTML = progressBadgeHtml(prog, dur, { showPosition: true });
+  });
+}
+
+/**
+ * Keep each row's「更多」completion item in step with memory, including the
+ * current row (whose badge is owned by the live clock). Rows are kept when the
+ * order is unchanged, so a cleared「已听完」would otherwise leave「取消已听完」.
+ */
+export function syncQueueCompletionMenus(box, songs) {
+  if (!box || typeof box.querySelectorAll !== "function") return;
+  const byId = new Map();
+  for (const s of Array.isArray(songs) ? songs : []) {
+    if (!s || s.id == null) continue;
+    byId.set(String(songDomId(s)), s);
+  }
+  box.querySelectorAll("[data-row]").forEach((row) => {
+    const id = row.getAttribute("data-song-id");
+    if (id == null || id === "") return;
+    const s = byId.get(String(songDomId({ id })));
+    if (!s) return;
+    paintCompletionMenuOnRow(row, episodeIsCompleted(s));
   });
 }
 
@@ -458,6 +479,7 @@ export function renderQueue() {
   if (box.dataset.renderSig === sig) {
     // Order/membership unchanged — still refresh progress badges from memory.
     syncQueueProgressFromMemory(box, songs);
+    syncQueueCompletionMenus(box, songs);
     syncSelectUi();
     return;
   }
@@ -500,6 +522,7 @@ export function renderQueue() {
   }
   box.dataset.renderSig = sig;
   syncQueueProgressFromMemory(box, songs);
+  syncQueueCompletionMenus(box, songs);
   finishQueuePaint(box, songs);
 }
 

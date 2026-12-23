@@ -18,6 +18,7 @@ import { getData, patch } from "./store.js";
 import { effectiveProgress, fmtSec, isNearEnd } from "./format.js";
 import {
   episodeIsCompleted,
+  paintCompletionMenuOnRow,
   progressBadgeHtml,
   progressBadgeOptsForRow,
 } from "./rows.js";
@@ -264,7 +265,7 @@ export async function flushProgress(opts = {}) {
     };
     if (completed) body.completed = true;
     else if (opts.seek === true) body.completed = false;
-    await api.saveProgress(body);
+    adoptSavedProgress(cur.feedUrl, cur.guid, await api.saveProgress(body));
     return true;
   } catch (_) {
     /* progress is best-effort */
@@ -628,14 +629,18 @@ export async function flushLeavingTrackProgress(prevId, prevCurrent, prevPos, pr
   // then await the server write (latest position — never seek:true here).
   patchQueueSongProgress(prevId, pos, epDur);
   try {
-    await api.saveProgress({
+    adoptSavedProgress(
       feedUrl,
       guid,
-      positionSec: pos,
-      durationSec: epDur || undefined,
-      lastSongId: prevId,
-      lastPlayedAt: Date.now(),
-    });
+      await api.saveProgress({
+        feedUrl,
+        guid,
+        positionSec: pos,
+        durationSec: epDur || undefined,
+        lastSongId: prevId,
+        lastPlayedAt: Date.now(),
+      })
+    );
   } catch (_) {
     /* best-effort */
   }
@@ -711,6 +716,7 @@ async function completePreviousIfNearEnd(prevId, prevCurrent, prevPos, prevDur) 
         lastSongId: prevId,
         lastPlayedAt: Date.now(),
       })
+      .then((r) => adoptSavedProgress(feedUrl, guid, r))
       .catch(() => {});
   }
   markQueueSongCompleted(prevId);
@@ -1141,6 +1147,7 @@ async function seekToExplicitSec(songId, sec, ctx, opts = {}) {
         lastPlayedAt: Date.now(),
         seek: true,
       })
+        .then((r) => adoptSavedProgress(ctx.feedUrl, ctx.guid, r))
       .catch(() => {});
   }
   return resumeSec;
@@ -1263,6 +1270,7 @@ async function seekToResumeBookmark(songId, ep, ctx, opts = {}) {
         lastSongId: songId,
         lastPlayedAt: Date.now(),
       })
+        .then((r) => adoptSavedProgress(ctx.feedUrl, ctx.guid, r))
       .catch(() => {});
   }
   return resumeSec;
@@ -1413,12 +1421,17 @@ async function maybeFireSkipOutro() {
   Playback.setPhase("ended", { positionSec: durationSec, durationSec });
   markQueueSongCompleted(songId);
   // Explicit completed:true — do not pass seek:true (that path clears completed).
-  api.saveProgress(skipOutroProgressBody({
-    feedUrl: cur.feedUrl,
-    guid: cur.guid,
-    durationSec,
-    songId,
-  })).catch(() => {});
+  api
+    .saveProgress(
+      skipOutroProgressBody({
+        feedUrl: cur.feedUrl,
+        guid: cur.guid,
+        durationSec,
+        songId,
+      })
+    )
+    .then((r) => adoptSavedProgress(cur.feedUrl, cur.guid, r))
+    .catch(() => {});
 }
 
 export function startProgressTracking() {
@@ -1563,7 +1576,10 @@ export function startProgressTracking() {
       if (completed) body.completed = true;
       noteProgressHighWater(cur.songId, pos);
       patchQueueSongProgress(cur.songId, pos, durationSec);
-      api.saveProgress(body).catch(() => {});
+      api
+        .saveProgress(body)
+        .then((r) => adoptSavedProgress(body.feedUrl, body.guid, r))
+        .catch(() => {});
     });
   } catch (e) {
     notify("无法订阅播放状态：" + e, "warn");
@@ -1655,6 +1671,7 @@ function applyHostQueueListing(r) {
     queueSongs: r.songs,
     queueMeta: { playlistId: r.playlistId, playlistName: r.playlistName },
   });
+  rememberListProgress(r.songs);
   repaintQueueButtonsNow();
   notifyQueueViews();
   return true;
@@ -1955,6 +1972,7 @@ export async function reloadRecent() {
   if (!home || !home.ok) return getData();
   const prev = getData().recent || [];
   patch({ recent: mergeListPreservingIdentity(prev, home.recent || []) });
+  rememberListProgress(getData().recent);
   return getData();
 }
 
@@ -1980,6 +1998,7 @@ export async function reloadFavorites() {
   } catch (_) {
     /* leave the previous list in place */
   }
+  rememberListProgress(getData().favorites);
   return getData();
 }
 
@@ -1988,6 +2007,7 @@ export async function reloadEpisodes(id) {
   if (!r || !r.ok) return { ok: false, error: (r && r.error) || "加载剧集失败" };
   const items = (r.episodes || []).map((ep) => ({ ...ep, subscriptionId: id, showTitle: r.title }));
   patch({ episodes: items, activeShowId: id });
+  rememberListProgress(items);
   return { ok: true, title: r.title || id, items };
 }
 
@@ -2013,6 +2033,7 @@ export async function reloadHistory() {
   } catch (_) {
     /* keep the previous list */
   }
+  rememberListProgress(getData().history);
   return getData();
 }
 
@@ -2307,7 +2328,7 @@ async function clearCompletedForRelisten(songId, feedUrl, guid, durationSec) {
   };
   if (typeof durationSec === "number" && durationSec > 0) body.durationSec = durationSec;
   try {
-    await api.saveProgress(body);
+    adoptSavedProgress(body.feedUrl, body.guid, await api.saveProgress(body));
   } catch (_) {
     return false;
   }
@@ -2588,6 +2609,7 @@ async function playEpisodeInternal(ep, opts = {}) {
               lastSongId: songId,
               lastPlayedAt: Date.now(),
             })
+              .then((r) => adoptSavedProgress(ctx.feedUrl, ctx.guid, r))
             .catch(() => {});
         }
       }
@@ -2896,6 +2918,7 @@ export async function toggleFavorite(ep, btn) {
 function syncEpisodeCompletionInStore(feedUrl, guid, progress) {
   const key = episodeKey(feedUrl, guid);
   if (!key) return;
+  if (progress) rememberSavedProgress(feedUrl, guid, progress);
   const data = getData();
   const next = {};
   for (const name of ["recent", "history", "episodes", "favorites", "queueSongs"]) {
@@ -2949,12 +2972,148 @@ function paintEpisodeCompletionRows(feedUrl, guid, progress, completed) {
         /* ignore */
       }
     }
-    const label = completed ? "取消已听完" : "标记已听完";
-    row.querySelectorAll('[data-more-act="toggle-completed"]').forEach((btn) => {
-      const span = btn.querySelector("span:not(.ico)");
-      if (span) span.textContent = label;
-      btn.title = label;
+    paintCompletionMenuOnRow(row, completed);
+  });
+}
+
+/**
+ * Last progress the server reported for each episode (feed+guid), from progress
+ * writes, manual「已听完」toggles and list reads. Row click handlers close over
+ * the list arrays captured when the rows were bound; signature-stable renders
+ * keep those rows, and adoptSavedProgress replaces list items with new objects,
+ * so the closed-over object can still say「已听完」after the intro cleared it.
+ * The click decision reads this record instead. It is not touched by the live
+ * clock written into the playing row's data-progress, nor by the optimistic
+ * playhead mirror in queueSongs.
+ */
+const latestSavedProgress = new Map();
+
+function progressOfListItem(item) {
+  if (!item) return null;
+  if (item.progress && typeof item.progress === "object") return item.progress;
+  if (
+    item.positionSec !== undefined ||
+    item.completed !== undefined ||
+    item.manualCompleted !== undefined
+  ) {
+    return {
+      positionSec: item.positionSec,
+      durationSec: item.durationSec,
+      completed: item.completed === true,
+      manualCompleted: item.manualCompleted === true,
+      manualUncompleted: item.manualUncompleted === true,
+    };
+  }
+  return null;
+}
+
+function rememberSavedProgress(feedUrl, guid, progress) {
+  const key = episodeKey(feedUrl, guid);
+  if (!key || !progress || typeof progress !== "object") return;
+  latestSavedProgress.set(key, { ...progress });
+}
+
+/** Record server-read list progress (later lists win for the same episode). */
+export function rememberListProgress(list) {
+  if (!Array.isArray(list)) return;
+  for (const item of list) {
+    if (!item) continue;
+    const prog = progressOfListItem(item);
+    if (prog) rememberSavedProgress(item.feedUrl, item.guid, prog);
+  }
+}
+
+/** The episode as the server last reported it, falling back to the passed object. */
+function withLatestSavedProgress(ep) {
+  if (!ep) return ep;
+  const key = episodeKey(ep.feedUrl, ep.guid);
+  const saved = key ? latestSavedProgress.get(key) : null;
+  if (!saved) return ep;
+  const out = {
+    ...ep,
+    progress: { ...(ep.progress && typeof ep.progress === "object" ? ep.progress : {}), ...saved },
+    manualCompleted: saved.manualCompleted === true,
+    manualUncompleted: saved.manualUncompleted === true,
+  };
+  if (typeof ep.completed === "boolean") {
+    out.completed = saved.completed === true;
+    if (saved.positionSec !== undefined) out.positionSec = saved.positionSec;
+    if (saved.durationSec != null) out.durationSec = saved.durationSec;
+  }
+  return out;
+}
+
+/**
+ * Progress writes return the stored row. Mirror it into every in-memory list
+ * and repaint the「更多」completion item in place, so a「已听完」cleared by
+ * returning to the intro stops showing「取消已听完」without a page refresh.
+ * Badges are left to the existing progress painters (live clock on the
+ * current row).
+ */
+function adoptSavedProgress(feedUrl, guid, response) {
+  const saved = response && response.ok !== false ? response.progress : null;
+  if (!saved || typeof saved !== "object") return;
+  const key = episodeKey(feedUrl, guid);
+  if (!key) return;
+  rememberSavedProgress(feedUrl, guid, saved);
+  const data = getData();
+  const next = {};
+  for (const name of ["recent", "history", "episodes", "favorites", "queueSongs"]) {
+    const list = data[name];
+    if (!Array.isArray(list) || !list.length) continue;
+    let changed = false;
+    const mapped = list.map((item) => {
+      if (!item || episodeKey(item.feedUrl, item.guid) !== key) return item;
+      const prev = item.progress && typeof item.progress === "object" ? item.progress : null;
+      const topLevel = typeof item.completed === "boolean";
+      const flagsSame =
+        (item.manualCompleted === true) === (saved.manualCompleted === true) &&
+        (item.manualUncompleted === true) === (saved.manualUncompleted === true);
+      const progSame =
+        !!prev &&
+        prev.positionSec === saved.positionSec &&
+        (prev.completed === true) === (saved.completed === true) &&
+        (prev.manualCompleted === true) === (saved.manualCompleted === true) &&
+        (prev.manualUncompleted === true) === (saved.manualUncompleted === true);
+      const topSame =
+        !topLevel ||
+        (item.completed === (saved.completed === true) && item.positionSec === saved.positionSec);
+      if (flagsSame && progSame && topSame) return item;
+      changed = true;
+      const out = {
+        ...item,
+        progress: { ...(prev || {}), ...saved },
+        manualCompleted: saved.manualCompleted === true,
+        manualUncompleted: saved.manualUncompleted === true,
+      };
+      if (topLevel) {
+        out.positionSec = saved.positionSec;
+        if (saved.durationSec != null) out.durationSec = saved.durationSec;
+        out.completed = saved.completed === true;
+      }
+      return out;
     });
+    if (changed) next[name] = mapped;
+  }
+  if (Object.keys(next).length) patch(next);
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  document.querySelectorAll("[data-row]").forEach((row) => {
+    if (episodeKey(row.getAttribute("data-feed"), row.getAttribute("data-guid")) !== key) return;
+    const dur = Number(row.getAttribute("data-duration")) || saved.durationSec || null;
+    try {
+      row.setAttribute("data-progress", JSON.stringify(saved));
+    } catch (_) {
+      /* ignore */
+    }
+    paintCompletionMenuOnRow(
+      row,
+      episodeIsCompleted({
+        progress: saved,
+        durationSec: dur,
+        manualCompleted: saved.manualCompleted === true,
+        manualUncompleted: saved.manualUncompleted === true,
+      })
+    );
   });
 }
 
@@ -2969,7 +3128,8 @@ export async function toggleEpisodeCompleted(ep) {
     notify("缺少剧集身份，无法标记", "warn");
     return { ok: false, missing: true };
   }
-  const wasCompleted = episodeIsCompleted(ep);
+  // Decide from the latest saved state, not from the object captured at bind time.
+  const wasCompleted = episodeIsCompleted(withLatestSavedProgress(ep));
   const next = !wasCompleted;
   try {
     const r = await api.markEpisodeCompleted({

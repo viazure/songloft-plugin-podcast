@@ -3,7 +3,7 @@
 import { $, escapeHtml } from "../lib/dom.js";
 import { dateGroupKey, dateGroupParts, absoluteCoverUrl, fmtTime } from "../lib/format.js";
 import { getData } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem, episodeIsCompleted, paintCompletionMenuOnRow } from "../lib/rows.js";
 import { addToQueue, notify, onQueueChange, reloadQueue, reloadRecent, reloadSubs } from "../lib/actions.js";
 import { api } from "../lib/api.js";
 import { openModal } from "../lib/modal.js";
@@ -430,6 +430,18 @@ function patchRecentCover(row, ep) {
   if (btn) btn.innerHTML = coverHtml(ep.coverUrl, ep.title || ep.showTitle);
 }
 
+/** Only the「更多」completion item; used when the recent signature is unchanged. */
+function patchRecentCompletionMenus(box, items) {
+  const byKey = new Map();
+  box.querySelectorAll("[data-row]").forEach((row) => {
+    byKey.set(`${row.getAttribute("data-feed") || ""}\t${row.getAttribute("data-guid") || ""}`, row);
+  });
+  (items || []).forEach((ep) => {
+    const row = byKey.get(recentEpisodeKey(ep));
+    if (row) paintCompletionMenuOnRow(row, episodeIsCompleted(ep));
+  });
+}
+
 function patchRecentRowChrome(box, items) {
   const byKey = new Map();
   box.querySelectorAll("[data-row]").forEach((row) => {
@@ -451,6 +463,7 @@ function patchRecentRowChrome(box, items) {
     if (prog) row.setAttribute("data-progress", JSON.stringify(prog));
     const slot = row.querySelector("[data-prog-slot]");
     if (slot) slot.innerHTML = progressBadgeHtml(prog, ep && ep.durationSec);
+    paintCompletionMenuOnRow(row, episodeIsCompleted(ep));
   });
 }
 
@@ -504,6 +517,7 @@ export function renderRecent() {
   const sig = recentListSignature(items);
   if (box.dataset.renderSig === sig && !recentError) {
     lastRecentPainted = items.slice();
+    patchRecentCompletionMenus(box, items);
     return;
   }
 

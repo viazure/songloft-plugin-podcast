@@ -11,7 +11,13 @@ import { absoluteCoverUrl, colorFromString, fmtTime } from "../lib/format.js";
 import { hydrateIconSlots } from "../lib/icons.js";
 import { api } from "../lib/api.js";
 import { openModal, closeModal } from "../lib/modal.js";
-import { mirrorPodcastAddsToHostQueue, notify, onQueueChange, reloadQueue } from "../lib/actions.js";
+import {
+  mirrorPodcastAddsToHostQueue,
+  notify,
+  onQueueChange,
+  reloadQueue,
+  rememberListProgress,
+} from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
 import { trimSecondsFor } from "../lib/playbackTrim.js";
 import {
@@ -429,6 +435,7 @@ function applyEpisodePayload(data, subId) {
     subscriptionId: ep.subscriptionId || subId,
     showTitle: ep.showTitle || state.title,
   }));
+  rememberListProgress(state.episodes);
   state.total = Number(data.total != null ? data.total : state.episodes.length) || state.episodes.length;
   state.truncated = !!data.truncated;
   state.historyIndexed = !!data.historyIndexed;

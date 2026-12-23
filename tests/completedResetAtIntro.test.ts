@@ -314,16 +314,42 @@ describe("已听完且已存位置已在开头时，再保存开头附近进度�
     expect(history?.completed).toBe(false);
   });
 
-  it("manual mark made at the intro survives a forward intro tick, but a backward move clears it", async () => {
+  it("manual mark made at the intro is cleared by a forward intro tick too", async () => {
     await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2, durationSec: DURATION });
     await markManualCompleted({ feedUrl: FEED, guid: GUID, completed: true, durationSec: DURATION });
-
-    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2.5, durationSec: DURATION });
     let progress = await getProgress(FEED, GUID);
     expect(progress?.manualCompleted).toBe(true);
 
-    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 0, durationSec: DURATION });
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2.5, durationSec: DURATION });
     progress = await getProgress(FEED, GUID);
+    expect(progress?.manualCompleted).toBe(false);
+    expect(progress?.completed).toBe(false);
+  });
+
+  it("manual mark made at the intro stays until a position is written (metadata-only keeps it)", async () => {
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2, durationSec: DURATION });
+    await markManualCompleted({ feedUrl: FEED, guid: GUID, completed: true, durationSec: DURATION });
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, lastSongId: 3, lastPlayedAt: 9 });
+    const progress = await getProgress(FEED, GUID);
+    expect(progress?.manualCompleted).toBe(true);
+    expect(progress?.completed).toBe(true);
+  });
+
+  it("manual mark: once past the intro, continuing to play keeps it; returning to the intro clears it", async () => {
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 2, durationSec: DURATION });
+    await markManualCompleted({ feedUrl: FEED, guid: GUID, completed: true, durationSec: DURATION });
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 60, durationSec: DURATION });
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 176, durationSec: DURATION });
+    let progress = await getProgress(FEED, GUID);
+    expect(progress?.positionSec).toBe(176);
+    expect(progress?.manualCompleted).toBe(true);
+
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 1, durationSec: DURATION });
+    await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 11, durationSec: DURATION });
+    progress = await getProgress(FEED, GUID);
+    expect(progress?.positionSec).toBe(11);
     expect(progress?.manualCompleted).toBe(false);
     expect(progress?.completed).toBe(false);
   });
