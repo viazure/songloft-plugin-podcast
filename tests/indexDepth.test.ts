@@ -11,11 +11,10 @@ import {
 } from "../src/store";
 
 /**
- * Split caps:
- *  - settings / auto refresh use MAX_AUTO_WINDOW (200);
- *  - explicit history index uses MAX_HISTORY_INDEX (2000);
- *  - the default stays lower than the auto window;
- *  - exceeding the auto window is clamped, never an error.
+ * Retention:
+ *  - every channel stores up to MAX_HISTORY_INDEX (2000), first subscribe and refresh alike;
+ *  - the stored maxEpisodes setting is kept but no longer decides what is stored;
+ *  - clampMaxEpisodes still clamps the legacy value, never errors.
  */
 
 type Bag = Record<string, unknown>;
@@ -132,8 +131,8 @@ describe("settings persistence clamps to the auto window", () => {
   });
 });
 
-describe("refresh honours the auto window on shallow channels", () => {
-  it("truncates to N and flags it when the feed is longer", async () => {
+describe("refresh no longer uses the stored maxEpisodes setting", () => {
+  it("stores every episode of a longer feed on first subscribe", async () => {
     installStorage();
     await saveSettings({ maxEpisodes: 3 });
 
@@ -142,14 +141,13 @@ describe("refresh honours the auto window on shallow channels", () => {
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes.length).toBe(3);
-    expect(added.subscription.episodeCount).toBe(3);
-    expect(added.truncated).toBe(true);
+    expect(added.subscription.episodes.length).toBe(10);
+    expect(added.subscription.episodeCount).toBe(10);
+    expect(added.truncated).toBe(false);
     expect(added.subscription.historyIndexed).toBeFalsy();
 
     const subs = await loadSubscriptions();
-    expect(subs[0].episodes.length).toBe(3);
-    expect(subs[0].truncated).toBe(true);
+    expect(subs[0].episodes.length).toBe(10);
   });
 
   it("does not flag a feed that fits", async () => {
@@ -165,7 +163,7 @@ describe("refresh honours the auto window on shallow channels", () => {
     expect(added.truncated).toBe(false);
   });
 
-  it("applies the same depth to a manual re-refresh after the setting changes", async () => {
+  it("keeps the list when the stored setting is lowered before a manual refresh", async () => {
     installStorage();
     await saveSettings({ maxEpisodes: 8 });
     const added = await addSubscription("https://example.com/deep.xml", {
@@ -173,21 +171,21 @@ describe("refresh honours the auto window on shallow channels", () => {
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes.length).toBe(8);
+    expect(added.subscription.episodes.length).toBe(10);
 
     await saveSettings({ maxEpisodes: 2 });
     const again = await refreshSubscription(added.subscription.id, { fetchImpl: fetchOf(10) });
     expect(again.ok).toBe(true);
     if (!again.ok) return;
-    expect(again.subscription.episodes.length).toBe(2);
-    expect(again.truncated).toBe(true);
+    expect(again.subscription.episodes.length).toBe(10);
+    expect(again.truncated).toBe(false);
   });
 
-  it("clamps an explicit deps.maxEpisodes above the auto window", async () => {
+  it("ignores an explicit deps.maxEpisodes", async () => {
     installStorage();
     const added = await addSubscription("https://example.com/deep.xml", {
       fetchImpl: fetchOf(10),
-      maxEpisodes: 100000,
+      maxEpisodes: 1,
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
@@ -195,7 +193,7 @@ describe("refresh honours the auto window on shallow channels", () => {
     expect(added.truncated).toBe(false);
   });
 
-  it("never keeps more than the auto window on a shallow add, even if the feed is huge", async () => {
+  it("keeps more than the old auto window on a first subscribe when the feed is longer", async () => {
     installStorage();
     await saveSettings({ maxEpisodes: 99999 });
     const added = await addSubscription("https://example.com/huge.xml", {
@@ -203,14 +201,14 @@ describe("refresh honours the auto window on shallow channels", () => {
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes.length).toBe(MAX_AUTO_WINDOW);
-    expect(added.truncated).toBe(true);
-    expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(false);
+    expect(added.subscription.episodes.length).toBe(MAX_AUTO_WINDOW + 40);
+    expect(added.truncated).toBe(false);
+    expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(true);
   });
 });
 
 describe("storage normaliser uses the split caps", () => {
-  it("trims an unmarked shallow channel to the auto window", async () => {
+  it("does not trim an unmarked channel back to the old auto window", async () => {
     const many = Array.from({ length: MAX_AUTO_WINDOW + 25 }, (_, i) => episodeRow(MAX_AUTO_WINDOW + 25 - i));
     installStorage({
       subscriptions: [
@@ -233,7 +231,7 @@ describe("storage normaliser uses the split caps", () => {
     });
 
     const subs = await loadSubscriptions();
-    expect(subs[0].episodes.length).toBe(MAX_AUTO_WINDOW);
+    expect(subs[0].episodes.length).toBe(MAX_AUTO_WINDOW + 25);
     expect(subs[0].historyIndexed).toBe(false);
   });
 

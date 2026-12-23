@@ -43,6 +43,19 @@ import {
 } from "../lib/subSort.js";
 import { bindSubDragHandle } from "../lib/subDrag.js";
 
+/** Success toast after adding an RSS subscription, including the channel name. */
+export function addedSubscriptionNotice(result) {
+  const title =
+    result && result.subscription && typeof result.subscription.title === "string"
+      ? result.subscription.title.trim()
+      : "";
+  if (result && result.already) {
+    return title ? `「${title}」已存在，已刷新索引` : "已存在，已刷新索引";
+  }
+  return title ? `已添加「${title}」并拉取索引` : "已添加并拉取索引";
+}
+
+
 let subQuery = "";
 /** "" = all; UNGROUPED_FILTER; or exact group name. */
 let subGroupFilter = "";
@@ -1364,7 +1377,7 @@ export function bindSubsToolbar() {
         const r = await api.addSubscription(url);
         if (!r.ok) notify(r.error || "添加失败", "err");
         else {
-          notify(r.already ? "已存在，已刷新索引" : "已添加并拉取索引", "ok");
+          notify(addedSubscriptionNotice(r), "ok");
           $("feedUrl").value = "";
           closeAddSubCard();
           await reloadSubs();
@@ -1447,7 +1460,7 @@ function bindPodcastSearch(hooks = {}) {
             btn.disabled = false;
             return;
           }
-          notify(r.already ? "已存在，已刷新索引" : "已添加并拉取索引", "ok");
+          notify(addedSubscriptionNotice(r), "ok");
           const item = results.find((x) => x.feedUrl === feedUrl);
           if (item) item.subscribed = true;
           paintResults();

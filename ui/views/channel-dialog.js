@@ -165,6 +165,7 @@ function paintIndexStatus(body) {
     indexedCount: state.total,
     feedAvailableCount: state.feedEpisodeCount,
     truncated: state.truncated,
+    historyIndexed: state.historyIndexed,
     capped: state.capped,
     cap: state.historyIndexLimit || DEFAULT_HISTORY_INDEX_LIMIT,
     earliestConfirmed: state.earliestConfirmed,

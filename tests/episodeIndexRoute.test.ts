@@ -81,7 +81,7 @@ describe("episode index routes", () => {
     expect(Object.prototype.hasOwnProperty.call(page.json, "lastError")).toBe(true);
     // Read path must not nest RSS enrichment; description may be null until a refresh writes it.
     expect(page.json.description === null || typeof page.json.description === "string").toBe(true);
-    expect(page.json.total).toBe(3);
+    expect(page.json.total).toBe(9);
     expect(page.json.episodes).toHaveLength(2);
     expect(page.json.hasMore).toBe(true);
     expect(page.json.nextOffset).toBe(2);
@@ -90,8 +90,8 @@ describe("episode index routes", () => {
     const second = parse(
       await handleHTTP(req("GET", `/api/subscriptions/${id}/episodes`, "offset=2&limit=2"))
     );
-    expect(second.json.episodes).toHaveLength(1);
-    expect(second.json.hasMore).toBe(false);
+    expect(second.json.episodes).toHaveLength(2);
+    expect(second.json.hasMore).toBe(true);
     expect(second.json.title).toBe("Deep Feed");
 
     const indexed = await indexSubscriptionHistory(id, { fetchImpl: fetchOf(9) });

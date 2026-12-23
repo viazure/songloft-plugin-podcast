@@ -90,19 +90,8 @@ export async function loadSettings() {
     patch({ settings: r });
     const enabled = $("scheduleEnabled");
     const interval = $("scheduleInterval");
-    const max = $("maxEpisodes");
-    const limit = Number(r.maxEpisodesLimit) || 200;
     if (enabled) enabled.checked = !!r.scheduleEnabled;
     if (interval) interval.value = String(r.scheduleIntervalHours || 6);
-    if (max) {
-      // The input can never advertise more than the hard cap.
-      max.max = String(limit);
-      max.value = String(r.maxEpisodes || 50);
-    }
-    const hint = $("maxEpisodesHint");
-    if (hint) {
-      hint.textContent = `可填 1–${limit}，默认 50。更早的节目请到频道页用「索引历史」。`;
-    }
     const meta = $("scheduleMeta");
     if (meta) {
       const last = r.scheduleLastSuccessAt ? fmtTime(r.scheduleLastSuccessAt) : "—";
@@ -347,33 +336,6 @@ export function bindSettings() {
         showChapters.checked = !next;
         showChapters.setAttribute("aria-checked", !next ? "true" : "false");
         notify(`保存失败：${String((e && e.message) || e)}`, "err");
-      }
-    });
-  }
-
-  const saveIndex = $("btnSaveIndex");
-  if (saveIndex) {
-    saveIndex.addEventListener("click", async () => {
-      const input = $("maxEpisodes");
-      const limit = Number(input && input.max) || 200;
-      const raw = Number(input && input.value);
-      if (!Number.isFinite(raw) || raw < 1) {
-        notify("索引深度需为 1 以上的整数", "warn");
-        return;
-      }
-      // Clamp locally too: the server clamps, but the field should show the
-      // value that was actually stored.
-      const value = Math.min(Math.round(raw), limit);
-      if (value !== raw) notify(`已收敛到上限 ${limit}`, "warn");
-      try {
-        const r = await api.saveSettings({ maxEpisodes: value });
-        if (r && r.ok !== false && r.maxEpisodes != null && input) {
-          input.value = String(r.maxEpisodes);
-        }
-        notify("索引深度已保存；下次刷新按新深度保留", "ok");
-        await loadSettings();
-      } catch (e) {
-        notify(String(e), "err");
       }
     });
   }

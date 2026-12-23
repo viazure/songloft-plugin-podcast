@@ -309,7 +309,7 @@ export async function resyncProgressFromHost() {
     const before = Playback.get();
     const prevId = Playback.currentSongId(before);
     const prevPos =
-      before.phase === "playing" ? Playback.livePositionSec(before) : before.positionSec;
+      before.phase === "playing" ? Playback.estimatedPlayingPositionSec(before) : before.positionSec;
     const prevDur = before.durationSec;
     const prevCurrent = before.current ? { ...before.current } : null;
 
@@ -1443,7 +1443,7 @@ export function startProgressTracking() {
       const prevId = Playback.currentSongId(before);
       // Prefer the extrapolated clock — host snapshots are sparse and often lag.
       // Also keep a high-water mark so a stale pause snap cannot shrink leave-flush.
-      const liveBefore = Playback.livePositionSec(before);
+      const liveBefore = Playback.estimatedPlayingPositionSec(before);
       const actualPrevPos = Math.max(liveBefore || 0, before.positionSec || 0);
       const prevPos = Math.max(
         actualPrevPos,
@@ -1595,13 +1595,14 @@ export function startProgressTracking() {
   }
 
   const flushTimer = setInterval(() => {
-    if (typeof document !== "undefined") {
-      if (document.visibilityState !== "visible" || document.hidden) return;
-    }
+    const hidden =
+      typeof document !== "undefined" &&
+      (document.visibilityState === "hidden" || document.hidden);
     const snap = Playback.get();
     if (snap.phase !== "playing") return;
     void flushProgress();
-    void maybeFireSkipOutro();
+    // Skip-outro seeks the player. Keep that on the foreground page only.
+    if (!hidden) void maybeFireSkipOutro();
   }, FOREGROUND_FLUSH_INTERVAL_MS);
 
   // onStateChange can be sparse (some hosts only emit play/pause/seek). Read
@@ -1610,9 +1611,9 @@ export function startProgressTracking() {
   // track changes remain owned by onStateChange / resync paths.
   let hostPollInFlight = false;
   const hostSyncTimer = setInterval(() => {
-    if (typeof document !== "undefined") {
-      if (document.visibilityState === "hidden" || document.hidden) return;
-    }
+    // The plugin page can stay loaded in the background while audio continues.
+    // Keep reading the host clock there so progress does not freeze at the
+    // position saved just before the page was hidden.
     if (!caps.available || !caps.hasPlayer || hostPollInFlight) return;
     const before = Playback.get();
     if (before.phase === "play_request" || before.phase === "preparing") return;

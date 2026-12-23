@@ -70,7 +70,8 @@ describe("indexSubscriptionHistory", () => {
     const added = await addSubscription("https://example.com/deep.xml", { fetchImpl: fetchOf(8) });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes).toHaveLength(2);
+    // First subscribe stores every episode the feed lists.
+    expect(added.subscription.episodes).toHaveLength(8);
 
     await upsertProgress({
       feedUrl: added.subscription.url,
@@ -143,7 +144,7 @@ describe("indexSubscriptionHistory", () => {
 
     const list = await loadSubscriptions();
     const other = list.find((s) => s.id === b.subscription.id);
-    expect(other?.episodes).toHaveLength(2);
+    expect(other?.episodes).toHaveLength(6);
     expect(other?.historyIndexed).toBeFalsy();
   });
 });
@@ -192,8 +193,8 @@ describe("history index contract", () => {
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes).toHaveLength(50);
-    expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(false);
+    expect(added.subscription.episodes).toHaveLength(230);
+    expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(true);
 
     const first = await indexSubscriptionHistory(added.subscription.id, {
       fetchImpl: fetchChrono(230, "半拿铁"),

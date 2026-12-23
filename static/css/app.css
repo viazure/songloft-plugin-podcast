@@ -52,8 +52,8 @@
   /*
    * Radius scale — components use these tokens only (no ad-hoc px).
    *
-   *   xs    4px   covers · progress track
-   *   sm    8px   chips · badges · inputs · small controls
+   *   xs    4px   covers · badges · progress track
+   *   sm    8px   chips · inputs · small controls
    *   md   12px   rows · cards · icon buttons  ← default
    *   lg   16px   wells · panels · search bands
    *   xl   20px   modals · bottom sheets
@@ -73,6 +73,8 @@
   --radius-row: var(--radius-md);
   /* List/grid covers stay tighter than cards (Moon FM ~4dp). */
   --cover-radius: var(--radius-xs);
+  /* Badges share the large-layout star badge radius. */
+  --badge-radius: var(--radius-xs);
   --action-radius: var(--radius-sm);
 
   --row-pad: 12px;
@@ -990,7 +992,7 @@ html.list-card-borders .fav-row {
   display: inline-block;
   margin-left: 6px;
   padding: 1px 7px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--badge-radius);
   font-size: 0.7rem;
   font-weight: 650;
   vertical-align: middle;
@@ -1002,7 +1004,7 @@ html.list-card-borders .fav-row {
   align-items: center;
   gap: 4px;
   padding: 1px 8px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--badge-radius);
   font-size: 0.72rem;
   font-weight: 600;
 }
@@ -1547,7 +1549,8 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   -webkit-overflow-scrolling: touch;
 }
 .sub-group-chips::-webkit-scrollbar { display: none; }
-/* Group filters are compact rounded-rectangle badges (not full pills):
+/* Group filters are compact rounded-rectangle badges (not full pills),
+   using the shared badge radius (--badge-radius, 4px):
    24px tall, small text, 8px side padding, no outline. The resting fill is
    kept very light (surface-2) with soft, regular-weight ink so the row reads
    quieter than surface-3; the selected badge uses the plugin purple tint and ink.
@@ -1559,7 +1562,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   height: 24px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--badge-radius);
   background: var(--surface-2);
   color: var(--muted-soft);
   font-size: 0.72rem;
@@ -1712,7 +1715,7 @@ html.theme-dark .sub-group-chips > .sub-group-chip.is-on {
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--cover-radius);
+  border-radius: var(--badge-radius);
   pointer-events: none;
   background: color-mix(in srgb, var(--canvas) 72%, transparent);
   color: var(--star);
@@ -1743,7 +1746,7 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
   flex: 0 0 auto;
   height: 20px;
   padding: 0 8px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--badge-radius);
   background: color-mix(in srgb, #3b82f6 14%, var(--canvas));
   color: #2563eb;
   font-size: 0.7rem;
@@ -1763,7 +1766,7 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
   justify-content: center;
   height: 20px;
   padding: 0 7px;
-  border-radius: var(--cover-radius);
+  border-radius: var(--badge-radius);
   pointer-events: none;
   background: color-mix(in srgb, var(--canvas) 72%, transparent);
   color: #2563eb;

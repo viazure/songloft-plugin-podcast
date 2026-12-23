@@ -104,10 +104,13 @@ export function historyIndexCopy(info = {}) {
     // Persistable success must not paint a long banner between actions and the list.
     return { tone: "ok", text: "" };
   }
-  if (info.truncated) {
+  // Older installs may still carry truncated=true from the former
+  // "keep newest N" rule. Those channels keep stored episodes now; episodes
+  // the old rule dropped but the source still lists can be brought back.
+  if (info.truncated && !info.historyIndexed && !info.capped) {
     return {
       tone: "muted",
-      text: `当前保留最近 ${indexed} 集，更早的可点索引历史。`,
+      text: "以前只保留最近一批时去掉的旧集，如果还在源里，可点「索引历史」收回。",
     };
   }
   return { tone: "muted", text: "" };

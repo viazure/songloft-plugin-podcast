@@ -85,8 +85,10 @@ describe("episodePages", () => {
     expect(historyIndexCopy({ status: "running" }).text).toMatch(/正在索引该频道的历史节目/);
     expect(historyIndexCopy({ status: "running" }).text).not.toMatch(/露出/);
     expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe(
-      "当前保留最近 20 集，更早的可点索引历史。"
+      "以前只保留最近一批时去掉的旧集，如果还在源里，可点「索引历史」收回。"
     );
+    // A channel that already ran 索引历史 does not get the old-rule hint.
+    expect(historyIndexCopy({ truncated: true, historyIndexed: true, indexedCount: 20 }).text).toBe("");
     expect(historyIndexCopy({ indexedCount: 20 }).text).toBe("");
   });
 
@@ -114,10 +116,9 @@ describe("waitlist toggle markup", () => {
     expect(html).not.toMatch(/待听列表/);
   });
 
-  it("keeps the settings slider at the auto window, not the history cap", () => {
-    expect(html).toMatch(/id="maxEpisodes"[^>]*max="200"/);
-    expect(html).not.toMatch(/id="maxEpisodes"[^>]*max="2000"/);
-    expect(html).toMatch(/索引历史/);
-    expect(html).toMatch(/可填 1–200/);
+  it("no longer offers the removed keep-newest-N setting", () => {
+    expect(html).not.toMatch(/id="maxEpisodes"/);
+    expect(html).not.toMatch(/btnSaveIndex/);
+    expect(html).not.toMatch(/保留最近多少集/);
   });
 });

@@ -130,7 +130,7 @@ describe("channel dialog narrow layout", () => {
       ""
     );
     expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe(
-      "当前保留最近 20 集，更早的可点索引历史。"
+      "以前只保留最近一批时去掉的旧集，如果还在源里，可点「索引历史」收回。"
     );
     expect(historyIndexCopy({ indexedCount: 20 }).text).toBe("");
     expect(dialogSrc).toMatch(/HISTORY_INDEX_COMPLETE_TOAST/);

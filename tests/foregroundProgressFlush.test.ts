@@ -189,7 +189,7 @@ describe("foreground progress flush (visibility + timer)", () => {
     expect(api.saveProgress).toHaveBeenCalledTimes(1);
   });
 
-  it("does not run the foreground timer while document is hidden", async () => {
+  it("keeps saving progress while the plugin page is hidden", async () => {
     Playback.setPhase("playing", {
       current: {
         songId: 11,
@@ -207,7 +207,7 @@ describe("foreground progress flush (visibility + timer)", () => {
 
     setVisibility("hidden");
     await vi.advanceTimersByTimeAsync(FOREGROUND_FLUSH_INTERVAL_MS * 3);
-    expect(api.saveProgress).not.toHaveBeenCalled();
+    expect(api.saveProgress).toHaveBeenCalled();
   });
 
   it("foreground timer flushes while visible and playing", async () => {

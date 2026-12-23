@@ -308,7 +308,7 @@ describe("starred subscriptions", () => {
     expect(badgeRule).toContain("pointer-events: none");
     expect(badgeRule).toContain("left: 6px");
     expect(badgeRule).toContain("bottom: 6px");
-    expect(badgeRule).toContain("border-radius: var(--cover-radius)");
+    expect(badgeRule).toContain("border-radius: var(--badge-radius)");
     expect(badgeRule).toMatch(/display:\s*inline-flex/);
     const hiddenRule = css.match(/\.sub-card__star-badge\s*\{([^}]*)\}/)?.[1] || "";
     expect(hiddenRule).toContain("display: none");

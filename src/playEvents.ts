@@ -529,10 +529,22 @@ async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
   const prev = await resolveEpisodeIdentity(prevSongId, { remember: true });
   if (!prev) return;
   const prog = await getProgress(prev.feedUrl, prev.guid);
-  const pos = prog ? prog.positionSec : 0;
+  let pos = prog ? prog.positionSec : 0;
   // Prefer episode/song duration — progress.durationSec may be poisoned by the next track.
   // If position already passed a too-short episode duration, keep the longer value.
   const dur = resolveDurationSec(prog?.durationSec, prev.durationSec, pos);
+  // The plugin page may have been in the background, so the last saved position
+  // can be minutes behind. If the time since that save covers the rest of the
+  // episode, treat the previous track as having reached the end. A much longer
+  // gap can be a pause, so do not complete from wall time alone in that case.
+  if (!isNearEnd(pos, dur) && prog && dur && dur > 0 && pos > 0 && prog.manualUncompleted !== true) {
+    const savedAt = Number(prog.updatedAt);
+    const elapsed = Number.isFinite(savedAt) && savedAt > 0 ? (Date.now() - savedAt) / 1000 : 0;
+    const remaining = Math.max(0, dur - pos);
+    if (elapsed > 2 && elapsed + 3 >= remaining && elapsed <= remaining + 45) {
+      pos = Math.min(dur, pos + elapsed);
+    }
+  }
   // Position must actually be near the end — sticky completed alone is not enough.
   if (!isNearEnd(pos, dur)) return;
 

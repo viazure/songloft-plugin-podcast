@@ -6,17 +6,17 @@ import { applyHistorySafetyCap, episodeKey } from "./historyCap";
 import { dedupeSubscriptionList } from "./subscriptionDedupe";
 
 /**
- * Automatic refresh window: settings only adjust this, never the history cap.
- * Default stays below the auto-window ceiling.
+ * Legacy default of the removed "keep newest N" setting. Stored but no longer
+ * read by refresh or storage; kept so the settings shape does not change.
  */
 export const DEFAULT_MAX_EPISODES = 50;
 
-/** Ceiling for the automatic newest-window (settings slider / clamp). */
+/** Legacy ceiling of the removed "keep newest N" setting (clamp only). */
 export const MAX_AUTO_WINDOW = 200;
 
 /**
- * Safety ceiling for an explicit per-channel history index.
- * Not a settings item; the slider must not follow this value.
+ * Safety ceiling for the stored episode index of every channel.
+ * Not a settings item.
  */
 export const MAX_HISTORY_INDEX = 2000;
 
@@ -174,7 +174,14 @@ export interface Subscription {
    * null / absent = not starred; number = when it was last starred (ms).
    */
   starredAt: number | null;
-  /** Episode index (window channels <= MAX_AUTO_WINDOW; deep index <= MAX_HISTORY_INDEX). */
+  /**
+   * True once this channel has merged a full feed under the keep-previous rule.
+   * Absent / false (channels stored before the rule changed) = the next refresh
+   * fetches the feed without conditional headers, then sets this after a
+   * successful merge. A 304 or a failed fetch leaves it unchanged.
+   */
+  retainMerged?: boolean;
+  /** Episode index (<= MAX_HISTORY_INDEX for every channel). */
   episodes: EpisodeSummary[];
 }
 
@@ -1108,22 +1115,21 @@ function normalizeSub(raw: unknown): Subscription | null {
   let historyIndexCapped = o.historyIndexCapped === true;
   let historyEarliestDedupKey = pinKey;
   let historyEarliestConfirmed = pinConfirmed;
-  let episodes: EpisodeSummary[];
+  // Every channel may now hold up to MAX_HISTORY_INDEX rows; only the shared
+  // safety cap applies on read. Never trims back to the old auto window.
+  const capped = applyHistorySafetyCap(rawEpisodes, MAX_HISTORY_INDEX, {
+    key: pinKey,
+    confirmed: pinConfirmed,
+  });
+  const episodes: EpisodeSummary[] = capped.episodes;
+  if (capped.capped) historyIndexCapped = true;
   if (historyIndexed) {
-    const capped = applyHistorySafetyCap(rawEpisodes, MAX_HISTORY_INDEX, {
-      key: pinKey,
-      confirmed: pinConfirmed,
-    });
-    episodes = capped.episodes;
-    if (capped.capped) historyIndexCapped = true;
     if (capped.earliest) {
       historyEarliestDedupKey = episodeKey(capped.earliest);
       historyEarliestConfirmed = capped.earliestKept;
     } else if (capped.capped) {
       historyEarliestConfirmed = false;
     }
-  } else {
-    episodes = rawEpisodes.slice(0, MAX_AUTO_WINDOW);
   }
   return {
     id,
@@ -1179,6 +1185,7 @@ function normalizeSub(raw: unknown): Subscription | null {
       typeof o.starredAt === "number" && Number.isFinite(o.starredAt) && o.starredAt > 0
         ? o.starredAt
         : null,
+    retainMerged: o.retainMerged === true,
     episodes,
   };
 }
