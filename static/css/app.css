@@ -1549,8 +1549,8 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   -webkit-overflow-scrolling: touch;
 }
 .sub-group-chips::-webkit-scrollbar { display: none; }
-/* Group filters are compact rounded-rectangle badges (not full pills),
-   using the shared badge radius (--badge-radius, 4px):
+/* Group filters are compact rounded rectangles (not full pills),
+   using the chip radius (--radius-sm, 8px), not the 4px badge radius:
    24px tall, small text, 8px side padding, no outline. The resting fill is
    kept very light (surface-2) with soft, regular-weight ink so the row reads
    quieter than surface-3; the selected badge uses the plugin purple tint and ink.
@@ -1562,7 +1562,7 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   height: 24px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--badge-radius);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--muted-soft);
   font-size: 0.72rem;
@@ -1737,6 +1737,30 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
   color: color-mix(in srgb, var(--star) 80%, #ffffff);
   box-shadow: 0 0 0 1px color-mix(in srgb, #ffffff 14%, transparent);
 }
+/* Compact list: starred channels get a 20px star badge on the right,
+   before 「常听」 and 「更多」. Large covers keep the bottom-left star badge. */
+.sub-card__star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--badge-radius);
+  background: var(--brand-soft);
+  color: var(--star);
+  pointer-events: none;
+}
+.sub-card__star .ico {
+  width: var(--ico-xs);
+  height: var(--ico-xs);
+}
+.sub-card__star .ico svg {
+  display: block;
+  fill: currentColor;
+  stroke: none;
+}
+.sub-grid.is-large .sub-card__star { display: none; }
 /* 「常听」: backend-driven badge. Compact shows an inline light-blue label on
    the right; large covers reuse the star badge treatment at 20px high. */
 .sub-card__frequent {
@@ -1777,7 +1801,7 @@ html.theme-dark .sub-grid.is-large .sub-card__star-badge {
   line-height: 1;
   white-space: nowrap;
 }
-/* Both badges: star keeps the bottom-left corner, 「常听」sits 4px to its right. */
+/* If both badges were ever painted, star keeps the bottom-left corner and 「常听」sits 4px to its right. Rendering shows only one, and star wins. */
 .sub-grid.is-large .sub-card__star-badge + .sub-card__frequent-badge {
   left: calc(6px + 20px + 4px);
 }

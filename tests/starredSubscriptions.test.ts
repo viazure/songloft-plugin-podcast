@@ -317,6 +317,23 @@ describe("starred subscriptions", () => {
     );
   });
 
+  it("compact list shows a star badge on the right, before 常听", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    expect(js).toContain('class="sub-card__star"');
+    expect(js).toMatch(/starLabel \+\s*\n\s*frequentLabel \+\s*\n\s*more/);
+    const rule = css.match(/\.sub-card__star\s*\{([^}]*)\}/)?.[1] || "";
+    expect(rule).toContain("height: 20px");
+    expect(rule).toContain("width: 20px");
+    expect(rule).toContain("border-radius: var(--badge-radius)");
+    expect(css).toMatch(/\.sub-grid\.is-large \.sub-card__star\s*\{\s*display:\s*none/);
+  });
+
+  it("shows only one of star and 常听, and star wins", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    expect(js).toContain("const isFrequent = s.frequent === true && !isStarred;");
+  });
+
   it("syncSubsLayoutUi refreshes star rail / 所有订阅 when layout flips", () => {
     const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
     const syncIdx = js.indexOf("function syncSubsLayoutUi()");

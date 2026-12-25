@@ -774,13 +774,21 @@ export function renderSubs() {
         : "";
       // 「常听」comes from the backend flag (recent-window start count), never a
       // manual marker. Compact layout shows it inline before「更多」; large
-      // covers show a 20px badge beside the star badge.
-      const isFrequent = s.frequent === true;
+      // covers show a 20px badge at the cover bottom-left.
+      // A channel shows only one of these badges. Star wins over 「常听」.
+      const isFrequent = s.frequent === true && !isStarred;
       const frequentBadge = isFrequent
         ? `<span class="sub-card__frequent-badge" title="常听">常听</span>`
         : "";
       const frequentLabel = isFrequent
         ? `<span class="sub-card__frequent" title="常听">常听</span>`
+        : "";
+      // Compact list marks a starred channel on the right, before 「常听」.
+      // Large covers already show the bottom-left star badge.
+      const starLabel = isStarred
+        ? `<span class="sub-card__star" aria-hidden="true" title="已星标">` +
+          icon("star", 12) +
+          `</span>`
         : "";
       return (
         `<div class="sub-card${selectState.mode ? " select-mode" : ""}${
@@ -795,6 +803,7 @@ export function renderSubs() {
         authorHtml +
         groupHtml +
         `</div>` +
+        starLabel +
         frequentLabel +
         more +
         `</div>`

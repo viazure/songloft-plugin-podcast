@@ -71,7 +71,7 @@ describe("subscription group management UI wiring", () => {
     expect(badgeRule).toContain("height: 24px");
     expect(badgeRule).toContain("padding: 0 8px");
     expect(badgeRule).toContain("border: 0");
-    expect(badgeRule).toContain("border-radius: var(--badge-radius)");
+    expect(badgeRule).toContain("border-radius: var(--radius-sm)");
     expect(badgeRule).toContain("background: var(--surface-2)");
     expect(badgeRule).toContain("color: var(--muted-soft)");
     expect(badgeRule).toContain("font-size: 0.72rem");

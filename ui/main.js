@@ -71,6 +71,7 @@ function applyScrolls(scrolls) {
     const top = Number(scrolls[id]);
     if (el && Number.isFinite(top)) el.scrollTop = top;
   }
+  refreshBackToTopTargets();
 }
 
 function persistUiCache(extra = {}) {
