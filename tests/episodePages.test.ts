@@ -3,7 +3,6 @@ import {
   ADD_ALL_CONFIRM_THRESHOLD,
   DEFAULT_HISTORY_INDEX_LIMIT,
   EPISODE_PAGE_SIZE,
-  HISTORY_INDEX_COMPLETE_TOAST,
   MAX_EPISODE_PAGE,
   REFRESH_UP_TO_DATE_TOAST,
   addAllConfirmCopy,
@@ -50,12 +49,8 @@ describe("episodePages", () => {
 
   it("keeps success quiet in the status strip and reserves urgent copy for capped/running/error", () => {
     const limited = historyIndexCopy({ status: "success", indexedCount: 12, feedAvailableCount: 12 });
-    expect(limited.tone).toBe("ok");
+    expect(limited.tone).toBe("muted");
     expect(limited.text).toBe("");
-    expect(HISTORY_INDEX_COMPLETE_TOAST).toMatch(/已按源里现有节目收录/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).toMatch(/更早的无法找回/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).not.toMatch(/源当前露出/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).not.toMatch(/该 RSS/);
     expect(REFRESH_UP_TO_DATE_TOAST).toBe("已是最新");
     const capped = historyIndexCopy({
       status: "success",
@@ -81,14 +76,21 @@ describe("episodePages", () => {
     });
     expect(unconfirmed.text).toMatch(/未能确认第一期/);
     expect(unconfirmed.text).toMatch(/Ep 2300/);
-    expect(historyIndexCopy({ status: "error", error: "网络错误" }).text).toMatch(/网络错误/);
-    expect(historyIndexCopy({ status: "running" }).text).toMatch(/正在索引该频道的历史节目/);
-    expect(historyIndexCopy({ status: "running" }).text).not.toMatch(/露出/);
-    expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe(
-      "以前只保留最近一批时去掉的旧集，如果还在源里，可点「索引历史」收回。"
-    );
-    // A channel that already ran 索引历史 does not get the old-rule hint.
-    expect(historyIndexCopy({ truncated: true, historyIndexed: true, indexedCount: 20 }).text).toBe("");
+    // Running / error states belonged to the removed history-index action.
+    expect(historyIndexCopy({ status: "error", error: "网络错误" }).text).toBe("");
+    expect(historyIndexCopy({ status: "running" }).text).toBe("");
+    expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe("");
+    // A capped channel shows the cap notice even if it never ran a manual index.
+    expect(
+      historyIndexCopy({
+        status: "idle",
+        indexedCount: 2000,
+        feedAvailableCount: 2300,
+        capped: true,
+        cap: 2000,
+        earliestConfirmed: true,
+      }).text
+    ).toMatch(/本地安全上限 2000/);
     expect(historyIndexCopy({ indexedCount: 20 }).text).toBe("");
   });
 

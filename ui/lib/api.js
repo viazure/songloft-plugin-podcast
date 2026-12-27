@@ -83,7 +83,6 @@ export const api = {
       : last;
   },
   refreshOne: (id) => post(`/api/subscriptions/${enc(id)}/refresh`, {}),
-  indexHistory: (id) => post(`/api/subscriptions/${enc(id)}/index-history`, {}),
   refreshAll: () => post("/api/refresh", {}),
   deleteSubscription: (id) => del(`/api/subscriptions/${enc(id)}`),
   batchDeleteSubscriptions: (ids) =>

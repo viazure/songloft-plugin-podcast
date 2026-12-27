@@ -745,12 +745,6 @@ export function renderSubs() {
                 attrs: `data-idx="${idx}"`,
               },
               {
-                key: "index-history",
-                label: "索引历史",
-                iconName: "history",
-                attrs: `data-idx="${idx}"`,
-              },
-              {
                 key: "copy-url",
                 label: "复制源地址",
                 iconName: "copy",
@@ -916,27 +910,6 @@ export function renderSubs() {
               return;
             }
             notify(humanizeRefreshFailure(e), "err");
-          }
-        } else if (act === "index-history") {
-          btn.disabled = true;
-          try {
-            notify("正在索引该频道的历史节目…", "muted");
-            const r = await api.indexHistory(sub.id);
-            if (r && r.alreadyRunning) {
-              notify("该频道正在索引，请稍候", "warn");
-              return;
-            }
-            if (!r || !r.ok) {
-              notify((r && (r.error || r.historyIndexError)) || "索引失败", "err");
-              return;
-            }
-            notify("已按源里现有节目收录，更早的无法找回。", "ok");
-            await reloadSubs();
-            renderSubs();
-          } catch (e) {
-            notify(String(e), "err");
-          } finally {
-            btn.disabled = false;
           }
         } else if (act === "star" || act === "unstar") {
           const starred = act === "star";

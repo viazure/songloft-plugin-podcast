@@ -46,7 +46,6 @@ import { bindSkipEditor, renderSkipEditor, skipSummary } from "../lib/skipEditor
 import {
   DEFAULT_HISTORY_INDEX_LIMIT,
   EPISODE_PAGE_SIZE,
-  HISTORY_INDEX_COMPLETE_TOAST,
   REFRESH_UP_TO_DATE_TOAST,
   addAllConfirmCopy,
   historyIndexCopy,
@@ -78,9 +77,6 @@ function emptyChannelState(subId = "") {
     done: false,
     total: 0,
     truncated: false,
-    historyIndexed: false,
-    historyIndexStatus: "idle",
-    historyIndexError: null,
     feedEpisodeCount: 0,
     capped: false,
     earliestConfirmed: false,
@@ -157,15 +153,10 @@ function pagerText() {
 
 function paintIndexStatus(body) {
   const el = body.querySelector("#channelIndexStatus");
-  const btn = body.querySelector("#channelIndexHistory");
   if (!el) return;
   const copy = historyIndexCopy({
-    status: state.historyIndexStatus,
-    error: state.historyIndexError,
     indexedCount: state.total,
     feedAvailableCount: state.feedEpisodeCount,
-    truncated: state.truncated,
-    historyIndexed: state.historyIndexed,
     capped: state.capped,
     cap: state.historyIndexLimit || DEFAULT_HISTORY_INDEX_LIMIT,
     earliestConfirmed: state.earliestConfirmed,
@@ -175,13 +166,6 @@ function paintIndexStatus(body) {
   el.className = "channel-index-status muted" + (copy.tone ? " is-" + copy.tone : "");
   el.textContent = copy.text;
   paintFootVisibility(body);
-  if (btn) {
-    const running = state.historyIndexStatus === "running";
-    btn.disabled = running;
-    btn.setAttribute("aria-busy", running ? "true" : "false");
-    const label = btn.querySelector("[data-index-label]");
-    if (label) label.textContent = running ? "正在索引…" : state.historyIndexStatus === "error" ? "重试索引历史" : "索引历史";
-  }
 }
 
 function paintFootVisibility(body) {
@@ -439,9 +423,6 @@ function applyEpisodePayload(data, subId) {
   rememberListProgress(state.episodes);
   state.total = Number(data.total != null ? data.total : state.episodes.length) || state.episodes.length;
   state.truncated = !!data.truncated;
-  state.historyIndexed = !!data.historyIndexed;
-  state.historyIndexStatus = data.historyIndexStatus || "idle";
-  state.historyIndexError = data.historyIndexError || null;
   state.feedEpisodeCount = Number(data.feedEpisodeCount) || state.total;
   state.capped = !!data.capped;
   state.earliestConfirmed = !!data.earliestConfirmed;
@@ -517,7 +498,7 @@ async function loadEpisodes(body, subId, opts = {}) {
   state.done = false;
   list.innerHTML = "";
   if (!state.episodes.length) {
-    list.innerHTML = '<div class="empty">该订阅还没有剧集索引。点「刷新」或「索引历史」重新拉取。</div>';
+    list.innerHTML = '<div class="empty">该订阅还没有剧集。点「刷新」重新拉取。</div>';
     state.busy = false;
     state.done = true;
     paintPager(body);
@@ -580,19 +561,17 @@ export async function openChannelDialog(subId) {
     `<div class="channel-dialog__skip-mount" id="channelSkipMount"></div>` +
     `</details>` +
     `<div class="channel-dialog__actions">` +
-    `<button type="button" class="chip-btn" id="channelRefresh" title="刷新该频道最近节目的自动索引">` +
+    `<button type="button" class="chip-btn" id="channelRefresh" title="刷新该频道的节目">` +
     `<span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>刷新</span></button>` +
-    `<button type="button" class="chip-btn" id="channelIndexHistory" title="根据该频道源中现有条目补建历史索引，不会找回源里没有的节目">` +
-    `<span data-icon="history" data-size="14"></span><span data-index-label>索引历史</span></button>` +
     `<button type="button" class="chip-btn" id="channelAddAll" title="将当前已索引剧集全部追加到「播客」列表末尾">` +
     `<span data-icon="listPlus" data-size="14"></span><span>全部加入</span></button>` +
     `</div>` +
     `</div>` +
     `<div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div>` +
+    `<div class="channel-index-status muted" id="channelIndexStatus" hidden></div>` +
     `<div class="ep-list channel-dialog__list" id="channelEpList"></div>` +
     `<div class="channel-dialog__foot" hidden>` +
     `<div class="ep-batch-status muted" id="epBatchStatus" hidden></div>` +
-    `<div class="channel-index-status muted" id="channelIndexStatus" hidden></div>` +
     `<button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>加载更多</button>` +
     `</div>`;
 
@@ -734,51 +713,6 @@ export async function openChannelDialog(subId) {
       }
       notify(humanizeRefreshFailure(e), "err");
       await loadEpisodes(body, subId, { preserve: true });
-    }
-  });
-
-  body.querySelector("#channelIndexHistory").addEventListener("click", async () => {
-    state.historyIndexStatus = "running";
-    state.historyIndexError = null;
-    paintIndexStatus(body);
-    notify("正在索引该频道的历史节目…", "muted");
-    try {
-      const r = await api.indexHistory(subId);
-      if (r && r.alreadyRunning) {
-        state.historyIndexStatus = "running";
-        notify("该频道正在索引，请稍候", "warn");
-        paintIndexStatus(body);
-        return;
-      }
-      if (!r || !r.ok) {
-        state.historyIndexStatus = "error";
-        state.historyIndexError = (r && (r.error || r.historyIndexError)) || "索引失败";
-        paintIndexStatus(body);
-        notify(state.historyIndexError, "err");
-        return;
-      }
-      state.historyIndexStatus = "success";
-      state.feedEpisodeCount = Number(r.feedAvailableCount) || 0;
-      state.capped = !!r.capped;
-      state.truncated = !!r.truncated;
-      state.earliestConfirmed = !!r.earliestConfirmed;
-      state.historyIndexLimit = Number(r.cap || r.historyIndexLimit) || DEFAULT_HISTORY_INDEX_LIMIT;
-      const copy = historyIndexCopy({
-        status: "success",
-        indexedCount: r.indexedCount,
-        feedAvailableCount: r.feedAvailableCount,
-        capped: r.capped,
-        cap: state.historyIndexLimit,
-        earliestConfirmed: state.earliestConfirmed,
-        earliestKept: state.earliestConfirmed,
-      });
-      notify(copy.text || HISTORY_INDEX_COMPLETE_TOAST, copy.text ? "ok" : "muted");
-      await loadEpisodes(body, subId, { preserve: true });
-    } catch (e) {
-      state.historyIndexStatus = "error";
-      state.historyIndexError = String(e);
-      paintIndexStatus(body);
-      notify(String(e), "err");
     }
   });
 

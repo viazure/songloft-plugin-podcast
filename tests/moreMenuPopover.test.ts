@@ -334,4 +334,64 @@ describe("more-menu popover alignment", () => {
     again.togglePopover(leftDom.wrap);
     expect(leftDom.menu.classList.contains("more-menu--start")).toBe(false);
   });
+
+  it("flips the mobile queue row menu up when opening downward would cross the viewport bottom", async () => {
+    // Phone「播客」sheet, 3 rows, menu on the second row.
+    // Inside #queueList the space below the trigger is slightly larger than the
+    // space above, so the list-based check keeps the menu downward. The sheet
+    // bottom is the viewport bottom, and the downward menu would lose「移出列表」.
+    // The fixed menu is not clipped by the list, so it can open upward over the
+    // sheet header and still show all five items.
+    const menuHeight = 200;
+    const innerHeight = 813;
+    const rect = { left: 442, right: 474, top: 621, bottom: 653 };
+    const clip = { left: 16, right: 484, top: 485, bottom: 797, overflow: "auto" };
+    const fixedCb = { left: 0, right: 500, top: 417, bottom: 813 };
+    const need = menuHeight + 12;
+    const spaceBelow = clip.bottom - rect.bottom;
+    const spaceAbove = rect.top - clip.top;
+    expect(spaceBelow).toBeLessThan(need);
+    expect(spaceAbove).toBeLessThan(spaceBelow);
+    expect(rect.bottom + 6 + menuHeight).toBeGreaterThan(innerHeight);
+    expect(rect.top - 6 - menuHeight).toBeGreaterThanOrEqual(0);
+    const { wrap, menu } = installPopoverDom({ rect, menuHeight, innerHeight, clip, fixedCb });
+    const { togglePopover } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    expect(menu.classList.contains("more-menu--up")).toBe(true);
+    const top = parseFloat(menu.style.top) + fixedCb.top;
+    expect(top).toBe(rect.top - 6 - menuHeight);
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top + menuHeight).toBeLessThanOrEqual(innerHeight);
+  });
+
+  it("shifts a menu back into the viewport when neither side fits, and scrolls only if it is taller than the viewport", async () => {
+    const menuHeight = 200;
+    const innerHeight = 360;
+    // Trigger near the bottom: downward crosses the viewport, upward crosses the top.
+    const rect = { left: 300, right: 332, top: 150, bottom: 190 };
+    const { wrap, menu } = installPopoverDom({ rect, menuHeight, innerHeight });
+    expect(rect.bottom + 6 + menuHeight).toBeGreaterThan(innerHeight);
+    expect(rect.top - 6 - menuHeight).toBeLessThan(0);
+    const { togglePopover } = await import("../ui/lib/modal.js");
+    togglePopover(wrap);
+    const top = parseFloat(menu.style.top);
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top + menuHeight).toBeLessThanOrEqual(innerHeight);
+    expect(menu.style.maxHeight).toBe("");
+
+    vi.resetModules();
+    const tall = installPopoverDom({
+      rect: { left: 300, right: 332, top: 40, bottom: 72 },
+      menuHeight: 500,
+      innerHeight: 360,
+    });
+    const again = await import("../ui/lib/modal.js");
+    again.togglePopover(tall.wrap);
+    expect(tall.menu.style.top).toBe("0px");
+    expect(tall.menu.style.maxHeight).toBe("360px");
+    expect(tall.menu.style.overflowY).toBe("auto");
+    again.togglePopover(tall.wrap);
+    expect(tall.menu.style.maxHeight).toBe("");
+    expect(tall.menu.style.overflowY).toBe("");
+  });
 });

@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  HISTORY_INDEX_COMPLETE_TOAST,
   REFRESH_UP_TO_DATE_TOAST,
   historyIndexCopy,
 } from "../ui/lib/episodePages.js";
@@ -40,7 +39,10 @@ describe("channel dialog narrow layout", () => {
       /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?\.channel-dialog\s*\{[^}]*height:\s*100%/s
     );
     expect(dialogSrc).toMatch(/channelRefresh/);
-    expect(dialogSrc).toMatch(/索引历史/);
+    expect(dialogSrc).not.toMatch(/索引历史/);
+    expect(dialogSrc).not.toMatch(/channelIndexHistory/);
+    expect(dialogSrc).toMatch(/title="刷新该频道的节目"/);
+    expect(dialogSrc).toMatch(/该订阅还没有剧集。点「刷新」重新拉取。/);
     expect(dialogSrc).toMatch(/全部加入/);
   });
 
@@ -129,22 +131,24 @@ describe("channel dialog narrow layout", () => {
     expect(historyIndexCopy({ status: "success", indexedCount: 20, feedAvailableCount: 20 }).text).toBe(
       ""
     );
-    expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe(
-      "以前只保留最近一批时去掉的旧集，如果还在源里，可点「索引历史」收回。"
-    );
+    expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe("");
     expect(historyIndexCopy({ indexedCount: 20 }).text).toBe("");
-    expect(dialogSrc).toMatch(/HISTORY_INDEX_COMPLETE_TOAST/);
+    expect(dialogSrc).not.toMatch(/HISTORY_INDEX_COMPLETE_TOAST/);
     expect(dialogSrc).toMatch(/REFRESH_UP_TO_DATE_TOAST/);
     expect(dialogSrc).not.toMatch(/SOURCE_SCOPE_HINT/);
     expect(dialogSrc).not.toMatch(/channelSourceHint/);
     expect(dialogSrc).toMatch(/paintFootVisibility/);
     expect(dialogSrc).toMatch(
-      /id="channelEpList"[\s\S]{0,500}id="channelIndexStatus"/
+      /id="channelIndexStatus"[\s\S]{0,200}id="channelEpList"/
     );
-    expect(dialogSrc).toMatch(/channel-dialog__foot[\s\S]*channelIndexStatus/);
+    const footAt = dialogSrc.indexOf('class="channel-dialog__foot"');
+    const statusAt = dialogSrc.indexOf('id="channelIndexStatus"');
+    const listAt = dialogSrc.indexOf('id="channelEpList"');
+    expect(statusAt).toBeGreaterThan(-1);
+    expect(statusAt).toBeLessThan(listAt);
+    expect(statusAt).toBeLessThan(footAt);
     expect(dialogSrc).not.toMatch(/源当前露出的已全部收录/);
     expect(dialogSrc).not.toMatch(/仅含源中现有节目/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).toBe("已按源里现有节目收录，更早的无法找回。");
     expect(REFRESH_UP_TO_DATE_TOAST).toBe("已是最新");
   });
 });

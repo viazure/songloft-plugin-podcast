@@ -12,7 +12,7 @@ describe("subscription directory cards", () => {
     expect(subs).toMatch(/sub-card__author/);
     expect(subs).toMatch(/moreMenuHtml\(/);
     expect(subs).toMatch(/设置分组/);
-    expect(subs).toMatch(/索引历史/);
+    expect(subs).not.toMatch(/索引历史/);
     expect(subs).toMatch(/复制源地址/);
     expect(subs).toMatch(/取消订阅/);
     expect(subs).not.toMatch(/data-sub-act="eps"/);

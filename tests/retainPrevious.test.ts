@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   addSubscription,
-  indexSubscriptionHistory,
   refreshSubscription,
   updateSubscriptionUrl,
 } from "../src/refresh";
@@ -204,7 +203,7 @@ describe("refresh keeps previously stored episodes", () => {
     expect(subs[0].historyIndexed).toBe(false);
   });
 
-  it("a channel that ran 索引历史 does not lose episodes after upgrade", async () => {
+  it("a channel that previously indexed history does not lose episodes after upgrade", async () => {
     const sub = await seedChannel(range(1, 300), {
       historyIndexed: true,
       historyIndexStatus: "success",
@@ -329,15 +328,6 @@ describe("upgrade mark: one unconditional refresh per old channel", () => {
     const subs = await loadSubscriptions();
     expect(subs[0].retainMerged).toBe(false);
     expect(subs[0].episodes).toHaveLength(50);
-  });
-
-  it("索引历史 also marks the channel as merged", async () => {
-    const sub = await seedChannel(range(61, 110));
-    const r = await indexSubscriptionHistory(sub.id, { fetchImpl: fetchFeed(range(1, 110)) });
-    expect(r.ok).toBe(true);
-    const subs = await loadSubscriptions();
-    expect(subs[0].retainMerged).toBe(true);
-    expect(subs[0].episodes).toHaveLength(110);
   });
 
   it("does not request anything at load time", async () => {

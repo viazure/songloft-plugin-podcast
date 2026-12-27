@@ -4,7 +4,6 @@ import {
   addSubscription,
   deleteSubscription,
   deleteSubscriptions,
-  indexSubscriptionHistory,
   startManualRefreshOne,
   startManualRefreshAll,
   getRefreshJobSnapshot,
@@ -833,40 +832,6 @@ router.post("/api/subscriptions/batch-star", async (req) => {
   if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 400);
   return jsonResponse({ ok: true, updatedCount: result.updated, starred: body.starred === true });
 });
-router.post("/api/subscriptions/:id/index-history", async (_req, params) => {
-  const id = params.id || "";
-  const result = await indexSubscriptionHistory(id, {});
-  if (!result.ok) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: result.reason,
-        alreadyRunning: !!result.alreadyRunning,
-        subscription: result.subscription ? publicSubscription(result.subscription) : undefined,
-        indexedCount: result.subscription ? result.subscription.episodeCount : 0,
-        feedAvailableCount: result.subscription ? result.subscription.feedEpisodeCount : 0,
-        historyIndexStatus: result.subscription ? result.subscription.historyIndexStatus : "error",
-        historyIndexError: result.reason,
-      },
-      result.alreadyRunning ? 409 : result.reason === "订阅不存在" ? 404 : 400
-    );
-  }
-  return jsonResponse({
-    ok: true,
-    subscription: publicSubscription(result.subscription),
-    indexedCount: result.indexedCount,
-    feedAvailableCount: result.feedAvailableCount,
-    truncated: result.truncated,
-    capped: result.capped,
-    sourceLimited: result.sourceLimited,
-    skippedNonAudio: result.skippedNonAudio,
-    historyIndexStatus: result.subscription.historyIndexStatus,
-    earliestConfirmed: result.earliestConfirmed,
-    cap: result.cap,
-    historyIndexLimit: result.cap,
-  });
-});
-
 router.post("/api/subscriptions/:id/refresh", async (_req, params) => {
   // Return immediately so progress / history / episodes GETs are not stuck behind a
   // long RSS pass when the host serializes plugin HTTP. Clients poll refreshBusy.
