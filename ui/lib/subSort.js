@@ -7,8 +7,8 @@ export const SUB_SORT_FREQUENT = "frequent";
 
 export const SUB_SORT_OPTIONS = [
   { key: SUB_SORT_CUSTOM, label: "自定义顺序" },
-  { key: SUB_SORT_NAME, label: "按名称" },
   { key: SUB_SORT_ADDED, label: "按添加时间" },
+  { key: SUB_SORT_NAME, label: "按名称" },
   { key: SUB_SORT_FREQUENT, label: "按常听" },
 ];
 

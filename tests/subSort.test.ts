@@ -112,8 +112,8 @@ describe("subscription display sorting", () => {
   it("offers「按常听」and keeps the frequent mode through normalization", () => {
     expect(SUB_SORT_OPTIONS.map((o) => o.label)).toEqual([
       "自定义顺序",
-      "按名称",
       "按添加时间",
+      "按名称",
       "按常听",
     ]);
     expect(normalizeSubsSort(SUB_SORT_FREQUENT)).toBe("frequent");
