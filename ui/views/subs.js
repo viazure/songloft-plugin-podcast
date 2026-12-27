@@ -61,7 +61,7 @@ let subQuery = "";
 let subGroupFilter = "";
 /** compact | large — mirrored from settings. */
 let subsLayout = "compact";
-/** custom | name | added — display-only; custom keeps the saved order. */
+/** custom | name | added | frequent — display-only; custom keeps the saved order. */
 let subsSort = "custom";
 /** Sort icon toggles drag handles on only while this is true. */
 let subsSorting = false;
@@ -98,8 +98,8 @@ function syncSubsSortUi() {
   const menu = $("subsSortMenu");
   if (!btn) return;
   const current = normalizeSubsSort(subsSort);
-  const label =
-    current === SUB_SORT_NAME ? "按名称" : current === SUB_SORT_ADDED ? "按添加时间" : "自定义顺序";
+  const currentOption = SUB_SORT_OPTIONS.find((opt) => opt.key === current);
+  const label = currentOption ? currentOption.label : "自定义顺序";
   btn.title = subsSorting ? `排序：${label}（拖动手柄已显示）` : `排序：${label}`;
   btn.setAttribute("aria-label", btn.title);
   btn.classList.toggle("is-on", subsSorting);
@@ -1091,12 +1091,17 @@ function bindSubDrag(box, list) {
             // the same subscription instead of dropping the badge.
             const merged = r.subscriptions.map((next) => {
               if (!next || typeof next !== "object") return next;
-              if (Object.prototype.hasOwnProperty.call(next, "frequent")) return next;
               const previous = byId.get(next.id);
-              if (!previous || !Object.prototype.hasOwnProperty.call(previous, "frequent")) {
-                return next;
+              if (!previous) return next;
+              // Older hosts may omit「常听」or the recent start count used by
+              //「按常听」; keep the in-memory values for the same subscription.
+              let kept = next;
+              for (const key of ["frequent", "recentStartCount"]) {
+                if (Object.prototype.hasOwnProperty.call(kept, key)) continue;
+                if (!Object.prototype.hasOwnProperty.call(previous, key)) continue;
+                kept = { ...kept, [key]: previous[key] };
               }
-              return { ...next, frequent: previous.frequent };
+              return kept;
             });
             patch({ subs: merged });
           }

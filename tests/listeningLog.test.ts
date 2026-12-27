@@ -757,4 +757,60 @@ describe("listening / favorites export routes", () => {
       res.json.subscriptions.find((s: { url: string }) => s.url === otherUrl).frequent
     ).toBe(false);
   });
+
+  it("returns recent 30-day start counts on GET /api/subscriptions and reorder", async () => {
+    const now = Date.now();
+    const a = "https://a.example/feed.xml";
+    const b = "https://b.example/feed.xml";
+    const c = "https://c.example/feed.xml";
+    // A: 2 recent starts (below the「常听」threshold, still counted) + 3 old starts.
+    for (let i = 0; i < 2; i++) {
+      await appendListeningEvent({ feedUrl: a, guid: "a" + i, event: "start", ts: now - i * 1000 });
+    }
+    for (let i = 0; i < 3; i++) {
+      await appendListeningEvent({
+        feedUrl: a,
+        guid: "old" + i,
+        event: "start",
+        ts: now - FREQUENT_WINDOW_MS - (i + 1) * 86400 * 1000,
+      });
+    }
+    // B: 4 starts, recorded with http/www variants that normalise to the same feed.
+    const variants = [
+      "http://b.example/feed.xml",
+      "https://www.b.example/feed.xml",
+      b,
+      "https://b.example/feed.xml/",
+    ];
+    for (const [i, url] of variants.entries()) {
+      await appendListeningEvent({ feedUrl: url, guid: "b" + i, event: "start", ts: now - i * 1000 });
+    }
+    // Finish / leave events are not starts.
+    await appendListeningEvent({ feedUrl: b, guid: "bf", event: "finish", ts: now, listenedSec: 30 });
+    await appendListeningEvent({ feedUrl: b, guid: "bl", event: "leave", ts: now, listenedSec: 30 });
+
+    await saveSubscriptions([
+      subscriptionRow("s1", a),
+      subscriptionRow("s2", b),
+      subscriptionRow("s3", c),
+    ]);
+
+    const counts = (json: { subscriptions: { id: string; recentStartCount: number }[] }) =>
+      Object.fromEntries(json.subscriptions.map((s) => [s.id, s.recentStartCount]));
+
+    const subs = parseResponse(await handleHTTP(getReq("/api/subscriptions"))).json;
+    expect(counts(subs)).toEqual({ s1: 2, s2: 4, s3: 0 });
+    // The「常听」flag itself is unchanged: 2 starts is not frequent, 4 is.
+    expect(subs.subscriptions.map((s: { frequent: boolean }) => s.frequent)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+
+    const reordered = parseResponse(
+      await handleHTTP(postReq("/api/subscriptions/reorder", { ids: ["s3", "s2", "s1"] }))
+    ).json;
+    expect(reordered.subscriptions.map((s: { id: string }) => s.id)).toEqual(["s3", "s2", "s1"]);
+    expect(counts(reordered)).toEqual({ s3: 0, s2: 4, s1: 2 });
+  });
 });

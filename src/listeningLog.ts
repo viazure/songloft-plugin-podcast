@@ -779,6 +779,11 @@ export interface ListeningStats {
   byDay: ListeningDayStats[];
   byChannel: ListeningChannelStats[];
   frequentFeedUrls: string[];
+  /**
+   * Start count inside FREQUENT_WINDOW_MS per normalized feed URL, including
+   * channels below FREQUENT_MIN_STARTS. Used by the「按常听」display sort.
+   */
+  recentStartCounts: Record<string, number>;
 }
 
 function pad2(n: number): string {
@@ -876,6 +881,8 @@ export function aggregateListeningStats(
       return a[0].localeCompare(b[0]);
     })
     .map(([url]) => url);
+  const recentStartCounts: Record<string, number> = {};
+  for (const [url, v] of frequentCounts.entries()) recentStartCounts[url] = v.count;
 
   return {
     totalListenedSec,
@@ -884,6 +891,7 @@ export function aggregateListeningStats(
     byDay,
     byChannel,
     frequentFeedUrls,
+    recentStartCounts,
   };
 }
 

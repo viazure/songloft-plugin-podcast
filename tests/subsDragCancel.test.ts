@@ -233,14 +233,15 @@ describe("subscription drag pointercancel", () => {
   });
 });
 
-describe("subscription reorder keeps frequent", () => {
+describe("subscription reorder keeps frequent and recent start counts", () => {
   it("reuses the in-memory frequent flag when a returned row omits it", () => {
     const reorderBlock = between(
       subs,
       "const r = await api.reorderSubscriptions(nextOrder)",
       "patch({ subs: merged });"
     );
-    expect(reorderBlock).toContain('hasOwnProperty.call(next, "frequent")');
-    expect(reorderBlock).toContain("frequent: previous.frequent");
+    expect(reorderBlock).toContain('for (const key of ["frequent", "recentStartCount"])');
+    expect(reorderBlock).toContain("hasOwnProperty.call(kept, key)");
+    expect(reorderBlock).toContain("kept = { ...kept, [key]: previous[key] };");
   });
 });

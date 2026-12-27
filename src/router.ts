@@ -442,7 +442,7 @@ router.post("/api/settings", async (req) => {
     removeFinishedFromQueue?: boolean;
     speakerResumeFromProgress?: boolean;
     subsLayout?: "compact" | "large";
-    subsSort?: "custom" | "name" | "added";
+    subsSort?: "custom" | "name" | "added" | "frequent";
     listCardBorders?: boolean;
     showChapters?: boolean;
     /** Legacy name kept for an already-open page during the rename. */
@@ -464,7 +464,12 @@ router.post("/api/settings", async (req) => {
   if (body.subsLayout === "compact" || body.subsLayout === "large") {
     patch.subsLayout = body.subsLayout;
   }
-  if (body.subsSort === "custom" || body.subsSort === "name" || body.subsSort === "added") {
+  if (
+    body.subsSort === "custom" ||
+    body.subsSort === "name" ||
+    body.subsSort === "added" ||
+    body.subsSort === "frequent"
+  ) {
     patch.subsSort = body.subsSort;
   }
   if (typeof body.listCardBorders === "boolean") {
@@ -513,6 +518,13 @@ router.post("/api/settings", async (req) => {
   });
 });
 
+/** Starts in the「常听」window for one subscription, keyed like the frequent flag. */
+function recentStartCountOf(counts: Record<string, number>, url: string): number {
+  const key = normalizeFeedUrl(url) || url;
+  const n = counts ? counts[key] : 0;
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 router.get("/api/subscriptions", async () => {
   const list = await loadSubscriptionsDeduped();
   const stats = aggregateListeningStats(await loadListeningLog());
@@ -525,6 +537,7 @@ router.get("/api/subscriptions", async () => {
     subscriptions: list.map((sub) => ({
       ...publicSubscription(sub),
       frequent: frequent.has(normalizeFeedUrl(sub.url) || sub.url),
+      recentStartCount: recentStartCountOf(stats.recentStartCounts, sub.url),
     })),
   });
 });
@@ -777,6 +790,7 @@ router.post("/api/subscriptions/reorder", async (req) => {
     subscriptions: result.subscriptions.map((sub) => ({
       ...publicSubscription(sub),
       frequent: frequent.has(normalizeFeedUrl(sub.url) || sub.url),
+      recentStartCount: recentStartCountOf(stats.recentStartCounts, sub.url),
     })),
   });
 });

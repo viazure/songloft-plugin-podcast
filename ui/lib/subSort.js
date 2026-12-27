@@ -3,15 +3,19 @@
 export const SUB_SORT_CUSTOM = "custom";
 export const SUB_SORT_NAME = "name";
 export const SUB_SORT_ADDED = "added";
+export const SUB_SORT_FREQUENT = "frequent";
 
 export const SUB_SORT_OPTIONS = [
   { key: SUB_SORT_CUSTOM, label: "自定义顺序" },
   { key: SUB_SORT_NAME, label: "按名称" },
   { key: SUB_SORT_ADDED, label: "按添加时间" },
+  { key: SUB_SORT_FREQUENT, label: "按常听" },
 ];
 
 export function normalizeSubsSort(raw) {
-  return raw === SUB_SORT_NAME || raw === SUB_SORT_ADDED ? raw : SUB_SORT_CUSTOM;
+  return raw === SUB_SORT_NAME || raw === SUB_SORT_ADDED || raw === SUB_SORT_FREQUENT
+    ? raw
+    : SUB_SORT_CUSTOM;
 }
 
 const collator =
@@ -26,6 +30,12 @@ function compareName(a, b) {
   return left.localeCompare(right);
 }
 
+/** Starts in the last 30 days, as delivered on each subscription row. */
+function recentStartCount(sub) {
+  const n = Number(sub && sub.recentStartCount);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function createdAt(sub) {
   const n = Number(sub && sub.createdAt);
   return Number.isFinite(n) ? n : 0;
@@ -33,7 +43,7 @@ function createdAt(sub) {
 
 /**
  * @param {any[]} list subscriptions in custom/saved order
- * @param {string} mode custom | name | added
+ * @param {string} mode custom | name | added | frequent
  * @returns {any[]} a new array; never mutates the input
  */
 export function sortSubscriptions(list, mode) {
@@ -44,6 +54,16 @@ export function sortSubscriptions(list, mode) {
   }
   if (sort === SUB_SORT_ADDED) {
     return items.sort((a, b) => createdAt(b) - createdAt(a) || compareName(a, b));
+  }
+  if (sort === SUB_SORT_FREQUENT) {
+    // More recent starts first; equal counts keep the saved custom order.
+    return items
+      .map((item, index) => ({ item, index }))
+      .sort(
+        (a, b) =>
+          recentStartCount(b.item) - recentStartCount(a.item) || a.index - b.index
+      )
+      .map((entry) => entry.item);
   }
   return items;
 }

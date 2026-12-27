@@ -5,8 +5,13 @@ import {
   sortSubscriptions,
   SUB_SORT_ADDED,
   SUB_SORT_CUSTOM,
+  SUB_SORT_FREQUENT,
   SUB_SORT_NAME,
+  SUB_SORT_OPTIONS,
 } from "../ui/lib/subSort.js";
+import { filterSubsByGroup, starredSubs } from "../ui/lib/subGroups.js";
+import { handleHTTP } from "../src/router";
+import type { HTTPRequest } from "@songloft/plugin-sdk";
 import {
   __resetStorageLocksForTests,
   defaultHistoryIndexFields,
@@ -102,6 +107,54 @@ describe("subscription display sorting", () => {
       "y",
       "w",
     ]);
+  });
+
+  it("offers「按常听」and keeps the frequent mode through normalization", () => {
+    expect(SUB_SORT_OPTIONS.map((o) => o.label)).toEqual([
+      "自定义顺序",
+      "按名称",
+      "按添加时间",
+      "按常听",
+    ]);
+    expect(normalizeSubsSort(SUB_SORT_FREQUENT)).toBe("frequent");
+  });
+
+  it("sorts by recent start count, most first, and keeps custom order on ties", () => {
+    const rows = [
+      { id: "b", recentStartCount: 1 },
+      { id: "a", recentStartCount: 5 },
+      { id: "c", recentStartCount: 1 },
+      { id: "d" },
+      { id: "e", recentStartCount: 5 },
+      { id: "f", recentStartCount: 0 },
+    ];
+    const before = rows.map((r) => r.id);
+    const sorted = sortSubscriptions(rows, SUB_SORT_FREQUENT);
+    expect(sorted.map((r) => r.id)).toEqual(["a", "e", "b", "c", "d", "f"]);
+    expect(rows.map((r) => r.id)).toEqual(before);
+    // Switching back to custom shows the saved order again.
+    expect(sortSubscriptions(rows, SUB_SORT_CUSTOM).map((r) => r.id)).toEqual(before);
+  });
+
+  it("applies the frequent sort inside a group filter", () => {
+    const rows = [
+      { id: "b", group: "科技", recentStartCount: 1 },
+      { id: "a", group: "商业", recentStartCount: 9 },
+      { id: "c", group: "科技", recentStartCount: 4 },
+      { id: "d", group: "科技", recentStartCount: 1 },
+    ];
+    const grouped = sortSubscriptions(filterSubsByGroup(rows, "科技"), SUB_SORT_FREQUENT);
+    expect(grouped.map((r) => r.id)).toEqual(["c", "b", "d"]);
+  });
+
+  it("leaves the starred rail ordered by star time regardless of start counts", () => {
+    const rows = [
+      { id: "a", starredAt: 10, recentStartCount: 1 },
+      { id: "b", starredAt: 30, recentStartCount: 0 },
+      { id: "c", starredAt: 20, recentStartCount: 7 },
+    ];
+    sortSubscriptions(rows, SUB_SORT_FREQUENT);
+    expect(starredSubs(rows).map((r) => r.id)).toEqual(["b", "c", "a"]);
   });
 
   it("treats non-array input as an empty list", () => {
@@ -209,5 +262,43 @@ describe("store subscription order", () => {
     const bag = installStorage();
     bag["plugin_settings"] = { subsSort: "bogus" };
     expect((await loadSettings()).subsSort).toBe("custom");
+  });
+});
+
+function settingsReq(method: string, body?: unknown): HTTPRequest {
+  return {
+    method,
+    path: "/api/settings",
+    headers: {},
+    body: body === undefined ? undefined : JSON.stringify(body),
+    query: "",
+  } as HTTPRequest;
+}
+
+function parseJson(res: { body?: string | Uint8Array }) {
+  const raw = res.body;
+  const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+  return JSON.parse(text || "{}");
+}
+
+describe("frequent sort setting", () => {
+  beforeEach(() => installStorage());
+
+  it("saves subsSort=frequent through POST /api/settings and reads it back", async () => {
+    const saved = parseJson(await handleHTTP(settingsReq("POST", { subsSort: "frequent" })));
+    expect(saved.subsSort).toBe("frequent");
+    const loaded = parseJson(await handleHTTP(settingsReq("GET")));
+    expect(loaded.subsSort).toBe("frequent");
+    expect((await loadSettings()).subsSort).toBe("frequent");
+
+    // Back to custom keeps working.
+    const back = parseJson(await handleHTTP(settingsReq("POST", { subsSort: "custom" })));
+    expect(back.subsSort).toBe("custom");
+  });
+
+  it("loads a stored frequent sort instead of falling back to custom", async () => {
+    const bag = installStorage();
+    bag["settings"] = { subsSort: "frequent" };
+    expect((await loadSettings()).subsSort).toBe("frequent");
   });
 });

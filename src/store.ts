@@ -222,7 +222,7 @@ export function defaultHistoryIndexFields(): {
 
 export type SubsLayout = "compact" | "large";
 /** Subscription list order: user-dragged custom order vs display-only auto sort. */
-export type SubsSort = "custom" | "name" | "added";
+export type SubsSort = "custom" | "name" | "added" | "frequent";
 
 export interface PluginSettings {
   maxEpisodes: number;
@@ -261,7 +261,9 @@ export function normalizeSubsLayout(raw: unknown, fallback: SubsLayout = "compac
 }
 
 export function normalizeSubsSort(raw: unknown, fallback: SubsSort = "custom"): SubsSort {
-  return raw === "name" || raw === "added" || raw === "custom" ? raw : fallback;
+  return raw === "name" || raw === "added" || raw === "custom" || raw === "frequent"
+    ? raw
+    : fallback;
 }
 
 export interface EpisodeProgress {
