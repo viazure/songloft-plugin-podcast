@@ -10,7 +10,7 @@
  * progress or history.
  */
 
-import { episodeIdentityKey, findEpisodeMeta, isPlaceholderTitle, loadSubscriptionsWithEpisodes, lookupSongMapping, rememberSongMapping } from "./store";
+import { episodeIdentityKey, findChannelMetaByFeed, findEpisodeMetaByFeed, isPlaceholderTitle, loadSubscriptionsWithEpisodes, lookupSongMapping, rememberSongMapping } from "./store";
 import { normalizeFeedUrl } from "./hash";
 import { pickEpisodeAndChannelCovers, usableCoverUrl } from "./coverUrl";
 
@@ -135,7 +135,7 @@ async function enrichIdentity(
 
   if (isPlaceholderTitle(meta.title) || !meta.showTitle) {
     try {
-      const fromSubs = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
+      const fromSubs = await findEpisodeMetaByFeed(feedUrl, guid);
       if (fromSubs) {
         if (isPlaceholderTitle(meta.title) && fromSubs.title) meta.title = fromSubs.title;
         const channel = fromSubs.showTitle && String(fromSubs.showTitle).trim();
@@ -158,7 +158,7 @@ async function enrichIdentity(
   } else {
     // Have a showTitle already (often host artist) — still heal author→channel when possible.
     try {
-      const fromSubs = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
+      const fromSubs = await findChannelMetaByFeed(feedUrl);
       if (fromSubs && fromSubs.showTitle) {
         const channel = String(fromSubs.showTitle).trim();
         const author = fromSubs.author && String(fromSubs.author).trim();

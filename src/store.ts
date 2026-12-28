@@ -405,6 +405,12 @@ export interface SongEpisodeRef {
 const storageChains = new Map<string, Promise<unknown>>();
 /** In-memory episode map for full-scan paths; invalidated on channel writes. */
 let episodesMemoryCache: Map<string, EpisodeSummary[]> | null = null;
+/**
+ * Per-channel guid -> episode index, same lifetime as episodesMemoryCache.
+ * Key is episodeIdentityKey(...).guid; the first episode for a key wins,
+ * matching findEpisodeMeta's scan order.
+ */
+let episodesIndexMemoryCache: Map<string, Map<string, EpisodeSummary>> | null = null;
 
 export function withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = storageChains.get(key) ?? Promise.resolve();
@@ -423,6 +429,7 @@ export function withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T
 export function __resetStorageLocksForTests(): void {
   storageChains.clear();
   episodesMemoryCache = null;
+  episodesIndexMemoryCache = null;
 }
 
 /** Canonical progress / history / mapping key: normalize(feedUrl)::guid */
@@ -456,28 +463,156 @@ export function findEpisodeMeta(
   feedUrl: string,
   guid: string
 ): EpisodeDisplayMeta | null {
+  const targetGuid = String(guid || "").trim();
   const key = episodeStorageKey(feedUrl, guid);
-  if (!key.endsWith("::" + String(guid || "").trim()) || key.startsWith("::")) return null;
+  if (!key.endsWith("::" + targetGuid) || key.startsWith("::")) return null;
+  const targetNormUrl = normalizeFeedUrl(feedUrl);
   for (const sub of Array.isArray(subs) ? subs : []) {
     if (!sub) continue;
+    // Channel match stays normalizeFeedUrl(feed) — skip other channels entirely.
+    if (normalizeFeedUrl(sub.url) !== targetNormUrl) continue;
     for (const ep of sub.episodes || []) {
       if (!ep) continue;
       const id = episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl);
       if (!id.guid) continue;
-      if (episodeStorageKey(sub.url, id.guid) !== key) continue;
-      const title = !isPlaceholderTitle(ep.title) ? ep.title.trim() : undefined;
-      return {
-        title,
-        showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
-        author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
-        coverUrl: typeof ep.coverUrl === "string" && ep.coverUrl ? ep.coverUrl : null,
-        durationSec: ep.durationSec ?? null,
-        subscriptionId: sub.id,
-        dedupKey: ep.dedupKey,
-      };
+      if (id.guid !== targetGuid) continue;
+      return episodeDisplayMeta(sub, ep);
     }
   }
   return null;
+}
+
+function episodeDisplayMeta(sub: Subscription, ep: EpisodeSummary): EpisodeDisplayMeta {
+  const title = !isPlaceholderTitle(ep.title) ? ep.title.trim() : undefined;
+  return {
+    title,
+    showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
+    author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
+    coverUrl: typeof ep.coverUrl === "string" && ep.coverUrl ? ep.coverUrl : null,
+    durationSec: ep.durationSec ?? null,
+    subscriptionId: sub.id,
+    dedupKey: ep.dedupKey,
+  };
+}
+
+function channelDisplayMeta(sub: Subscription): EpisodeDisplayMeta {
+  return {
+    showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
+    author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
+    subscriptionId: sub.id,
+  };
+}
+
+/** First subscription whose normalized URL equals the feed. Does not read episodes. */
+function findChannelByNormUrl(subs: Subscription[], feedUrl: string): Subscription | null {
+  const targetNormUrl = normalizeFeedUrl(feedUrl);
+  if (!targetNormUrl) return null;
+  for (const sub of Array.isArray(subs) ? subs : []) {
+    if (!sub) continue;
+    if (normalizeFeedUrl(sub.url) === targetNormUrl) return sub;
+  }
+  return null;
+}
+
+function matchingChannelsByNormUrl(subs: Subscription[], feedUrl: string): Subscription[] {
+  const targetNormUrl = normalizeFeedUrl(feedUrl);
+  if (!targetNormUrl) return [];
+  const out: Subscription[] = [];
+  for (const sub of Array.isArray(subs) ? subs : []) {
+    if (!sub) continue;
+    if (normalizeFeedUrl(sub.url) === targetNormUrl) out.push(sub);
+  }
+  return out;
+}
+
+function episodeIndexForChannel(
+  id: string,
+  subUrl: string,
+  episodes: EpisodeSummary[]
+): Map<string, EpisodeSummary> {
+  const cached = episodesIndexMemoryCache?.get(id);
+  if (cached) return cached;
+  const index = new Map<string, EpisodeSummary>();
+  for (const ep of episodes || []) {
+    if (!ep) continue;
+    const ident = episodeIdentityKey(subUrl, ep.guid, ep.enclosureUrl);
+    if (!ident.guid) continue;
+    if (!index.has(ident.guid)) index.set(ident.guid, ep);
+  }
+  if (!episodesIndexMemoryCache) episodesIndexMemoryCache = new Map();
+  episodesIndexMemoryCache.set(id, index);
+  return index;
+}
+
+function lookupIndexedEpisode(
+  sub: Subscription,
+  episodes: EpisodeSummary[],
+  feedUrl: string,
+  guid: string
+): EpisodeSummary | null {
+  const targetGuid = String(guid || "").trim();
+  const key = episodeStorageKey(feedUrl, guid);
+  if (!key.endsWith("::" + targetGuid) || key.startsWith("::")) return null;
+  const index = episodeIndexForChannel(sub.id, sub.url, episodes);
+  return index.get(targetGuid) || null;
+}
+
+export type ChannelDisplayMeta = {
+  showTitle?: string;
+  author?: string;
+  subscriptionId?: string;
+};
+
+/**
+ * Channel title / author / id for a feed URL. Reads subscription metadata only.
+ * Match is normalizeFeedUrl(feedUrl), same as findEpisodeMeta.
+ */
+export async function findChannelMetaByFeed(feedUrl: string): Promise<ChannelDisplayMeta | null> {
+  const subs = await loadSubscriptions();
+  const sub = findChannelByNormUrl(subs, feedUrl);
+  if (!sub) return null;
+  return channelDisplayMeta(sub);
+}
+
+/**
+ * Episode display fields for one feed + guid.
+ * Locates the channel by normalizeFeedUrl, then reads only that channel's episodes.
+ */
+export async function findEpisodeMetaByFeed(
+  feedUrl: string,
+  guid: string
+): Promise<EpisodeDisplayMeta | null> {
+  const targetGuid = String(guid || "").trim();
+  const key = episodeStorageKey(feedUrl, guid);
+  if (!key.endsWith("::" + targetGuid) || key.startsWith("::")) return null;
+  return withStorageLock(SUBS_KEY, async () => {
+    const metas = await readSubscriptionsUnlocked();
+    const matches = matchingChannelsByNormUrl(metas, feedUrl);
+    if (!matches.length) return null;
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    for (const sub of matches) {
+      const episodes = await readEpisodesFromKeyUnlocked(sub.id);
+      const ep = lookupIndexedEpisode(sub, episodes, feedUrl, guid);
+      if (ep) return episodeDisplayMeta(sub, ep);
+    }
+    return null;
+  });
+}
+
+/** Read episode lists for specific channels only. Caller decides which ids. */
+export async function loadEpisodesForChannelIds(
+  ids: string[]
+): Promise<Map<string, EpisodeSummary[]>> {
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    const out = new Map<string, EpisodeSummary[]>();
+    for (const id of ids) {
+      if (!id || out.has(id)) continue;
+      out.set(id, await readEpisodesFromKeyUnlocked(id));
+    }
+    return out;
+  });
 }
 
 function preferRealTitle(incoming?: string | null, existing?: string | null): string {
@@ -769,20 +904,100 @@ function applyMetaToHistory(entry: HistoryEntry, meta: EpisodeDisplayMeta | null
   return changed ? next : entry;
 }
 
+function historyNeedsEpisodeFields(entry: HistoryEntry): boolean {
+  return (
+    isPlaceholderTitle(entry.title) ||
+    !entry.coverUrl ||
+    !(entry.durationSec != null && entry.durationSec > 0) ||
+    !entry.dedupKey
+  );
+}
+
+/**
+ * Fill history display fields without scanning every channel's episodes.
+ *
+ * Channel match is normalizeFeedUrl only (not subscriptionId).
+ * Channel title / author heal / subscriptionId come from subscription metadata.
+ * Episode fields are read only for channels that still miss title, cover,
+ * duration, or dedupKey.
+ *
+ * Caller holds HISTORY_KEY. This takes SUBS_KEY, keeping HISTORY -> SUBS.
+ */
 async function enrichHistoryFromSubscriptions(list: HistoryEntry[]): Promise<{
   list: HistoryEntry[];
   changed: boolean;
 }> {
   if (!list.length) return { list, changed: false };
-  const subs = await loadSubscriptionsWithEpisodes();
-  if (!subs.length) return { list, changed: false };
-  let changed = false;
-  const next = list.map((h) => {
-    const enriched = applyMetaToHistory(h, findEpisodeMeta(subs, h.feedUrl, h.guid));
-    if (enriched !== h) changed = true;
-    return enriched;
+  return withStorageLock(SUBS_KEY, async () => {
+    const subs = await readSubscriptionsUnlocked();
+    if (!subs.length) return { list, changed: false };
+
+    const channelsByNorm = new Map<string, Subscription[]>();
+    for (const sub of subs) {
+      if (!sub) continue;
+      const norm = normalizeFeedUrl(sub.url);
+      if (!norm) continue;
+      const group = channelsByNorm.get(norm);
+      if (group) group.push(sub);
+      else channelsByNorm.set(norm, [sub]);
+    }
+
+    let changed = false;
+    const next = list.slice();
+    // History indexes that still need episode fields, grouped by matched channels.
+    const pending: { channels: Subscription[]; indexes: number[] }[] = [];
+    const pendingByFirstId = new Map<string, { channels: Subscription[]; indexes: number[] }>();
+
+    for (let i = 0; i < next.length; i++) {
+      const h = next[i];
+      const norm = normalizeFeedUrl(h.feedUrl);
+      const channels = norm ? channelsByNorm.get(norm) : undefined;
+      if (!channels || !channels.length) continue;
+      if (historyNeedsEpisodeFields(h)) {
+        const firstId = channels[0].id;
+        let group = pendingByFirstId.get(firstId);
+        if (!group) {
+          group = { channels, indexes: [] };
+          pendingByFirstId.set(firstId, group);
+          pending.push(group);
+        }
+        group.indexes.push(i);
+        continue;
+      }
+      // Episode fields already complete: still heal showTitle / subscriptionId
+      // from channel metadata, without reading episodes.
+      const enriched = applyMetaToHistory(h, channelDisplayMeta(channels[0]));
+      if (enriched !== h) {
+        changed = true;
+        next[i] = enriched;
+      }
+    }
+
+    if (!pending.length) return { list: changed ? next : list, changed };
+
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    for (const group of pending) {
+      for (const i of group.indexes) {
+        const h = next[i];
+        let found: EpisodeDisplayMeta | null = null;
+        for (const sub of group.channels) {
+          const episodes = await readEpisodesFromKeyUnlocked(sub.id);
+          const ep = lookupIndexedEpisode(sub, episodes, h.feedUrl, h.guid);
+          if (ep) {
+            found = episodeDisplayMeta(sub, ep);
+            break;
+          }
+        }
+        const meta = found || channelDisplayMeta(group.channels[0]);
+        const enriched = applyMetaToHistory(h, meta);
+        if (enriched !== h) {
+          changed = true;
+          next[i] = enriched;
+        }
+      }
+    }
+    return { list: changed ? next : list, changed };
   });
-  return { list: next, changed };
 }
 
 export async function loadHistory(): Promise<HistoryEntry[]> {
@@ -869,7 +1084,7 @@ export async function recordHistory(
     let dedupKey = input.dedupKey || (existing && existing.dedupKey) || "";
     if (isPlaceholderTitle(title) || !showTitle || !coverUrl) {
       try {
-        const meta = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
+        const meta = await findEpisodeMetaByFeed(feedUrl, guid);
         if (meta) {
           if (isPlaceholderTitle(title) && meta.title) title = meta.title;
           const channel = meta.showTitle && String(meta.showTitle).trim();
@@ -890,7 +1105,7 @@ export async function recordHistory(
       }
     } else if (showTitle) {
       try {
-        const meta = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
+        const meta = await findChannelMetaByFeed(feedUrl);
         if (meta && meta.showTitle) {
           const channel = String(meta.showTitle).trim();
           const author = meta.author && String(meta.author).trim();
@@ -1233,9 +1448,13 @@ function normalizeSub(raw: unknown): Subscription | null {
  */
 
 function invalidateEpisodesMemoryCache(id?: string): void {
-  if (!episodesMemoryCache) return;
-  if (id) episodesMemoryCache.delete(id);
-  else episodesMemoryCache = null;
+  if (id) {
+    if (episodesMemoryCache) episodesMemoryCache.delete(id);
+    if (episodesIndexMemoryCache) episodesIndexMemoryCache.delete(id);
+    return;
+  }
+  episodesMemoryCache = null;
+  episodesIndexMemoryCache = null;
 }
 
 async function storageDelete(key: string): Promise<void> {

@@ -347,6 +347,9 @@ async function exportListeningLog(format) {
   }
 }
 
+/** False until the history tab has finished its first reload. */
+let historyViewLoaded = false;
+
 export function renderHistory() {
   const box = $("historyList");
   if (!box) return;
@@ -668,8 +671,18 @@ export function bindHistoryToolbar() {
 
 /** Called when switching to the tab. Paint cache first so a slow reload cannot blank the view. */
 export async function loadHistoryView() {
+  const box = $("historyList");
+  const cached = getData().history || [];
+  // Boot no longer fetches history, and bootPending is cleared after the
+  // priority lists. Keep the empty state from claiming "还没有收听记录"
+  // before this first reload finishes.
+  if (!historyViewLoaded && !cached.length && box) {
+    box.dataset.bootPending = "1";
+  }
   renderHistory();
   refreshHistoryStats();
   await reloadHistory();
+  historyViewLoaded = true;
+  if (box) delete box.dataset.bootPending;
   renderHistory();
 }

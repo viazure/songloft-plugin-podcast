@@ -18,7 +18,8 @@ import { runOpmlImport, runOpmlPreview } from "./opmlImport";
 import {
   appendLog,
   episodeIdentityKey,
-  findEpisodeMeta,
+  findEpisodeMetaByFeed,
+  loadEpisodesForChannelIds,
   getProgress,
   getSubscription,
   loadAllProgress,
@@ -1287,19 +1288,30 @@ router.post("/api/queue/add-ids", async (req) => {
 
 router.get("/api/favorites", async () => {
   const favorites = await loadFavorites();
+  if (favorites.length === 0) return jsonResponse({ ok: true, favorites: [] });
   const progressList = await loadAllProgress();
-  const subs = await loadSubscriptionsWithEpisodes();
-  const items = favorites.map((f) => {
-    const prog = findProgress(progressList, f.feedUrl, f.guid);
+  const subs = await loadSubscriptions();
+  const matched = favorites.map((f) => {
     const sub =
       (f.subscriptionId && subs.find((s) => s.id === f.subscriptionId)) ||
       subs.find((s) => normalizeFeedUrl(s.url) === normalizeFeedUrl(f.feedUrl)) ||
       null;
+    return { f, sub };
+  });
+  const channelIds = [
+    ...new Set(matched.map((row) => row.sub?.id).filter((id): id is string => !!id)),
+  ];
+  const episodesByChannel = await loadEpisodesForChannelIds(channelIds);
+  const items = matched.map(({ f, sub }) => {
+    const prog = findProgress(progressList, f.feedUrl, f.guid);
+    const episodes = sub ? episodesByChannel.get(sub.id) || [] : [];
     const ep =
-      sub?.episodes.find((e) => {
-        const id = episodeIdentityKey(sub.url, e.guid, e.enclosureUrl);
-        return id.guid === f.guid || e.guid === f.guid;
-      }) || null;
+      (sub &&
+        episodes.find((e) => {
+          const id = episodeIdentityKey(sub.url, e.guid, e.enclosureUrl);
+          return id.guid === f.guid || e.guid === f.guid;
+        })) ||
+      null;
     const chapters =
       ep && Array.isArray(ep.chapters) && ep.chapters.length ? ep.chapters : undefined;
     return {
@@ -1408,7 +1420,7 @@ router.post("/api/progress", async (req) => {
       let feedTitle = "";
       let episodeTitle = "";
       if (!hasActiveListeningSession(feedUrl, guid)) {
-        const meta = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
+        const meta = await findEpisodeMetaByFeed(feedUrl, guid);
         feedTitle = meta?.showTitle || "";
         episodeTitle = meta?.title || "";
       }
