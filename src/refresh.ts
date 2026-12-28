@@ -389,7 +389,7 @@ export async function ensureChannelDescription(
       description: description || sub.description || null,
       updatedAt: now,
     };
-    await upsertSubscription(next);
+    await upsertSubscription(next, { keepStoredEpisodes: true });
     return next;
   });
 }
@@ -545,7 +545,7 @@ export async function refreshSubscription(
       updatedAt: now,
       lastError: sanitizeReason(parsed.reason),
     };
-    await upsertSubscription(next);
+    await upsertSubscription(next, { keepStoredEpisodes: true });
     await appendLog("error", `刷新失败 ${sub.title}: ${parsed.reason}`);
     return { ok: false, reason: parsed.reason, subscription: next };
   }
@@ -565,7 +565,12 @@ export async function refreshSubscription(
       rssEtag: parsed.etag || sub.rssEtag || null,
       rssLastModified: parsed.lastModified || sub.rssLastModified || null,
     };
-    await upsertSubscription(next);
+    await upsertSubscription(
+      next,
+      backfilled
+        ? { episodeSnapshot: sub.episodes }
+        : { keepStoredEpisodes: true }
+    );
     await appendLog(
       "info",
       backfilled
@@ -623,7 +628,7 @@ export async function refreshSubscription(
     retainMerged: true,
     episodes,
   };
-  await upsertSubscription(next);
+  await upsertSubscription(next, { episodeSnapshot: sub.episodes });
   await appendLog(
     "info",
     `已刷新「${channel.title}」：${episodes.length} 集` +
@@ -779,7 +784,7 @@ async function updateSubscriptionUrlUnlocked(
     updatedAt: now,
     lastError: null,
   };
-  await upsertSubscription(patched);
+  await upsertSubscription(patched, { keepStoredEpisodes: true });
   return refreshSubscription(id, deps);
 }
 
@@ -810,7 +815,12 @@ async function updateSubscriptionSkipUnlocked(
       patch.skipOutroSec !== undefined ? clampSkipSec(patch.skipOutroSec, 0) : sub.skipOutroSec,
     updatedAt: Date.now(),
   };
-  await upsertSubscription(next);
+  await upsertSubscription(next, {
+    preserveUserFields: false,
+    preserveStar: true,
+    preserveGroup: true,
+    keepStoredEpisodes: true,
+  });
   await appendLog(
     "info",
     `已更新「${next.title}」跳过头尾：片头 ${next.skipIntroSec}s / 片尾 ${next.skipOutroSec}s`
@@ -840,7 +850,12 @@ export async function updateSubscriptionGroup(
       group: nextGroup,
       updatedAt: Date.now(),
     };
-    await upsertSubscription(next);
+    await upsertSubscription(next, {
+      preserveUserFields: false,
+      preserveStar: true,
+      preserveSkip: true,
+      keepStoredEpisodes: true,
+    });
     await appendLog(
       "info",
       nextGroup
@@ -892,6 +907,11 @@ export async function updateSubscriptionGroups(
         ...sub,
         group: nextGroup,
         updatedAt: Date.now(),
+      }, {
+        preserveUserFields: false,
+        preserveStar: true,
+        preserveSkip: true,
+        keepStoredEpisodes: true,
       });
       updated += 1;
     }

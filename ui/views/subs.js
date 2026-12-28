@@ -668,6 +668,12 @@ function paintStarStrip(all) {
   paintAllSubsTitle(all);
 }
 
+/** 「显示徽章」: absent (older installs, settings not loaded yet) stays on. */
+function showSubscriptionBadges() {
+  const settings = getData().settings;
+  return !settings || settings.showBadges !== false;
+}
+
 export function renderSubs() {
   const box = $("subList");
   if (!box) return;
@@ -761,7 +767,10 @@ export function renderSubs() {
             "sub-" + s.id
           );
       const isStarred = typeof s.starredAt === "number" && s.starredAt > 0;
-      const starBadge = isStarred
+      // 「显示徽章」only hides these marks. Star state, the「星标订阅」rail and
+      // 「按常听」sorting still read the stored data.
+      const badgesOn = showSubscriptionBadges();
+      const starBadge = badgesOn && isStarred
         ? `<span class="sub-card__star-badge" aria-hidden="true" title="已星标">` +
           icon("star", 12) +
           `</span>`
@@ -771,15 +780,15 @@ export function renderSubs() {
       // covers show a 20px badge at the cover bottom-left.
       // A channel shows only one of these badges. Star wins over 「常听」.
       const isFrequent = s.frequent === true && !isStarred;
-      const frequentBadge = isFrequent
+      const frequentBadge = badgesOn && isFrequent
         ? `<span class="sub-card__frequent-badge" title="常听">常听</span>`
         : "";
-      const frequentLabel = isFrequent
+      const frequentLabel = badgesOn && isFrequent
         ? `<span class="sub-card__frequent" title="常听">常听</span>`
         : "";
       // Compact list marks a starred channel on the right, before 「常听」.
       // Large covers already show the bottom-left star badge.
-      const starLabel = isStarred
+      const starLabel = badgesOn && isStarred
         ? `<span class="sub-card__star" aria-hidden="true" title="已星标">` +
           icon("star", 12) +
           `</span>`

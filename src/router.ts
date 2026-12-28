@@ -27,6 +27,7 @@ import {
   loadLog,
   loadSettings,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
   loadSubscriptionsDeduped,
   markManualCompleted,
   MAX_AUTO_WINDOW,
@@ -199,7 +200,7 @@ function favoriteKey(feedUrl: string, guid: string): string {
 }
 
 async function recentEpisodes(limit: number) {
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   const progressList = await loadAllProgress();
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
@@ -419,6 +420,7 @@ router.get("/api/settings", async () => {
     subsSort: settings.subsSort,
     listCardBorders: settings.listCardBorders,
     showChapters: settings.showChapters,
+    showBadges: settings.showBadges,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -444,6 +446,7 @@ router.post("/api/settings", async (req) => {
     subsSort?: "custom" | "name" | "added" | "frequent";
     listCardBorders?: boolean;
     showChapters?: boolean;
+    showBadges?: boolean;
     /** Legacy name kept for an already-open page during the rename. */
     listDividers?: boolean;
   } = {};
@@ -479,6 +482,9 @@ router.post("/api/settings", async (req) => {
   if (typeof body.showChapters === "boolean") {
     patch.showChapters = body.showChapters;
   }
+  if (typeof body.showBadges === "boolean") {
+    patch.showBadges = body.showBadges;
+  }
   const settings = Object.keys(patch).length ? await saveSettings(patch) : await loadSettings();
 
   const schedulePatch: { enabled?: boolean; intervalHours?: number } = {};
@@ -509,6 +515,7 @@ router.post("/api/settings", async (req) => {
     subsSort: settings.subsSort,
     listCardBorders: settings.listCardBorders,
     showChapters: settings.showChapters,
+    showBadges: settings.showBadges,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -1005,7 +1012,7 @@ async function buildQueueListing() {
   const progressList = await loadAllProgress();
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   const songs = [];
   for (const s of q.songs) {
     let feedUrl = "";
@@ -1281,7 +1288,7 @@ router.post("/api/queue/add-ids", async (req) => {
 router.get("/api/favorites", async () => {
   const favorites = await loadFavorites();
   const progressList = await loadAllProgress();
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   const items = favorites.map((f) => {
     const prog = findProgress(progressList, f.feedUrl, f.guid);
     const sub =
@@ -1401,7 +1408,7 @@ router.post("/api/progress", async (req) => {
       let feedTitle = "";
       let episodeTitle = "";
       if (!hasActiveListeningSession(feedUrl, guid)) {
-        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        const meta = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
         feedTitle = meta?.showTitle || "";
         episodeTitle = meta?.title || "";
       }

@@ -75,6 +75,9 @@ function emptyChannelState(subId = "") {
     /** True until the first episode payload arrives — avoid flashing「共 0 集」. */
     loading: false,
     done: false,
+    /** Server page cursor for GET /episodes?limit&offset */
+    nextOffset: 0,
+    hasMore: false,
     total: 0,
     truncated: false,
     feedEpisodeCount: 0,
@@ -320,12 +323,35 @@ function setModalTitle(text) {
   titleEl.style.display = text ? "" : "none";
 }
 
-function renderNextBatch(body) {
+async function ensureLocalEpisodeBuffer(subId) {
+  if (state.rendered < state.episodes.length) return true;
+  if (!state.hasMore) return false;
+  const more = await api.getEpisodes(subId, {
+    limit: EPISODE_PAGE_SIZE,
+    offset: state.nextOffset,
+  });
+  if (!more || !more.ok) {
+    state.hasMore = false;
+    return false;
+  }
+  applyEpisodePayload(more, subId, { append: true });
+  return state.episodes.length > state.rendered;
+}
+
+async function renderNextBatch(body) {
   const list = body.querySelector("#channelEpList");
   if (!list || state.done) return;
+  if (state.rendered >= state.episodes.length) {
+    const ok = await ensureLocalEpisodeBuffer(state.subId);
+    if (!ok) {
+      state.done = true;
+      paintPager(body);
+      return;
+    }
+  }
   const page = pageEpisodes(state.episodes, state.rendered, EPISODE_PAGE_SIZE);
   if (!page.items.length) {
-    state.done = true;
+    state.done = !state.hasMore;
     paintPager(body);
     return;
   }
@@ -375,23 +401,24 @@ function renderNextBatch(body) {
   while (wrapper.firstChild) list.appendChild(wrapper.firstChild);
 
   state.rendered = page.nextOffset;
-  state.done = !page.hasMore;
+  state.done = state.rendered >= state.episodes.length && !state.hasMore;
   paintPager(body);
 }
 
-function fillToScroll(body) {
+async function fillToScroll(body) {
   const list = body.querySelector("#channelEpList");
   if (!list) return;
   let guard = 0;
   while (!state.done && list.scrollHeight <= list.clientHeight + 8 && guard < 50) {
     const before = state.rendered;
-    renderNextBatch(body);
+    await renderNextBatch(body);
     guard += 1;
     if (state.rendered === before) break;
   }
 }
 
-function applyEpisodePayload(data, subId) {
+function applyEpisodePayload(data, subId, opts = {}) {
+  const append = !!opts.append;
   state.subId = subId;
   state.title = data.title || subId;
   state.author = typeof data.author === "string" ? data.author : "";
@@ -415,13 +442,19 @@ function applyEpisodePayload(data, subId) {
       : (getData().subs || []).find((s) => s && s.id === subId)?.skipOutroSec,
     0
   );
-  state.episodes = (data.episodes || []).map((ep) => ({
+  const batch = (data.episodes || []).map((ep) => ({
     ...ep,
     subscriptionId: ep.subscriptionId || subId,
     showTitle: ep.showTitle || state.title,
   }));
-  rememberListProgress(state.episodes);
+  state.episodes = append ? state.episodes.concat(batch) : batch;
+  rememberListProgress(batch);
   state.total = Number(data.total != null ? data.total : state.episodes.length) || state.episodes.length;
+  state.hasMore = !!data.hasMore;
+  state.nextOffset =
+    data.nextOffset != null && Number.isFinite(Number(data.nextOffset))
+      ? Number(data.nextOffset)
+      : state.episodes.length;
   state.truncated = !!data.truncated;
   state.feedEpisodeCount = Number(data.feedEpisodeCount) || state.total;
   state.capped = !!data.capped;
@@ -458,7 +491,8 @@ async function loadEpisodes(body, subId, opts = {}) {
 
   let data;
   try {
-    data = await api.getEpisodes(subId);
+    // First page only — do not follow hasMore here (that re-downloads the whole channel).
+    data = await api.getEpisodes(subId, { limit: EPISODE_PAGE_SIZE, offset: 0 });
   } catch (e) {
     list.innerHTML = `<div class="empty">加载剧集失败：${escapeHtml(String(e))}</div>`;
     state.loading = false;
@@ -479,7 +513,7 @@ async function loadEpisodes(body, subId, opts = {}) {
     return;
   }
 
-  applyEpisodePayload(data, subId);
+  applyEpisodePayload(data, subId, { append: false });
   state.loading = false;
   setModalTitle(state.title || "");
   paintHero(body);
@@ -494,6 +528,17 @@ async function loadEpisodes(body, subId, opts = {}) {
       })
     : 0;
 
+  // After refresh, pull enough server pages to restore the previously shown rows.
+  const want = Math.max(EPISODE_PAGE_SIZE, target);
+  while (state.episodes.length < want && state.hasMore) {
+    const more = await api.getEpisodes(subId, {
+      limit: EPISODE_PAGE_SIZE,
+      offset: state.nextOffset,
+    });
+    if (!more || !more.ok) break;
+    applyEpisodePayload(more, subId, { append: true });
+  }
+
   state.rendered = 0;
   state.done = false;
   list.innerHTML = "";
@@ -505,13 +550,15 @@ async function loadEpisodes(body, subId, opts = {}) {
     return;
   }
 
-  const want = Math.max(EPISODE_PAGE_SIZE, target);
-  while (state.rendered < want && !state.done) renderNextBatch(body);
+  while (state.rendered < want && state.rendered < state.episodes.length) await renderNextBatch(body);
+  // done only when local buffer is exhausted and the server has no more pages
+  if (state.rendered >= state.episodes.length && !state.hasMore) state.done = true;
   state.busy = false;
   paintPager(body);
   requestAnimationFrame(() => {
-    fillToScroll(body);
-    if (preserve) list.scrollTop = scrollTop;
+    void fillToScroll(body).then(() => {
+      if (preserve) list.scrollTop = scrollTop;
+    });
   });
 }
 
@@ -622,7 +669,7 @@ export async function openChannelDialog(subId) {
 
   body.querySelector("#channelAddAll").addEventListener("click", async (ev) => {
     const btn = ev.currentTarget;
-    const count = state.episodes.length;
+    const count = Number(state.total) || state.episodes.length;
     if (!count) {
       notify("没有可加入的剧集", "warn");
       return;
@@ -718,7 +765,14 @@ export async function openChannelDialog(subId) {
 
   body.querySelector("#channelLoadMore").addEventListener("click", () => {
     if (state.busy || state.done) return;
-    renderNextBatch(body);
+    state.busy = true;
+    paintPager(body);
+    Promise.resolve(renderNextBatch(body))
+      .catch(() => {})
+      .finally(() => {
+        state.busy = false;
+        paintPager(body);
+      });
   });
 
   list.addEventListener(
@@ -726,7 +780,14 @@ export async function openChannelDialog(subId) {
     () => {
       if (state.done || state.busy) return;
       if (list.scrollTop + list.clientHeight >= list.scrollHeight - 120) {
-        renderNextBatch(body);
+        state.busy = true;
+        paintPager(body);
+        Promise.resolve(renderNextBatch(body))
+          .catch(() => {})
+          .finally(() => {
+            state.busy = false;
+            paintPager(body);
+          });
       }
     },
     { passive: true }

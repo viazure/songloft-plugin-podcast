@@ -10,6 +10,7 @@ import {
   loadFavorites,
   loadHistory,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
   MAX_HISTORY_INDEX,
   recordHistory,
   saveSettings,
@@ -161,7 +162,7 @@ async function seedChannel(
 }
 
 async function storedGuids(): Promise<Set<string>> {
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   return new Set(subs[0].episodes.map((e) => String(e.guid)));
 }
 
@@ -198,7 +199,7 @@ describe("refresh keeps previously stored episodes", () => {
   it("does not depend on historyIndexed", async () => {
     const sub = await seedChannel(range(1, 30), { historyIndexed: false });
     await refreshSubscription(sub.id, { fetchImpl: fetchFeed(range(31, 40)) });
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].episodes).toHaveLength(40);
     expect(subs[0].historyIndexed).toBe(false);
   });
@@ -211,7 +212,7 @@ describe("refresh keeps previously stored episodes", () => {
     });
     const r = await refreshSubscription(sub.id, { fetchImpl: fetchFeed(range(250, 301)) });
     expect(r.ok).toBe(true);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].episodes.length).toBe(301);
     expect(subs[0].historyIndexed).toBe(true);
     expect(subs[0].episodes.some((e) => e.guid === "g-1")).toBe(true);
@@ -236,7 +237,7 @@ describe("first subscribe and the 2000 cap", () => {
     if (!added.ok) return;
     expect(added.subscription.episodes).toHaveLength(320);
     expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(true);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].episodes).toHaveLength(320);
     expect(subs[0].retainMerged).toBe(true);
   });
@@ -253,14 +254,14 @@ describe("first subscribe and the 2000 cap", () => {
     expect(guids.has("g-101")).toBe(false);
     expect(added.subscription.historyIndexCapped).toBe(true);
     // Survives reload (normaliser no longer trims to the old window).
-    expect((await loadSubscriptions())[0].episodes).toHaveLength(MAX_HISTORY_INDEX);
+    expect((await loadSubscriptionsWithEpisodes())[0].episodes).toHaveLength(MAX_HISTORY_INDEX);
   });
 
   it("caps a later refresh the same way and keeps a stored earliest that left the feed", async () => {
     const sub = await seedChannel(range(1, 1990), { retainMerged: true });
     const r = await refreshSubscription(sub.id, { fetchImpl: fetchFeed(range(100, 2110)) });
     expect(r.ok).toBe(true);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     const guids = new Set(subs[0].episodes.map((e) => e.guid));
     expect(subs[0].episodes).toHaveLength(MAX_HISTORY_INDEX);
     expect(guids.has("g-1")).toBe(true);
@@ -288,12 +289,12 @@ describe("stored maxEpisodes no longer decides storage", () => {
 describe("upgrade mark: one unconditional refresh per old channel", () => {
   it("fetches without conditional headers, merges, then marks the channel", async () => {
     const sub = await seedChannel(range(61, 110));
-    expect((await loadSubscriptions())[0].retainMerged).toBe(false);
+    expect((await loadSubscriptionsWithEpisodes())[0].retainMerged).toBe(false);
     const seen: Seen[] = [];
     const r = await refreshSubscription(sub.id, { fetchImpl: fetchFeed(range(1, 110), seen) });
     expect(r.ok).toBe(true);
     expect(hasConditional(seen[0])).toBe(false);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].retainMerged).toBe(true);
     expect(subs[0].episodes).toHaveLength(110);
 
@@ -310,7 +311,7 @@ describe("upgrade mark: one unconditional refresh per old channel", () => {
     const r = await refreshSubscription(sub.id, { fetchImpl: fetchFail(seen) });
     expect(r.ok).toBe(false);
     expect(hasConditional(seen[0])).toBe(false);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].retainMerged).toBe(false);
     expect(subs[0].episodes).toHaveLength(50);
 
@@ -318,22 +319,22 @@ describe("upgrade mark: one unconditional refresh per old channel", () => {
     const seen2: Seen[] = [];
     await refreshSubscription(sub.id, { fetchImpl: fetchFeed(range(1, 110), seen2) });
     expect(hasConditional(seen2[0])).toBe(false);
-    expect((await loadSubscriptions())[0].retainMerged).toBe(true);
+    expect((await loadSubscriptionsWithEpisodes())[0].retainMerged).toBe(true);
   });
 
   it("a 304 while unmarked keeps the mark unset and deletes nothing", async () => {
     const sub = await seedChannel(range(61, 110));
     const r = await refreshSubscription(sub.id, { fetchImpl: fetch304() });
     expect(r.ok).toBe(true);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].retainMerged).toBe(false);
     expect(subs[0].episodes).toHaveLength(50);
   });
 
   it("does not request anything at load time", async () => {
     await seedChannel(range(61, 110));
-    await loadSubscriptions();
-    expect((await loadSubscriptions())[0].retainMerged).toBe(false);
+    await loadSubscriptionsWithEpisodes();
+    expect((await loadSubscriptionsWithEpisodes())[0].retainMerged).toBe(false);
   });
 });
 
@@ -360,7 +361,7 @@ describe("progress, favorites and listening history are untouched", () => {
 
     const r = await refreshSubscription(sub.id, { fetchImpl: fetchFeed(range(1, 111)) });
     expect(r.ok).toBe(true);
-    expect((await loadSubscriptions())[0].episodes).toHaveLength(111);
+    expect((await loadSubscriptionsWithEpisodes())[0].episodes).toHaveLength(111);
 
     expect(await loadAllProgress()).toEqual(before.progress);
     expect(await loadFavorites()).toEqual(before.favorites);
@@ -400,7 +401,7 @@ describe("changing the subscription URL to a new id", () => {
     expect(r.ok).toBe(true);
     expect(refreshCalls).toBe(1);
     expect(hasConditional(seen[1])).toBe(false);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs).toHaveLength(1);
     expect(subs[0].url).toBe(URL_B);
     expect(subs[0].episodes).toHaveLength(3);

@@ -8,6 +8,7 @@ import {
   MAX_HISTORY_INDEX,
   saveSettings,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
 } from "../src/store";
 
 /**
@@ -146,7 +147,7 @@ describe("refresh no longer uses the stored maxEpisodes setting", () => {
     expect(added.truncated).toBe(false);
     expect(added.subscription.historyIndexed).toBeFalsy();
 
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].episodes.length).toBe(10);
   });
 
@@ -230,7 +231,7 @@ describe("storage normaliser uses the split caps", () => {
       ],
     });
 
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].episodes.length).toBe(MAX_AUTO_WINDOW + 25);
     expect(subs[0].historyIndexed).toBe(false);
   });
@@ -261,7 +262,7 @@ describe("storage normaliser uses the split caps", () => {
       ],
     });
 
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs[0].episodes.length).toBe(230);
     expect(subs[0].episodes.some((e) => e.guid === "g-1")).toBe(true);
   });
@@ -294,7 +295,7 @@ describe("storage normaliser uses the split caps", () => {
       ],
     });
 
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     const guids = new Set(subs[0].episodes.map((e) => e.guid));
     expect(subs[0].episodes.length).toBe(MAX_HISTORY_INDEX);
     expect(guids.has("g-1")).toBe(true);

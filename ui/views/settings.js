@@ -16,6 +16,17 @@ import {
 
 let selectedDeviceId = "";
 
+/** Store the badge switch and repaint the subscription cards in place. */
+async function applyBadges(on) {
+  patch({ settings: { ...(getData().settings || {}), showBadges: on !== false } });
+  try {
+    const { renderSubs } = await import("./subs.js");
+    renderSubs();
+  } catch (_) {
+    /* repaint is best-effort; the next subscription render reads the setting */
+  }
+}
+
 /**
  * Open an external URL from inside the host WebView.
  *
@@ -124,6 +135,13 @@ export async function loadSettings() {
       const on = r.showChapters !== false;
       showChapters.checked = on;
       showChapters.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    const showBadges = $("showBadges");
+    if (showBadges) {
+      // Absent field = older plugin build; the server default is on.
+      const on = r.showBadges !== false;
+      showBadges.checked = on;
+      showBadges.setAttribute("aria-checked", on ? "true" : "false");
     }
     // Lazy import avoids a cycle: settings ↔ subs both touch boot wiring.
     try {
@@ -335,6 +353,34 @@ export function bindSettings() {
       } catch (e) {
         showChapters.checked = !next;
         showChapters.setAttribute("aria-checked", !next ? "true" : "false");
+        notify(`保存失败：${String((e && e.message) || e)}`, "err");
+      }
+    });
+  }
+
+  const showBadges = $("showBadges");
+  if (showBadges && showBadges.dataset.bound !== "1") {
+    showBadges.dataset.bound = "1";
+    showBadges.addEventListener("change", async () => {
+      const next = !!showBadges.checked;
+      showBadges.setAttribute("aria-checked", next ? "true" : "false");
+      // Apply right away so the subscription list follows the switch;
+      // a rejected save puts both the switch and the badges back.
+      await applyBadges(next);
+      try {
+        const r = await api.saveSettings({ showBadges: next });
+        if (!r || r.ok === false) {
+          throw new Error((r && r.error) || "保存失败");
+        }
+        const saved = typeof r.showBadges === "boolean" ? r.showBadges === true : next;
+        showBadges.checked = saved;
+        showBadges.setAttribute("aria-checked", saved ? "true" : "false");
+        await applyBadges(saved);
+        notify(saved ? "订阅徽章已显示" : "订阅徽章已隐藏", "ok");
+      } catch (e) {
+        showBadges.checked = !next;
+        showBadges.setAttribute("aria-checked", !next ? "true" : "false");
+        await applyBadges(!next);
         notify(`保存失败：${String((e && e.message) || e)}`, "err");
       }
     });

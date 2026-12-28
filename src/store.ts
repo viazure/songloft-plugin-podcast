@@ -2,8 +2,22 @@ import type { RefreshScheduleState } from "./schedule";
 import { DEFAULT_REFRESH_SCHEDULE, normalizeIntervalHours } from "./schedule";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
 import { usableCoverUrl } from "./coverUrl";
-import { applyHistorySafetyCap, episodeKey } from "./historyCap";
+import { applyHistorySafetyCap, episodeAliasKeys, episodeKey } from "./historyCap";
 import { dedupeSubscriptionList } from "./subscriptionDedupe";
+import {
+  SUBS_KEY,
+  SUBS_LAYOUT_KEY,
+  SUBS_PRE_SPLIT_KEY,
+  countEpisodesInBlob,
+  episodeCountForMeta,
+  isSubscriptionsLayoutReady,
+  parseSubscriptionsLayout,
+  sameEpisodeCounts,
+  subEpisodesKey,
+  subscriptionMetaForStorage,
+  subscriptionsBlobHasEmbeddedEpisodes,
+  type SubscriptionsLayout,
+} from "./subscriptionSplit";
 
 /**
  * Legacy default of the removed "keep newest N" setting. Stored but no longer
@@ -254,6 +268,12 @@ export interface PluginSettings {
   listCardBorders: boolean;
   /** Show the collapsible chapters panel in the episode detail view. */
   showChapters: boolean;
+  /**
+   * Show the star and「常听」badges on subscription cards (list and large
+   * layouts). Display-only: starring and「按常听」sorting keep working when
+   * hidden. Opt-out: absent (older installs) keeps the badges visible.
+   */
+  showBadges: boolean;
 }
 
 export function normalizeSubsLayout(raw: unknown, fallback: SubsLayout = "compact"): SubsLayout {
@@ -313,7 +333,7 @@ export interface HistoryEntry {
   manualUncompleted?: boolean;
 }
 
-const SUBS_KEY = "subscriptions";
+/* SUBS_KEY imported from ./subscriptionSplit */
 const SETTINGS_KEY = "settings";
 const SCHEDULE_KEY = "refresh_schedule";
 const LOG_KEY = "recent_log";
@@ -383,6 +403,8 @@ export interface SongEpisodeRef {
  * writers cannot clobber each other.
  */
 const storageChains = new Map<string, Promise<unknown>>();
+/** In-memory episode map for full-scan paths; invalidated on channel writes. */
+let episodesMemoryCache: Map<string, EpisodeSummary[]> | null = null;
 
 export function withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = storageChains.get(key) ?? Promise.resolve();
@@ -400,6 +422,7 @@ export function withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T
 /** Test-only: drop in-flight lock chains so cases do not share stale queues. */
 export function __resetStorageLocksForTests(): void {
   storageChains.clear();
+  episodesMemoryCache = null;
 }
 
 /** Canonical progress / history / mapping key: normalize(feedUrl)::guid */
@@ -481,6 +504,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   subsSort: "custom",
   listCardBorders: false,
   showChapters: true,
+  showBadges: true,
 };
 
 function asObject(raw: unknown): Record<string, unknown> {
@@ -750,7 +774,7 @@ async function enrichHistoryFromSubscriptions(list: HistoryEntry[]): Promise<{
   changed: boolean;
 }> {
   if (!list.length) return { list, changed: false };
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   if (!subs.length) return { list, changed: false };
   let changed = false;
   const next = list.map((h) => {
@@ -845,7 +869,7 @@ export async function recordHistory(
     let dedupKey = input.dedupKey || (existing && existing.dedupKey) || "";
     if (isPlaceholderTitle(title) || !showTitle || !coverUrl) {
       try {
-        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        const meta = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
         if (meta) {
           if (isPlaceholderTitle(title) && meta.title) title = meta.title;
           const channel = meta.showTitle && String(meta.showTitle).trim();
@@ -866,7 +890,7 @@ export async function recordHistory(
       }
     } else if (showTitle) {
       try {
-        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        const meta = findEpisodeMeta(await loadSubscriptionsWithEpisodes(), feedUrl, guid);
         if (meta && meta.showTitle) {
           const channel = String(meta.showTitle).trim();
           const author = meta.author && String(meta.author).trim();
@@ -1159,7 +1183,10 @@ function normalizeSub(raw: unknown): Subscription | null {
         : null,
     lastError: typeof o.lastError === "string" && o.lastError ? sanitizeReason(o.lastError) : null,
     lastSkippedNonAudio: numOr(o.lastSkippedNonAudio, 0),
-    episodeCount: episodes.length,
+    episodeCount:
+      Array.isArray(o.episodes) && o.episodes.length > 0
+        ? episodes.length
+        : Math.max(episodes.length, Math.floor(numOr(o.episodeCount, 0))),
     truncated: o.truncated === true || (historyIndexed && historyIndexCapped),
     historyIndexed,
     historyIndexStatus:
@@ -1199,30 +1226,314 @@ function normalizeSub(raw: unknown): Subscription | null {
  * turn a failed/partial read into an empty list here: writers would then save
  * only their own change and silently wipe every other subscription. A missing
  * key is the only legitimate empty state.
+ *
+ * Layout v2 keeps channel metadata in SUBS_KEY and episodes in sub_episodes_<id>.
+ * Until subscriptions_layout.state === "ready", callers keep using the legacy
+ * embedded-episodes blob (or restore from subscriptions_pre_split).
  */
-async function readSubscriptionsUnlocked(): Promise<Subscription[]> {
-  const raw = await songloft.storage.get(SUBS_KEY);
-  if (raw == null || raw === "") return [];
+
+function invalidateEpisodesMemoryCache(id?: string): void {
+  if (!episodesMemoryCache) return;
+  if (id) episodesMemoryCache.delete(id);
+  else episodesMemoryCache = null;
+}
+
+async function storageDelete(key: string): Promise<void> {
+  const storage = songloft.storage as {
+    delete?: (key: string) => Promise<void>;
+    set: (key: string, value: unknown) => Promise<void>;
+  };
+  if (typeof storage.delete === "function") {
+    await storage.delete(key);
+    return;
+  }
+  await storage.set(key, null);
+}
+
+async function readLayoutUnlocked(): Promise<SubscriptionsLayout | null> {
+  const raw = await songloft.storage.get(SUBS_LAYOUT_KEY);
+  if (raw == null || raw === "") return null;
   const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+  return parseSubscriptionsLayout(data);
+}
+
+async function writeLayoutUnlocked(layout: SubscriptionsLayout): Promise<void> {
+  await songloft.storage.set(SUBS_LAYOUT_KEY, layout);
+}
+
+async function readRawSubscriptionsValue(): Promise<unknown> {
+  const raw = await songloft.storage.get(SUBS_KEY);
+  if (raw == null || raw === "") return null;
+  return typeof raw === "string" ? JSON.parse(raw) : raw;
+}
+
+function normalizeSubscriptionList(data: unknown): Subscription[] {
   if (!Array.isArray(data)) throw new Error("订阅数据格式异常（期望数组）");
   return data.map(normalizeSub).filter((x): x is Subscription => !!x);
 }
 
-async function writeSubscriptionsUnlocked(list: Subscription[]): Promise<Subscription[]> {
-  await songloft.storage.set(SUBS_KEY, list);
+async function readEpisodesFromKeyUnlocked(id: string): Promise<EpisodeSummary[]> {
+  if (episodesMemoryCache?.has(id)) {
+    return episodesMemoryCache.get(id) || [];
+  }
+  const raw = await songloft.storage.get(subEpisodesKey(id));
+  if (raw == null || raw === "") {
+    if (episodesMemoryCache) episodesMemoryCache.set(id, []);
+    return [];
+  }
+  const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!Array.isArray(data)) throw new Error(`剧集数据格式异常（${id}）`);
+  const pin = { key: null as string | null, confirmed: false };
+  const capped = applyHistorySafetyCap(
+    data.map(normalizeEpisode).filter(Boolean) as EpisodeSummary[],
+    MAX_HISTORY_INDEX,
+    pin
+  );
+  if (episodesMemoryCache) episodesMemoryCache.set(id, capped.episodes);
+  return capped.episodes;
+}
+
+async function writeEpisodesVerifiedUnlocked(
+  id: string,
+  episodes: EpisodeSummary[]
+): Promise<void> {
+  const key = subEpisodesKey(id);
+  const list = Array.isArray(episodes) ? episodes : [];
+  await songloft.storage.set(key, list);
+  const raw = await songloft.storage.get(key);
+  const data = typeof raw === "string" ? JSON.parse(raw as string) : raw;
+  if (!Array.isArray(data)) throw new Error(`剧集写入校验失败（${id}）`);
+  if (data.length !== list.length) {
+    throw new Error(`剧集写入校验失败（${id}）：数量 ${data.length} != ${list.length}`);
+  }
+  invalidateEpisodesMemoryCache(id);
+  if (episodesMemoryCache) episodesMemoryCache.set(id, list);
+}
+
+async function deleteEpisodesKeyUnlocked(id: string): Promise<void> {
+  await storageDelete(subEpisodesKey(id));
+  invalidateEpisodesMemoryCache(id);
+}
+
+function attachEpisodes(meta: Subscription, episodes: EpisodeSummary[]): Subscription {
+  return {
+    ...meta,
+    episodes,
+    episodeCount: episodes.length > 0 ? episodes.length : meta.episodeCount,
+  };
+}
+
+/**
+ * Migrate legacy embedded-episode subscriptions into per-channel keys.
+ * Caller must hold SUBS_KEY. Failures leave state !== ready.
+ */
+async function ensureSubscriptionsLayoutUnlocked(): Promise<"legacy" | "ready"> {
+  const existing = await readLayoutUnlocked();
+  if (isSubscriptionsLayoutReady(existing)) return "ready";
+
+  await writeLayoutUnlocked({ version: 2, state: "migrating" });
+
+  let rawBlob: unknown = null;
+  try {
+    rawBlob = await readRawSubscriptionsValue();
+  } catch (e) {
+    // Parse failure: do not write an empty list; stay migrating.
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+
+  // Partial migration: metas already stripped but not marked ready → restore.
+  if (
+    rawBlob != null &&
+    Array.isArray(rawBlob) &&
+    !subscriptionsBlobHasEmbeddedEpisodes(rawBlob)
+  ) {
+    const preRaw = await songloft.storage.get(SUBS_PRE_SPLIT_KEY);
+    if (preRaw != null && preRaw !== "") {
+      const preData = typeof preRaw === "string" ? JSON.parse(preRaw as string) : preRaw;
+      if (!Array.isArray(preData)) {
+        throw new Error("subscriptions_pre_split 格式异常，无法恢复迁移");
+      }
+      await songloft.storage.set(SUBS_KEY, preData);
+      rawBlob = preData;
+    } else if (rawBlob.length === 0) {
+      // Empty install: nothing to split.
+      await writeLayoutUnlocked({ version: 2, state: "ready" });
+      invalidateEpisodesMemoryCache();
+      return "ready";
+    } else {
+      // Stripped metas without backup — refuse to invent empty episode lists.
+      const anyCount = rawBlob.some(
+        (row) =>
+          row &&
+          typeof row === "object" &&
+          Number((row as { episodeCount?: number }).episodeCount) > 0
+      );
+      if (anyCount) {
+        throw new Error("订阅已拆分但缺少 subscriptions_pre_split，拒绝继续");
+      }
+      await writeLayoutUnlocked({ version: 2, state: "ready" });
+      invalidateEpisodesMemoryCache();
+      return "ready";
+    }
+  }
+
+  if (rawBlob == null) {
+    await songloft.storage.set(SUBS_KEY, []);
+    await writeLayoutUnlocked({ version: 2, state: "ready" });
+    invalidateEpisodesMemoryCache();
+    return "ready";
+  }
+
+  if (!Array.isArray(rawBlob)) {
+    throw new Error("订阅数据格式异常（期望数组）");
+  }
+
+  const expectedCounts = countEpisodesInBlob(rawBlob);
+  // Backup full blob; verify round-trip before rewriting anything else.
+  await songloft.storage.set(SUBS_PRE_SPLIT_KEY, rawBlob);
+  {
+    const preRaw = await songloft.storage.get(SUBS_PRE_SPLIT_KEY);
+    const preData = typeof preRaw === "string" ? JSON.parse(preRaw as string) : preRaw;
+    if (!Array.isArray(preData)) throw new Error("subscriptions_pre_split 写入校验失败");
+    if (preData.length !== rawBlob.length) {
+      throw new Error("subscriptions_pre_split 写入校验失败：订阅数量不一致");
+    }
+    if (!sameEpisodeCounts(expectedCounts, countEpisodesInBlob(preData))) {
+      throw new Error("subscriptions_pre_split 写入校验失败：剧集数量不一致");
+    }
+  }
+
+  const normalized = normalizeSubscriptionList(rawBlob);
+  if (normalized.length !== rawBlob.length && rawBlob.length > 0) {
+    // Some rows failed normalizeSub; still proceed with valid ones but keep counts
+    // aligned to what we persist.
+  }
+
+  for (const sub of normalized) {
+    await writeEpisodesVerifiedUnlocked(sub.id, Array.isArray(sub.episodes) ? sub.episodes : []);
+  }
+
+  // Verify every channel episode key before stripping the blob.
+  for (const sub of normalized) {
+    const eps = await readEpisodesFromKeyUnlocked(sub.id);
+    const expect = expectedCounts.get(sub.id) ?? sub.episodes.length;
+    // expectedCounts keys may be url fallback; prefer normalized id length.
+    if (eps.length !== (Array.isArray(sub.episodes) ? sub.episodes.length : 0)) {
+      throw new Error(`剧集键校验失败（${sub.id}）`);
+    }
+    void expect;
+  }
+
+  const metas = normalized.map((sub) => subscriptionMetaForStorage(sub as unknown as Record<string, unknown>));
+  await songloft.storage.set(SUBS_KEY, metas);
+  {
+    const check = await readRawSubscriptionsValue();
+    if (!Array.isArray(check) || check.length !== metas.length) {
+      // Restore legacy blob before leaving.
+      await songloft.storage.set(SUBS_KEY, rawBlob);
+      throw new Error("订阅元数据写入校验失败，已恢复拆分前副本");
+    }
+    if (subscriptionsBlobHasEmbeddedEpisodes(check)) {
+      await songloft.storage.set(SUBS_KEY, rawBlob);
+      throw new Error("订阅元数据仍含剧集，已恢复拆分前副本");
+    }
+  }
+
+  await writeLayoutUnlocked({ version: 2, state: "ready" });
+  invalidateEpisodesMemoryCache();
+  return "ready";
+}
+
+async function readSubscriptionMetasUnlocked(): Promise<Subscription[]> {
+  const layout = await ensureSubscriptionsLayoutUnlocked();
+  const raw = await readRawSubscriptionsValue();
+  if (raw == null) return [];
+  const list = normalizeSubscriptionList(raw);
+  if (layout === "ready") {
+    // Metas must not carry embedded episodes after split.
+    return list.map((sub) => ({
+      ...sub,
+      episodes: [],
+      episodeCount: Math.max(sub.episodeCount, 0),
+    }));
+  }
   return list;
 }
 
+async function writeSubscriptionMetasUnlocked(list: Subscription[]): Promise<Subscription[]> {
+  const metas = list.map((sub) => subscriptionMetaForStorage(sub as unknown as Record<string, unknown>));
+  await songloft.storage.set(SUBS_KEY, metas);
+  return list.map((sub) => ({
+    ...stripEpisodesLocal(sub),
+  }));
+}
+
+function stripEpisodesLocal(sub: Subscription): Subscription {
+  return {
+    ...sub,
+    episodeCount: episodeCountForMeta(sub),
+    episodes: [],
+  };
+}
+
+async function readSubscriptionsUnlocked(): Promise<Subscription[]> {
+  // Legacy name: metadata only once layout is ready (episodes loaded per channel).
+  return readSubscriptionMetasUnlocked();
+}
+
+async function writeSubscriptionsUnlocked(list: Subscription[]): Promise<Subscription[]> {
+  await ensureSubscriptionsLayoutUnlocked();
+  // Persist each channel's episodes when the caller still passes them.
+  for (const sub of list) {
+    if (Array.isArray(sub.episodes)) {
+      await writeEpisodesVerifiedUnlocked(sub.id, sub.episodes);
+    }
+  }
+  return writeSubscriptionMetasUnlocked(list);
+}
+
+/** Load channel metadata (episodes arrays empty when layout v2 is ready). */
 export async function loadSubscriptions(): Promise<Subscription[]> {
   return withStorageLock(SUBS_KEY, readSubscriptionsUnlocked);
+}
+
+/**
+ * Load every channel with its episodes. Uses an in-memory cache between writes.
+ * For list/OPML/status prefer {@link loadSubscriptions}.
+ */
+export async function loadSubscriptionsWithEpisodes(): Promise<Subscription[]> {
+  return withStorageLock(SUBS_KEY, async () => {
+    const metas = await readSubscriptionMetasUnlocked();
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    const out: Subscription[] = [];
+    for (const meta of metas) {
+      const episodes = await readEpisodesFromKeyUnlocked(meta.id);
+      out.push(attachEpisodes(meta, episodes));
+    }
+    return out;
+  });
+}
+
+/** Run migration (or no-op when already ready). Safe to call from onInit. */
+export async function ensureSubscriptionsSplit(): Promise<void> {
+  await withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+  });
 }
 
 /** Load and persist-collapse duplicate feeds (www / mirror paths / same title). */
 export async function loadSubscriptionsDeduped(): Promise<Subscription[]> {
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
-    const { list: kept, removedIds } = dedupeSubscriptionList(list);
-    if (removedIds.length) await writeSubscriptionsUnlocked(kept);
+    const list = await readSubscriptionMetasUnlocked();
+    // Prefer richer episode counts when choosing the keeper; attach counts only.
+    const withCounts = list;
+    const { list: kept, removedIds } = dedupeSubscriptionList(withCounts);
+    if (removedIds.length) {
+      await writeSubscriptionMetasUnlocked(kept);
+      for (const id of removedIds) {
+        await deleteEpisodesKeyUnlocked(id);
+      }
+    }
     return kept;
   });
 }
@@ -1232,17 +1543,158 @@ export async function saveSubscriptions(list: Subscription[]): Promise<Subscript
 }
 
 export async function getSubscription(id: string): Promise<Subscription | null> {
-  const list = await loadSubscriptions();
-  return list.find((s) => s.id === id) || null;
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionMetasUnlocked();
+    const meta = list.find((s) => s.id === id) || null;
+    if (!meta) return null;
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    return attachEpisodes(meta, episodes);
+  });
 }
 
-export async function upsertSubscription(sub: Subscription): Promise<Subscription[]> {
+export type UpsertSubscriptionOptions = {
+  /**
+   * When true (default), starredAt / group / skipIntroSec / skipOutroSec are
+   * taken from the locked latest meta so a background refresh cannot clobber
+   * user edits. Pass false for star/group/skip writers that intentionally
+   * change those fields.
+   */
+  preserveUserFields?: boolean;
+  /** Keep the locked latest star even when preserveUserFields is false. */
+  preserveStar?: boolean;
+  /** Keep the locked latest group even when preserveUserFields is false. */
+  preserveGroup?: boolean;
+  /** Keep the locked latest skip settings even when preserveUserFields is false. */
+  preserveSkip?: boolean;
+  /**
+   * This write does not own the episode list. Keep the episodes stored now,
+   * instead of writing back a snapshot read before the lock.
+   */
+  keepStoredEpisodes?: boolean;
+  /**
+   * Episodes read before this write was computed. If the stored list changed
+   * since then, carry later songId values and episodes added after the snapshot.
+   */
+  episodeSnapshot?: EpisodeSummary[];
+  /** Apply only this episode's songId onto the locked latest episode list. */
+  songIdPatch?: {
+    guid?: string;
+    dedupKey?: string;
+    songId: number;
+    nextDedupKey?: string;
+  };
+};
+
+function indexEpisodesByAlias(list: EpisodeSummary[]): Map<string, EpisodeSummary> {
+  const map = new Map<string, EpisodeSummary>();
+  for (const ep of list) {
+    for (const key of episodeAliasKeys(ep)) {
+      if (!map.has(key)) map.set(key, ep);
+    }
+  }
+  return map;
+}
+
+function findEpisodeByAlias(
+  index: Map<string, EpisodeSummary>,
+  ep: EpisodeSummary
+): EpisodeSummary | undefined {
+  for (const key of episodeAliasKeys(ep)) {
+    const hit = index.get(key);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function carrySongIdsFromLatest(
+  latest: EpisodeSummary[],
+  written: EpisodeSummary[]
+): EpisodeSummary[] {
+  const index = indexEpisodesByAlias(latest);
+  return written.map((ep) => {
+    const prev = findEpisodeByAlias(index, ep);
+    if (!prev) return ep;
+    if (typeof ep.songId === "number" && Number.isFinite(ep.songId)) return ep;
+    if (typeof prev.songId === "number" && Number.isFinite(prev.songId)) {
+      return { ...ep, songId: prev.songId };
+    }
+    return ep;
+  });
+}
+
+function rebaseWrittenEpisodes(
+  snapshot: EpisodeSummary[],
+  latest: EpisodeSummary[],
+  written: EpisodeSummary[]
+): EpisodeSummary[] {
+  const carried = carrySongIdsFromLatest(latest, written);
+  const snapshotIndex = indexEpisodesByAlias(snapshot);
+  const carriedIndex = indexEpisodesByAlias(carried);
+  const extras = latest.filter(
+    (ep) => !findEpisodeByAlias(snapshotIndex, ep) && !findEpisodeByAlias(carriedIndex, ep)
+  );
+  if (!extras.length) return carried;
+  return carried.concat(extras).sort((a, b) => {
+    const am = typeof a.pubDateMs === "number" ? a.pubDateMs : 0;
+    const bm = typeof b.pubDateMs === "number" ? b.pubDateMs : 0;
+    return bm - am;
+  });
+}
+
+export async function upsertSubscription(
+  sub: Subscription,
+  opts: UpsertSubscriptionOptions = {}
+): Promise<Subscription[]> {
+  const preserveUserFields = opts.preserveUserFields !== false;
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     const i = list.findIndex((s) => s.id === sub.id);
-    if (i >= 0) list[i] = sub;
-    else list.push(sub);
-    return writeSubscriptionsUnlocked(list);
+    const current = i >= 0 ? list[i] : null;
+    const latestEpisodes = current ? await readEpisodesFromKeyUnlocked(sub.id) : [];
+    let episodes = Array.isArray(sub.episodes) ? sub.episodes : latestEpisodes;
+    if (opts.keepStoredEpisodes && current) {
+      episodes = latestEpisodes;
+    } else if (opts.songIdPatch && current) {
+      const patch = opts.songIdPatch;
+      episodes = latestEpisodes.map((row) => {
+        const guidHit = !!patch.guid && row.guid === patch.guid;
+        const dedupHit = !!patch.dedupKey && row.dedupKey === patch.dedupKey;
+        if (!guidHit && !dedupHit) return row;
+        return {
+          ...row,
+          songId: patch.songId,
+          dedupKey: patch.nextDedupKey || row.dedupKey,
+        };
+      });
+    } else if (opts.episodeSnapshot && current) {
+      episodes = rebaseWrittenEpisodes(opts.episodeSnapshot, latestEpisodes, episodes);
+    }
+
+    let next: Subscription = {
+      ...sub,
+      episodes,
+      episodeCount: episodes.length,
+    };
+    if (current) {
+      const keepStar = opts.preserveStar ?? preserveUserFields;
+      const keepGroup = opts.preserveGroup ?? preserveUserFields;
+      const keepSkip = opts.preserveSkip ?? preserveUserFields;
+      next = {
+        ...next,
+        starredAt: keepStar ? current.starredAt : next.starredAt,
+        group: keepGroup ? current.group : next.group,
+        skipIntroSec: keepSkip ? current.skipIntroSec : next.skipIntroSec,
+        skipOutroSec: keepSkip ? current.skipOutroSec : next.skipOutroSec,
+      };
+    }
+
+    await writeEpisodesVerifiedUnlocked(next.id, next.episodes);
+    const meta = stripEpisodesLocal(next);
+    if (i >= 0) list[i] = meta;
+    else list.push(meta);
+    await writeSubscriptionMetasUnlocked(list);
+    return list;
   });
 }
 
@@ -1255,17 +1707,32 @@ export async function replaceSubscription(
   sub: Subscription
 ): Promise<Subscription[]> {
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
-    const oldIndex = list.findIndex((s) => s.id === oldId);
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     const sameIdIndex = list.findIndex((s) => s.id === sub.id && s.id !== oldId);
-    if (sameIdIndex >= 0) list.splice(sameIdIndex, 1);
-    if (oldIndex >= 0) list[oldIndex] = sub;
+    if (sameIdIndex >= 0) {
+      const dupId = list[sameIdIndex].id;
+      list.splice(sameIdIndex, 1);
+      await deleteEpisodesKeyUnlocked(dupId);
+    }
+
+    const episodes = Array.isArray(sub.episodes) ? sub.episodes : [];
+    const meta = stripEpisodesLocal({ ...sub, episodes, episodeCount: episodes.length });
+
+    const oldIndex = list.findIndex((s) => s.id === oldId);
+    if (oldIndex >= 0) list[oldIndex] = meta;
     else {
       const i = list.findIndex((s) => s.id === sub.id);
-      if (i >= 0) list[i] = sub;
-      else list.push(sub);
+      if (i >= 0) list[i] = meta;
+      else list.push(meta);
     }
-    return writeSubscriptionsUnlocked(list);
+
+    await writeEpisodesVerifiedUnlocked(sub.id, episodes);
+    if (oldId && oldId !== sub.id) {
+      await deleteEpisodesKeyUnlocked(oldId);
+    }
+    await writeSubscriptionMetasUnlocked(list);
+    return list;
   });
 }
 
@@ -1279,7 +1746,7 @@ export async function reorderSubscriptions(ids: string[]): Promise<Subscription[
     .map((x) => String(x == null ? "" : x).trim())
     .filter(Boolean);
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     if (!wanted.length) return list;
     const wantedSet = new Set(wanted);
     const slots: number[] = [];
@@ -1305,7 +1772,7 @@ export async function reorderSubscriptions(ids: string[]): Promise<Subscription[
     slots.forEach((slot, i) => {
       if (ordered[i]) next[slot] = ordered[i];
     });
-    return writeSubscriptionsUnlocked(next);
+    return writeSubscriptionMetasUnlocked(next);
   });
 }
 
@@ -1314,12 +1781,16 @@ export async function removeSubscription(id: string): Promise<{
   list: Subscription[];
 }> {
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     const i = list.findIndex((s) => s.id === id);
     if (i < 0) return { removed: null, list };
-    const removed = list[i];
+    const removedMeta = list[i];
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    const removed = attachEpisodes(removedMeta, episodes);
     list.splice(i, 1);
-    await writeSubscriptionsUnlocked(list);
+    await writeSubscriptionMetasUnlocked(list);
+    await deleteEpisodesKeyUnlocked(id);
     return { removed, list };
   });
 }
@@ -1330,16 +1801,22 @@ export async function removeSubscriptions(ids: string[]): Promise<{
 }> {
   const idSet = new Set((ids || []).map((x) => String(x || "").trim()).filter(Boolean));
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     if (!idSet.size) return { removed: [], list };
     const removed: Subscription[] = [];
     const next: Subscription[] = [];
     for (const sub of list) {
-      if (idSet.has(sub.id)) removed.push(sub);
-      else next.push(sub);
+      if (idSet.has(sub.id)) {
+        const episodes = await readEpisodesFromKeyUnlocked(sub.id);
+        removed.push(attachEpisodes(sub, episodes));
+      } else next.push(sub);
     }
     if (!removed.length) return { removed: [], list };
-    await writeSubscriptionsUnlocked(next);
+    await writeSubscriptionMetasUnlocked(next);
+    for (const sub of removed) {
+      await deleteEpisodesKeyUnlocked(sub.id);
+    }
     return { removed, list: next };
   });
 }
@@ -1362,7 +1839,8 @@ export async function setSubscriptionStar(
   starred: boolean
 ): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     const sub = list.find((s) => s.id === id);
     if (!sub) return { ok: false, reason: "订阅不存在" };
     if (starred === true) {
@@ -1370,8 +1848,9 @@ export async function setSubscriptionStar(
     } else {
       sub.starredAt = null;
     }
-    await writeSubscriptionsUnlocked(list);
-    return { ok: true, subscription: sub };
+    await writeSubscriptionMetasUnlocked(list);
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    return { ok: true, subscription: attachEpisodes(sub, episodes) };
   });
 }
 
@@ -1391,7 +1870,8 @@ export async function setSubscriptionsStar(
   );
   if (!idSet.size) return { ok: false, reason: "需要 ids" };
   return withStorageLock(SUBS_KEY, async () => {
-    const list = await readSubscriptionsUnlocked();
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
     const now = Date.now();
     let updated = 0;
     for (const sub of list) {
@@ -1406,7 +1886,7 @@ export async function setSubscriptionsStar(
         updated += 1;
       }
     }
-    if (updated > 0) await writeSubscriptionsUnlocked(list);
+    if (updated > 0) await writeSubscriptionMetasUnlocked(list);
     return { ok: true, updated };
   });
 }
@@ -1447,6 +1927,8 @@ export async function loadSettings(): Promise<PluginSettings> {
           ? data.listCardBorders === true
           : data.listDividers === true,
       showChapters: data.showChapters !== false,
+      // Absent (older installs) keeps the subscription badges visible.
+      showBadges: data.showBadges !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -1493,6 +1975,8 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
         : cur.listCardBorders,
     showChapters:
       partial.showChapters !== undefined ? partial.showChapters === true : cur.showChapters,
+    showBadges:
+      partial.showBadges !== undefined ? partial.showBadges === true : cur.showBadges,
   };
   await songloft.storage.set(SETTINGS_KEY, next);
   return next;

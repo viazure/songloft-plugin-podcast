@@ -7,6 +7,7 @@ import {
 import {
   loadAllProgress,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
   MAX_HISTORY_INDEX,
   saveSettings,
   upsertProgress,
@@ -120,7 +121,7 @@ describe("refresh keeps the stored episode index", () => {
     if (!done.ok) return;
     expect(done.subscription.episodes).toHaveLength(6);
 
-    const list = await loadSubscriptions();
+    const list = await loadSubscriptionsWithEpisodes();
     const other = list.find((s) => s.id === b.subscription.id);
     expect(other?.episodes).toHaveLength(6);
   });

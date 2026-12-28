@@ -5,7 +5,7 @@
 
 import { createMusicUrlHandler } from "@songloft/plugin-sdk";
 import { normalizeFeedUrl } from "./hash";
-import { getSubscription, loadSubscriptions } from "./store";
+import { getSubscription, loadSubscriptionsWithEpisodes } from "./store";
 
 export const PODCAST_UA =
   "SongloftPodcast/0.2 (+https://github.com/viazure/songloft-plugin-podcast; like iTunes)";
@@ -52,7 +52,7 @@ export async function resolvePodcastAudioUrl(
     let sub = feedId ? await getSubscription(feedId) : null;
     if (!sub && feedUrl) {
       const want = normalizeFeedUrl(feedUrl);
-      const all = await loadSubscriptions();
+      const all = await loadSubscriptionsWithEpisodes();
       sub = all.find((s) => normalizeFeedUrl(s.url) === want) || null;
     }
     if (sub && guid) {
