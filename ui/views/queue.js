@@ -112,10 +112,21 @@ export function queueSelectAllState(songs, selectedIds) {
   };
 }
 
+/** Drop checked ids whose row left the list or is no longer selectable (pending). */
+export function pruneQueueSelection(songs, selectedIds) {
+  const selected = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+  const allowed = new Set(selectableQueueIds(songs));
+  for (const id of Array.from(selected)) {
+    if (!allowed.has(Number(id))) selected.delete(id);
+  }
+  return selected;
+}
+
 function syncSelectUi() {
   const bar = $("queueSelectBar");
   const del = $("btnQueueDeleteSelected");
   setHidden(bar, !selectState.mode);
+  if (selectState.mode) pruneQueueSelection(getData().queueSongs || [], selectState.ids);
   if (del) del.disabled = selectState.ids.size === 0;
   const all = $("btnQueueSelectAll");
   if (all) {
@@ -927,8 +938,12 @@ export function bindQueuePanel() {
   const del = $("btnQueueDeleteSelected");
   if (del) {
     del.addEventListener("click", async () => {
+      pruneQueueSelection(getData().queueSongs || [], selectState.ids);
       const ids = Array.from(selectState.ids);
-      if (!ids.length) return;
+      if (!ids.length) {
+        syncSelectUi();
+        return;
+      }
       const ok = await uiConfirm({
         title: "删除所选",
         message: `从「播客」列表删除选中的 ${ids.length} 首？`,

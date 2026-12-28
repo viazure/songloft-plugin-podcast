@@ -120,6 +120,24 @@ function prefillChannelFromSubs(subId) {
 }
 
 let state = emptyChannelState();
+/**
+ * Monotonic across channel opens/closes (state.loadSeq restarts at 0 on reset),
+ * so a page requested by a previous channel session can never look current.
+ */
+let loadSeqCounter = 0;
+
+function captureLoadToken() {
+  return { seq: state.loadSeq, subId: state.subId, order: currentOrder() };
+}
+
+function isStaleLoad(token) {
+  return (
+    !token ||
+    token.seq !== state.loadSeq ||
+    token.subId !== state.subId ||
+    token.order !== currentOrder()
+  );
+}
 
 function resetChannelState() {
   state = emptyChannelState();
@@ -191,31 +209,38 @@ function paintTail(body) {
 /** User tapped the failed tail: clear the failure and try the next batch again. */
 async function retryNextBatch(body) {
   if (state.busy || state.done || state.loadingMore) return;
+  const token = captureLoadToken();
   state.loadFailed = false;
   state.busy = true;
   state.loadingMore = true;
   paintTail(body);
   try {
     await renderNextBatch(body);
+    if (isStaleLoad(token)) return;
     if (!state.loadFailed) await fillToScroll(body);
   } catch (_) {
-    state.loadFailed = true;
+    if (!isStaleLoad(token)) state.loadFailed = true;
   } finally {
-    state.loadingMore = false;
-    state.busy = false;
-    paintTail(body);
+    // A newer session (order / channel / reload) owns busy and the tail now.
+    if (!isStaleLoad(token)) {
+      state.loadingMore = false;
+      state.busy = false;
+      paintTail(body);
+    }
   }
 }
 
 /** Load the next batch from scrolling. Skipped while the tail is in the failed state. */
 function loadNextBatchAuto(body) {
   if (state.done || state.busy || state.loadFailed) return;
+  const token = captureLoadToken();
   state.busy = true;
   Promise.resolve(renderNextBatch(body))
     .catch(() => {
-      state.loadFailed = true;
+      if (!isStaleLoad(token)) state.loadFailed = true;
     })
     .finally(() => {
+      if (isStaleLoad(token)) return;
       state.busy = false;
       paintTail(body);
     });
@@ -354,20 +379,19 @@ function setModalTitle(text) {
 async function ensureLocalEpisodeBuffer(subId) {
   if (state.rendered < state.episodes.length) return "ready";
   if (!state.hasMore) return "end";
+  const token = captureLoadToken();
   let more;
-  let requestedOrder = currentOrder();
   try {
-    requestedOrder = currentOrder();
     more = await api.getEpisodes(subId, {
       limit: EPISODE_PAGE_SIZE,
       offset: state.nextOffset,
-      order: requestedOrder,
+      order: token.order,
     });
   } catch (_) {
-    return "failed";
+    return isStaleLoad(token) ? "stale" : "failed";
   }
+  if (isStaleLoad(token)) return "stale";
   if (!more || !more.ok) return "failed";
-  if (requestedOrder !== currentOrder()) return "stale";
   applyEpisodePayload(more, subId, { append: true });
   if (state.episodes.length > state.rendered) return "ready";
   // Server said ok but sent nothing new while promising more → treat as failure.
@@ -377,6 +401,7 @@ async function ensureLocalEpisodeBuffer(subId) {
 async function renderNextBatch(body) {
   const list = body.querySelector("#channelEpList");
   if (!list || state.done) return;
+  const token = captureLoadToken();
   // Only batches after the first screen count as「下一批」for the tail status.
   if (state.rendered > 0 && state.rendered >= state.episodes.length && state.hasMore) {
     state.loadingMore = true;
@@ -384,7 +409,7 @@ async function renderNextBatch(body) {
   }
   if (state.rendered >= state.episodes.length) {
     const result = await ensureLocalEpisodeBuffer(state.subId);
-    if (result === "stale") return;
+    if (result === "stale" || isStaleLoad(token)) return;
     if (result !== "ready") {
       if (result === "failed") state.loadFailed = true;
       else state.done = true;
@@ -456,8 +481,10 @@ async function renderNextBatch(body) {
 async function fillToScroll(body) {
   const list = body.querySelector("#channelEpList");
   if (!list) return;
+  const token = captureLoadToken();
   let guard = 0;
   while (
+    !isStaleLoad(token) &&
     !state.done &&
     !state.loadFailed &&
     list.scrollHeight <= list.clientHeight + 8 &&
@@ -744,7 +771,8 @@ async function loadEpisodes(body, subId, opts = {}) {
   state.busy = true;
   paintTail(body);
 
-  const seq = ++state.loadSeq;
+  state.loadSeq = ++loadSeqCounter;
+  const seq = state.loadSeq;
   const order = state.order === "asc" ? "asc" : "desc";
 
   let data;

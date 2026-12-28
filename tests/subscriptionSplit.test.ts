@@ -250,6 +250,26 @@ describe("subscription storage split", () => {
     expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["new"]);
   });
 
+  it("replaceSubscription keeps the old episode key when writing metadata fails", async () => {
+    await saveSubscriptions([sub("old", [ep("g1", "One")])]);
+    const storage = (globalThis as unknown as { songloft: { storage: { set(key: string, value: unknown): Promise<void> } } })
+      .songloft.storage;
+    const realSet = storage.set.bind(storage);
+    storage.set = async (key: string, value: unknown) => {
+      if (key === SUBS_KEY) throw new Error("meta write failed");
+      await realSet(key, value);
+    };
+    await expect(
+      replaceSubscription(
+        "old",
+        sub("new", [ep("g1", "One")], { url: "https://example.com/new.xml", retainMerged: false })
+      )
+    ).rejects.toThrow(/meta write failed/);
+    storage.set = realSet;
+    expect(bag[subEpisodesKey("old")]).toHaveLength(1);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["old"]);
+  });
+
   it("removeSubscription deletes the episode key after meta update", async () => {
     await saveSubscriptions([sub("a", [ep("g1", "One")]), sub("b", [ep("g2", "Two")])]);
     await removeSubscription("a");

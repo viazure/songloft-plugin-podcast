@@ -305,7 +305,7 @@ router.get("/api/status", async () => {
   return jsonResponse({
     ok: true,
     /** Manifest version — distinguish stale hot-reload from unfixed bugs. */
-    version: "0.9.0",
+    version: "1.0.0",
     subscriptionCount: subs.length,
     maxEpisodes: settings.maxEpisodes,
     podcastPlaylistId: settings.podcastPlaylistId,

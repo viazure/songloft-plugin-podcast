@@ -628,7 +628,7 @@ async function closeSession(
     // before writing the end row, for leave as well as finish.
     let recovered = false;
     if (!session) {
-      session = await recoverSessionFromLogUnlocked(input, key, at);
+      session = (await recoverSessionFromLogUnlocked(input, key, at)) ?? undefined;
       if (session) recovered = true;
     }
 

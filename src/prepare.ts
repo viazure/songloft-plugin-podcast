@@ -347,7 +347,7 @@ export async function prepareEpisode(opts: PrepareInput, songsApi: SongsApi): Pr
     const next: Subscription = { ...sub, episodes, updatedAt: Date.now() };
     await upsertSubscription(next, {
       songIdPatch: {
-        guid: ep.guid,
+        guid: ep.guid ?? undefined,
         dedupKey: ep.dedupKey,
         songId,
         nextDedupKey: input.dedupKey,

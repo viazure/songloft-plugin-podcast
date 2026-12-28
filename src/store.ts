@@ -1947,10 +1947,12 @@ export async function replaceSubscription(
     }
 
     await writeEpisodesVerifiedUnlocked(sub.id, episodes);
+    // Write the new metadata first: if that fails, the table still points at
+    // oldId, whose episode key must still exist.
+    await writeSubscriptionMetasUnlocked(list);
     if (oldId && oldId !== sub.id) {
       await deleteEpisodesKeyUnlocked(oldId);
     }
-    await writeSubscriptionMetasUnlocked(list);
     return list;
   });
 }
