@@ -43,7 +43,9 @@ describe("channel dialog narrow layout", () => {
     expect(dialogSrc).not.toMatch(/channelIndexHistory/);
     expect(dialogSrc).toMatch(/title="刷新该频道的节目"/);
     expect(dialogSrc).toMatch(/该订阅还没有剧集。点「刷新」重新拉取。/);
-    expect(dialogSrc).toMatch(/全部加入/);
+    expect(dialogSrc).toMatch(/批量加入/);
+    expect(dialogSrc).not.toMatch(/全部加入/);
+    expect(dialogSrc).not.toMatch(/channelAddAllConfirm/);
   });
 
   it("uses one shared skip editor instead of the old stretched two-row form", () => {
@@ -69,19 +71,19 @@ describe("channel dialog narrow layout", () => {
     expect(css).not.toMatch(/\.channel-dialog__skip-row\s*\{[^}]*grid-template-columns/s);
   });
 
-  it("gives「全部加入」the same chip shape as refresh / index history", () => {
+  it("gives「批量加入」the same chip shape as refresh / index history", () => {
     expect(dialogSrc).toMatch(
       /<button type="button" class="chip-btn" id="channelAddAll"/
     );
     expect(dialogSrc).not.toMatch(/class="btn btn--tonal btn--sm" id="channelAddAll"/);
   });
 
-  it("reports a failed「全部加入」instead of silently doing nothing", () => {
+  it("reports a failed「批量加入」instead of silently doing nothing", () => {
     // The handler used to be try/finally with no catch, so a thrown request
     // restored the button and showed nothing at all.
-    const at = dialogSrc.indexOf(`querySelector("#channelAddAll").addEventListener`);
+    const at = dialogSrc.indexOf(`async function addWholeShow(`);
     expect(at).toBeGreaterThan(-1);
-    const end = dialogSrc.indexOf("channelRefreshBtn.addEventListener", at);
+    const end = dialogSrc.indexOf("\n}\n", at);
     const handler = dialogSrc.slice(at, end > at ? end : at + 2200);
     expect(handler).toMatch(/catch\s*\(/);
     expect(handler).toContain("加入「播客」列表失败");

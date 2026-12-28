@@ -58,6 +58,7 @@ export const api = {
       const q = new URLSearchParams();
       if (offset) q.set("offset", String(offset));
       if (opts && opts.limit != null) q.set("limit", String(opts.limit));
+      if (opts && (opts.order === "asc" || opts.order === "desc")) q.set("order", opts.order);
       const qs = q.toString();
       const r = await get(`/api/subscriptions/${enc(id)}/episodes${qs ? `?${qs}` : ""}`);
       last = r;
@@ -105,7 +106,16 @@ export const api = {
 
   queue: () => get("/api/queue"),
   queueAdd: (body) => post("/api/queue/add", body),
-  queueAddShow: (subscriptionId) => post("/api/queue/add-show", { subscriptionId }),
+  /** Optional `{ order, offset, limit }` picks one batch range; omitted keeps the whole show. */
+  queueAddShow: (subscriptionId, opts) => {
+    const body = { subscriptionId };
+    if (opts && typeof opts === "object") {
+      if (opts.order === "asc" || opts.order === "desc") body.order = opts.order;
+      if (opts.offset != null) body.offset = opts.offset;
+      if (opts.limit != null) body.limit = opts.limit;
+    }
+    return post("/api/queue/add-show", body);
+  },
   queueRemove: (songIds) => post("/api/queue/remove", { songIds }),
   queueRemovePlayed: (body = {}) => post("/api/queue/remove-played", body),
   queueMove: (songId, direction) => post("/api/queue/move", { songId, direction }),

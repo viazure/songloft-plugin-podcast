@@ -2787,20 +2787,6 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
 .channel-index-status.is-ok { color: var(--muted); }
 .channel-index-status.is-busy { color: var(--muted); }
 .channel-index-status.is-err { color: var(--err); }
-.channel-addall-confirm {
-  margin: 8px 2px 0;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: 0.8rem;
-  line-height: 1.45;
-}
-.channel-addall-confirm p { margin: 0 0 8px; }
-.channel-addall-confirm__actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
 /* List tail inside the channel episode list:「正在加载…」or the retry link.
    Scrolls with the rows; absent while idle and once everything is loaded. */
 .channel-ep-tail {
@@ -3421,4 +3407,166 @@ input.skip-edit__field {
 
 @media (prefers-reduced-motion: reduce) {
   * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* ---------- channel order toggle + batch-add sheet ---------- */
+.channel-dialog { position: relative; }
+
+.channel-dialog__actions > .channel-order-btn {
+  flex: 0 0 auto;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.channel-dialog__actions > .channel-order-btn .ico {
+  width: 16px;
+  height: 16px;
+}
+.channel-order-btn.is-on {
+  background: var(--brand-soft);
+  border-color: var(--brand-soft);
+  color: var(--brand);
+}
+.channel-order-btn.is-on:hover {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+@media (max-width: 480px) {
+  .channel-dialog__actions > .channel-order-btn {
+    flex: 0 0 36px;
+    width: 36px;
+    min-width: 36px;
+    max-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    margin-left: 0;
+  }
+  .channel-order-btn__label { display: none; }
+}
+
+.channel-batch-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.channel-batch-sheet[hidden] { display: none; }
+.channel-batch-sheet__mask {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: channel-batch-fade 0.18s ease-out;
+}
+.channel-batch-sheet__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: min(70%, 480px);
+  background: var(--card);
+  color: var(--text);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  box-shadow: var(--shadow-sheet);
+  padding: 6px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  outline: none;
+  animation: channel-batch-slide 0.18s ease-out;
+}
+.channel-batch-sheet__grab {
+  display: block;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  margin: 4px auto 10px;
+}
+.channel-batch-sheet__head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 12px;
+}
+.channel-batch-sheet__icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.channel-batch-sheet__icon .ico { color: var(--brand); }
+.channel-batch-sheet__titles { min-width: 0; }
+.channel-batch-sheet__title {
+  font-weight: 650;
+  font-size: 0.95rem;
+}
+.channel-batch-sheet__sub {
+  margin-top: 2px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+.channel-batch-sheet__grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-content: start;
+}
+.channel-batch-sheet__range {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.channel-batch-sheet__range.is-full { grid-column: 1 / -1; }
+.channel-batch-sheet__range:hover:not(:disabled) { border-color: var(--brand); }
+.channel-batch-sheet__range.is-busy {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.channel-batch-sheet__range:disabled { cursor: default; opacity: 0.6; }
+.channel-batch-sheet__range.is-busy:disabled { opacity: 1; }
+.channel-batch-sheet__cancel {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 12px;
+}
+@media (min-width: 721px) {
+  .channel-batch-sheet__panel {
+    max-width: 460px;
+    margin: 0 auto;
+  }
+}
+@keyframes channel-batch-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes channel-batch-slide {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .channel-batch-sheet__mask,
+  .channel-batch-sheet__panel {
+    animation: none;
+  }
 }

@@ -636,7 +636,10 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
   const query = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
   const offset = Number(query.get("offset") || 0);
   const hasLimit = query.has("limit") && query.get("limit") !== "";
-  const paged = pageEpisodes(all, offset, hasLimit ? Number(query.get("limit")) : undefined);
+  // Newest first unless the channel asks for oldest first. Never mutate `all`.
+  const order: "desc" | "asc" = query.get("order") === "asc" ? "asc" : "desc";
+  const ordered = order === "asc" ? all.slice().reverse() : all;
+  const paged = pageEpisodes(ordered, offset, hasLimit ? Number(query.get("limit")) : undefined);
   const stale = parseStaleHistoryIndex(sub.historyIndexStatus, sub.historyIndexAt);
   return jsonResponse({
     ok: true,
@@ -665,6 +668,7 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
     limit: paged.limit,
     hasMore: paged.hasMore,
     nextOffset: paged.nextOffset,
+    order,
     episodes: paged.items,
   });
 });
@@ -967,7 +971,24 @@ router.post("/api/queue/add-show", async (req) => {
   if (!subscriptionId) return jsonResponse({ ok: false, error: "需要 subscriptionId" }, 400);
   const sub = await getSubscription(subscriptionId);
   if (!sub) return jsonResponse({ ok: false, error: "订阅不存在" }, 404);
-  const items = sub.episodes.map((ep) => ({
+  // Same de-duplicated order as GET /episodes, so a batch range matches the list.
+  const order: "desc" | "asc" = body.order === "asc" ? "asc" : "desc";
+  const unique = uniqueEpisodes(sub.episodes);
+  const ordered = order === "asc" ? unique.slice().reverse() : unique;
+  const hasOffset = body.offset !== undefined && body.offset !== null && body.offset !== "";
+  const hasLimit = body.limit !== undefined && body.limit !== null && body.limit !== "";
+  const sliced =
+    hasOffset || hasLimit
+      ? pageEpisodes(
+          ordered,
+          hasOffset ? Number(body.offset) : 0,
+          hasLimit ? Number(body.limit) : undefined
+        ).items
+      : ordered;
+  if (!sliced.length) {
+    return jsonResponse({ ok: true, added: 0, skipped: 0, songIds: [], prepareFailures: 0 });
+  }
+  const items = sliced.map((ep) => ({
     subscriptionId,
     dedupKey: ep.dedupKey,
     guid: episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl).guid,
