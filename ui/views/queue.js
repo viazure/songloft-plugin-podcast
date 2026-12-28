@@ -89,11 +89,56 @@ export function toggleQueue() {
   setQueueOpen(!getData().queueOpen);
 }
 
+/**
+ * Rows that can be checked in multi-select. Pending (still being added) rows
+ * render no checkbox, so they are never part of 全选. The playing row is selectable.
+ */
+export function selectableQueueIds(songs) {
+  return (Array.isArray(songs) ? songs : [])
+    .filter((s) => s && !s.pending && s.id != null && s.id !== "")
+    .map((s) => Number(s.id))
+    .filter((id) => Number.isFinite(id));
+}
+
+/** Button state for「全选 / 取消全选」. */
+export function queueSelectAllState(songs, selectedIds) {
+  const ids = selectableQueueIds(songs);
+  const selected = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+  const allSelected = ids.length > 0 && ids.every((id) => selected.has(id));
+  return {
+    disabled: ids.length === 0,
+    allSelected,
+    label: allSelected ? "取消全选" : "全选",
+  };
+}
+
 function syncSelectUi() {
   const bar = $("queueSelectBar");
   const del = $("btnQueueDeleteSelected");
   setHidden(bar, !selectState.mode);
   if (del) del.disabled = selectState.ids.size === 0;
+  const all = $("btnQueueSelectAll");
+  if (all) {
+    const st = queueSelectAllState(getData().queueSongs || [], selectState.ids);
+    all.disabled = st.disabled;
+    if (all.textContent !== st.label) all.textContent = st.label;
+    all.setAttribute("aria-pressed", st.allSelected ? "true" : "false");
+  }
+}
+
+function toggleSelectAll() {
+  const ids = selectableQueueIds(getData().queueSongs || []);
+  if (!ids.length) return;
+  const allSelected = ids.every((id) => selectState.ids.has(id));
+  selectState.ids.clear();
+  if (!allSelected) ids.forEach((id) => selectState.ids.add(id));
+  const box = $("queueList");
+  if (box) {
+    box.querySelectorAll("input[data-sel]").forEach((input) => {
+      input.checked = selectState.ids.has(Number(input.getAttribute("data-sel")));
+    });
+  }
+  syncSelectUi();
 }
 
 function setSelectMode(on) {
@@ -875,6 +920,9 @@ export function bindQueuePanel() {
 
   const cancel = $("btnQueueSelectCancel");
   if (cancel) cancel.addEventListener("click", () => setSelectMode(false));
+
+  const selectAll = $("btnQueueSelectAll");
+  if (selectAll) selectAll.addEventListener("click", () => toggleSelectAll());
 
   const del = $("btnQueueDeleteSelected");
   if (del) {

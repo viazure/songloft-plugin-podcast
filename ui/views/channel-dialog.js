@@ -532,8 +532,8 @@ function paintOrderButton(body) {
   btn.setAttribute("aria-label", hint);
   btn.setAttribute("title", hint);
   const slot = btn.querySelector("[data-icon]");
-  if (slot) slot.setAttribute("data-icon", asc ? "arrowUpNarrowWide" : "arrowDownWideNarrow");
-  replaceIcon(btn, asc ? "arrowUpNarrowWide" : "arrowDownWideNarrow", 16);
+  if (slot) slot.setAttribute("data-icon", asc ? "sortAsc" : "sortDesc");
+  replaceIcon(btn, asc ? "sortAsc" : "sortDesc", 16);
   const text = btn.querySelector(".channel-order-btn__label");
   if (text) text.textContent = label;
 }
@@ -895,7 +895,7 @@ export async function openChannelDialog(subId) {
     `<button type="button" class="chip-btn" id="channelAddAll" title="把剧集追加到「播客」列表末尾" disabled>` +
     `<span data-icon="listPlus" data-size="14"></span><span>批量加入</span></button>` +
     `<button type="button" class="chip-btn channel-order-btn" id="channelOrder" aria-pressed="false" aria-label="当前最新在前，点击切换为最早在前" title="当前最新在前，点击切换为最早在前">` +
-    `<span data-icon="arrowDownWideNarrow" data-size="16"></span><span class="channel-order-btn__label">最新在前</span></button>` +
+    `<span data-icon="sortDesc" data-size="16"></span><span class="channel-order-btn__label">最新在前</span></button>` +
     `</div>` +
     `</div>` +
     `<div class="channel-batch-sheet" id="channelBatchSheet" hidden>` +
