@@ -103,7 +103,11 @@ describe("channel dialog narrow layout", () => {
     expect(dialogSrc).toMatch(/channel-dialog__hero/);
     expect(dialogSrc).toMatch(/channelHeroTitle/);
     expect(dialogSrc).toMatch(/channelHeroCount/);
-    expect(dialogSrc).toMatch(/已显示 \$\{state\.rendered\} \/ \$\{state\.total\} 集/);
+    // The fixed bottom「已显示 x / y 集」+「加载更多」bar is gone; the list tail
+    // shows「正在加载…」/ retry instead (see channelTailLoading.test.ts).
+    expect(dialogSrc).not.toMatch(/已显示 \$\{state\.rendered\} \/ \$\{state\.total\} 集/);
+    expect(dialogSrc).not.toMatch(/channelLoadMore/);
+    expect(dialogSrc).not.toMatch(/channel-dialog__foot/);
     expect(dialogSrc).toMatch(/channelDescMore/);
     expect(dialogSrc).toMatch(/channelAboutExtra/);
     expect(dialogSrc).toMatch(/上次刷新成功/);
@@ -137,16 +141,14 @@ describe("channel dialog narrow layout", () => {
     expect(dialogSrc).toMatch(/REFRESH_UP_TO_DATE_TOAST/);
     expect(dialogSrc).not.toMatch(/SOURCE_SCOPE_HINT/);
     expect(dialogSrc).not.toMatch(/channelSourceHint/);
-    expect(dialogSrc).toMatch(/paintFootVisibility/);
+    expect(dialogSrc).toMatch(/paintTail/);
     expect(dialogSrc).toMatch(
       /id="channelIndexStatus"[\s\S]{0,200}id="channelEpList"/
     );
-    const footAt = dialogSrc.indexOf('class="channel-dialog__foot"');
     const statusAt = dialogSrc.indexOf('id="channelIndexStatus"');
     const listAt = dialogSrc.indexOf('id="channelEpList"');
     expect(statusAt).toBeGreaterThan(-1);
     expect(statusAt).toBeLessThan(listAt);
-    expect(statusAt).toBeLessThan(footAt);
     expect(dialogSrc).not.toMatch(/源当前露出的已全部收录/);
     expect(dialogSrc).not.toMatch(/仅含源中现有节目/);
     expect(REFRESH_UP_TO_DATE_TOAST).toBe("已是最新");

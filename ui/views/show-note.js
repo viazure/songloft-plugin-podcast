@@ -584,7 +584,8 @@ export function openShowNote(ep, opts = {}) {
   const key = episodeKey(ep.feedUrl, ep.guid);
 
   openModal({
-    title: "",
+    // Fixed short title on the left; the full episode title stays in .sn-title.
+    title: "单集详情",
     body,
     size: "wide",
     footClass: SHOWNNOTE_FOOT_CLASS,

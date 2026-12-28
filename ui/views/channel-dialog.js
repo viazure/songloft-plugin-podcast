@@ -78,6 +78,10 @@ function emptyChannelState(subId = "") {
     /** Server page cursor for GET /episodes?limit&offset */
     nextOffset: 0,
     hasMore: false,
+    /** Next batch is being fetched/appended — list tail shows「正在加载…」. */
+    loadingMore: false,
+    /** Next batch failed — keep shown rows, tail offers retry, no auto retry. */
+    loadFailed: false,
     total: 0,
     truncated: false,
     feedEpisodeCount: 0,
@@ -148,12 +152,6 @@ function askAddAllConfirm(body, count, cap = DEFAULT_HISTORY_INDEX_LIMIT) {
   });
 }
 
-function pagerText() {
-  if (!state.total) return "";
-  if (state.done || state.rendered >= state.total) return "";
-  return `已显示 ${state.rendered} / ${state.total} 集`;
-}
-
 function paintIndexStatus(body) {
   const el = body.querySelector("#channelIndexStatus");
   if (!el) return;
@@ -168,33 +166,81 @@ function paintIndexStatus(body) {
   el.hidden = !copy.text;
   el.className = "channel-index-status muted" + (copy.tone ? " is-" + copy.tone : "");
   el.textContent = copy.text;
-  paintFootVisibility(body);
 }
 
-function paintFootVisibility(body) {
-  const foot = body.querySelector(".channel-dialog__foot");
-  if (!foot) return;
-  const visible = Array.from(foot.children).some((el) => {
-    if (el.hidden) return false;
-    if (el.tagName === "BUTTON") return true;
-    return String(el.textContent || "").trim().length > 0;
-  });
-  foot.hidden = !visible;
+/**
+ * Tail row inside the episode list (scrolls with the rows):
+ * - loading the next batch:「正在加载…」
+ * - next batch failed: clickable「加载失败，点此重试」
+ * - otherwise (normal scrolling, or everything loaded): nothing.
+ * No fixed footer count /「加载更多」button any more.
+ */
+function paintTail(body) {
+  const list = body.querySelector("#channelEpList");
+  if (!list) return;
+  const existing = list.querySelector("#channelEpTail");
+  let mode = "";
+  if (state.rendered > 0 && !state.done) {
+    if (state.loadingMore) mode = "loading";
+    else if (state.loadFailed) mode = "failed";
+  }
+  if (!mode) {
+    if (existing) existing.remove();
+    return;
+  }
+  const tail = existing || document.createElement("div");
+  if (!existing) {
+    tail.id = "channelEpTail";
+    tail.className = "channel-ep-tail muted";
+  }
+  if (tail.dataset.mode !== mode) {
+    tail.dataset.mode = mode;
+    if (mode === "loading") {
+      tail.setAttribute("role", "status");
+      tail.innerHTML = `<span class="channel-ep-tail__loading">正在加载…</span>`;
+    } else {
+      tail.removeAttribute("role");
+      tail.innerHTML =
+        `<button type="button" class="channel-ep-tail__retry" id="channelEpRetry">加载失败，点此重试</button>`;
+      const retry = tail.querySelector("#channelEpRetry");
+      if (retry) retry.addEventListener("click", () => retryNextBatch(body));
+    }
+  }
+  // Keep the tail as the last child even after rows were appended.
+  if (tail.parentNode !== list || list.lastElementChild !== tail) list.appendChild(tail);
 }
 
-function paintPager(body) {
-  const status = body.querySelector("#epBatchStatus");
-  const more = body.querySelector("#channelLoadMore");
-  const text = pagerText();
-  if (status) {
-    status.textContent = text;
-    status.hidden = !text;
+/** User tapped the failed tail: clear the failure and try the next batch again. */
+async function retryNextBatch(body) {
+  if (state.busy || state.done || state.loadingMore) return;
+  state.loadFailed = false;
+  state.busy = true;
+  state.loadingMore = true;
+  paintTail(body);
+  try {
+    await renderNextBatch(body);
+    if (!state.loadFailed) await fillToScroll(body);
+  } catch (_) {
+    state.loadFailed = true;
+  } finally {
+    state.loadingMore = false;
+    state.busy = false;
+    paintTail(body);
   }
-  if (more) {
-    more.hidden = !!state.done || !state.total;
-    more.disabled = !!state.busy;
-  }
-  paintFootVisibility(body);
+}
+
+/** Load the next batch from scrolling. Skipped while the tail is in the failed state. */
+function loadNextBatchAuto(body) {
+  if (state.done || state.busy || state.loadFailed) return;
+  state.busy = true;
+  Promise.resolve(renderNextBatch(body))
+    .catch(() => {
+      state.loadFailed = true;
+    })
+    .finally(() => {
+      state.busy = false;
+      paintTail(body);
+    });
 }
 
 function channelCoverHtml() {
@@ -323,36 +369,53 @@ function setModalTitle(text) {
   titleEl.style.display = text ? "" : "none";
 }
 
+/**
+ * @returns {Promise<"ready"|"end"|"failed">} "failed" keeps hasMore so the
+ * batch can be retried; it is not treated as the end of the list.
+ */
 async function ensureLocalEpisodeBuffer(subId) {
-  if (state.rendered < state.episodes.length) return true;
-  if (!state.hasMore) return false;
-  const more = await api.getEpisodes(subId, {
-    limit: EPISODE_PAGE_SIZE,
-    offset: state.nextOffset,
-  });
-  if (!more || !more.ok) {
-    state.hasMore = false;
-    return false;
+  if (state.rendered < state.episodes.length) return "ready";
+  if (!state.hasMore) return "end";
+  let more;
+  try {
+    more = await api.getEpisodes(subId, {
+      limit: EPISODE_PAGE_SIZE,
+      offset: state.nextOffset,
+    });
+  } catch (_) {
+    return "failed";
   }
+  if (!more || !more.ok) return "failed";
   applyEpisodePayload(more, subId, { append: true });
-  return state.episodes.length > state.rendered;
+  if (state.episodes.length > state.rendered) return "ready";
+  // Server said ok but sent nothing new while promising more → treat as failure.
+  return state.hasMore ? "failed" : "end";
 }
 
 async function renderNextBatch(body) {
   const list = body.querySelector("#channelEpList");
   if (!list || state.done) return;
+  // Only batches after the first screen count as「下一批」for the tail status.
+  if (state.rendered > 0 && state.rendered >= state.episodes.length && state.hasMore) {
+    state.loadingMore = true;
+    paintTail(body);
+  }
   if (state.rendered >= state.episodes.length) {
-    const ok = await ensureLocalEpisodeBuffer(state.subId);
-    if (!ok) {
-      state.done = true;
-      paintPager(body);
+    const result = await ensureLocalEpisodeBuffer(state.subId);
+    if (result !== "ready") {
+      if (result === "failed") state.loadFailed = true;
+      else state.done = true;
+      state.loadingMore = false;
+      paintTail(body);
       return;
     }
   }
   const page = pageEpisodes(state.episodes, state.rendered, EPISODE_PAGE_SIZE);
   if (!page.items.length) {
     state.done = !state.hasMore;
-    paintPager(body);
+    if (!state.done) state.loadFailed = true;
+    state.loadingMore = false;
+    paintTail(body);
     return;
   }
 
@@ -402,14 +465,21 @@ async function renderNextBatch(body) {
 
   state.rendered = page.nextOffset;
   state.done = state.rendered >= state.episodes.length && !state.hasMore;
-  paintPager(body);
+  state.loadFailed = false;
+  state.loadingMore = false;
+  paintTail(body);
 }
 
 async function fillToScroll(body) {
   const list = body.querySelector("#channelEpList");
   if (!list) return;
   let guard = 0;
-  while (!state.done && list.scrollHeight <= list.clientHeight + 8 && guard < 50) {
+  while (
+    !state.done &&
+    !state.loadFailed &&
+    list.scrollHeight <= list.clientHeight + 8 &&
+    guard < 50
+  ) {
     const before = state.rendered;
     await renderNextBatch(body);
     guard += 1;
@@ -486,8 +556,10 @@ async function loadEpisodes(body, subId, opts = {}) {
     state.done = false;
     list.innerHTML = '<div class="empty">加载中…</div>';
   }
+  state.loadFailed = false;
+  state.loadingMore = false;
   state.busy = true;
-  paintPager(body);
+  paintTail(body);
 
   let data;
   try {
@@ -499,7 +571,7 @@ async function loadEpisodes(body, subId, opts = {}) {
     state.busy = false;
     state.done = true;
     paintHero(body);
-    paintPager(body);
+    paintTail(body);
     return;
   }
 
@@ -509,7 +581,7 @@ async function loadEpisodes(body, subId, opts = {}) {
     state.busy = false;
     state.done = true;
     paintHero(body);
-    paintPager(body);
+    paintTail(body);
     return;
   }
 
@@ -530,12 +602,21 @@ async function loadEpisodes(body, subId, opts = {}) {
 
   // After refresh, pull enough server pages to restore the previously shown rows.
   const want = Math.max(EPISODE_PAGE_SIZE, target);
+  let restoreFailed = false;
   while (state.episodes.length < want && state.hasMore) {
-    const more = await api.getEpisodes(subId, {
-      limit: EPISODE_PAGE_SIZE,
-      offset: state.nextOffset,
-    });
-    if (!more || !more.ok) break;
+    let more = null;
+    try {
+      more = await api.getEpisodes(subId, {
+        limit: EPISODE_PAGE_SIZE,
+        offset: state.nextOffset,
+      });
+    } catch (_) {
+      more = null;
+    }
+    if (!more || !more.ok) {
+      restoreFailed = true;
+      break;
+    }
     applyEpisodePayload(more, subId, { append: true });
   }
 
@@ -546,15 +627,17 @@ async function loadEpisodes(body, subId, opts = {}) {
     list.innerHTML = '<div class="empty">该订阅还没有剧集。点「刷新」重新拉取。</div>';
     state.busy = false;
     state.done = true;
-    paintPager(body);
+    paintTail(body);
     return;
   }
 
   while (state.rendered < want && state.rendered < state.episodes.length) await renderNextBatch(body);
   // done only when local buffer is exhausted and the server has no more pages
   if (state.rendered >= state.episodes.length && !state.hasMore) state.done = true;
+  // A failed restore page is a failed next batch, not the end of the list.
+  if (restoreFailed && !state.done) state.loadFailed = true;
   state.busy = false;
-  paintPager(body);
+  paintTail(body);
   requestAnimationFrame(() => {
     void fillToScroll(body).then(() => {
       if (preserve) list.scrollTop = scrollTop;
@@ -616,11 +699,7 @@ export async function openChannelDialog(subId) {
     `</div>` +
     `<div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div>` +
     `<div class="channel-index-status muted" id="channelIndexStatus" hidden></div>` +
-    `<div class="ep-list channel-dialog__list" id="channelEpList"></div>` +
-    `<div class="channel-dialog__foot" hidden>` +
-    `<div class="ep-batch-status muted" id="epBatchStatus" hidden></div>` +
-    `<button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>加载更多</button>` +
-    `</div>`;
+    `<div class="ep-list channel-dialog__list" id="channelEpList"></div>`;
 
   const list = body.querySelector("#channelEpList");
   list.innerHTML = '<div class="empty">加载中…</div>';
@@ -763,31 +842,11 @@ export async function openChannelDialog(subId) {
     }
   });
 
-  body.querySelector("#channelLoadMore").addEventListener("click", () => {
-    if (state.busy || state.done) return;
-    state.busy = true;
-    paintPager(body);
-    Promise.resolve(renderNextBatch(body))
-      .catch(() => {})
-      .finally(() => {
-        state.busy = false;
-        paintPager(body);
-      });
-  });
-
   list.addEventListener(
     "scroll",
     () => {
-      if (state.done || state.busy) return;
       if (list.scrollTop + list.clientHeight >= list.scrollHeight - 120) {
-        state.busy = true;
-        paintPager(body);
-        Promise.resolve(renderNextBatch(body))
-          .catch(() => {})
-          .finally(() => {
-            state.busy = false;
-            paintPager(body);
-          });
+        loadNextBatchAuto(body);
       }
     },
     { passive: true }

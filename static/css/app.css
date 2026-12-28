@@ -2764,10 +2764,6 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
   .channel-dialog__list {
     padding: 6px 0 4px 0;
   }
-  .channel-dialog__foot {
-    gap: 4px;
-    padding-top: 6px;
-  }
   .channel-index-status {
     padding: 0;
     font-size: 0.72rem;
@@ -2805,20 +2801,24 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
   gap: 8px;
   justify-content: flex-end;
 }
-.channel-dialog__foot {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding: 8px 2px 0;
-  border-top: 1px solid var(--border);
-  flex: 0 0 auto;
-}
-.ep-batch-status {
-  padding: 0;
-  font-size: 0.75rem;
+/* List tail inside the channel episode list:「正在加载…」or the retry link.
+   Scrolls with the rows; absent while idle and once everything is loaded. */
+.channel-ep-tail {
+  padding: 12px 8px 10px;
+  font-size: 0.78rem;
+  line-height: 1.4;
   text-align: center;
-  border-top: 0;
+}
+.channel-ep-tail__retry {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 4px 8px;
+  margin: 0;
+  font: inherit;
+  color: var(--err);
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 .channel-source-hint {
@@ -2828,7 +2828,7 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
   line-height: 1.4;
   opacity: 0.85;
 }
-.ep-pager, .channel-dialog__foot #channelLoadMore {
+.ep-pager {
   align-self: center;
 }
 
