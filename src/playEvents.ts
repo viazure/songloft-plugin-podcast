@@ -524,8 +524,88 @@ async function autoRemoveFinishedFromQueue(songId: number): Promise<void> {
   }
 }
 
+/**
+ * Current playback record, persisted so a plugin reload (hot update) does not
+ * lose which episode was playing and when that listening segment first started.
+ *
+ * - songId: episode the host last reported as playing.
+ * - startedAt: event time of the first play of this listening segment. A
+ *   pause → resume play of the same episode keeps it. Deliberately separate
+ *   from progress.lastPlayedAt, which later progress writes move forward.
+ * - skipped: the host reported skip for this episode; never complete from it.
+ *
+ * Not derived from per-episode progress.lastSongId, and never rebuilt by
+ * scanning the listening log on startup.
+ */
+const CURRENT_PLAYBACK_KEY = "podcast_current_playback";
+
+type CurrentPlaybackRecord = {
+  songId: number;
+  startedAt: number;
+  skipped: boolean;
+};
+
+let currentPlayback: CurrentPlaybackRecord | null = null;
+let currentPlaybackLoaded = false;
+
+function parseCurrentPlayback(raw: unknown): CurrentPlaybackRecord | null {
+  let data = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const o = data as Record<string, unknown>;
+  const songId = Number(o.songId);
+  const startedAt = Number(o.startedAt);
+  if (!Number.isFinite(songId) || songId <= 0) return null;
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return null;
+  return { songId, startedAt, skipped: o.skipped === true };
+}
+
+async function loadCurrentPlayback(): Promise<CurrentPlaybackRecord | null> {
+  if (currentPlaybackLoaded) return currentPlayback;
+  try {
+    currentPlayback = parseCurrentPlayback(await songloft.storage.get(CURRENT_PLAYBACK_KEY));
+  } catch {
+    currentPlayback = null;
+  }
+  currentPlaybackLoaded = true;
+  return currentPlayback;
+}
+
+async function saveCurrentPlayback(rec: CurrentPlaybackRecord): Promise<void> {
+  currentPlayback = rec;
+  currentPlaybackLoaded = true;
+  try {
+    await songloft.storage.set(CURRENT_PLAYBACK_KEY, rec);
+  } catch {
+    /* best-effort; playback must not be blocked */
+  }
+}
+
+/** Remember the episode that just started. Same-segment resume keeps startedAt. */
+async function notePlaybackStarted(songId: number, at: number): Promise<void> {
+  const rec = await loadCurrentPlayback();
+  if (rec && rec.songId === songId && !rec.skipped) return;
+  await saveCurrentPlayback({ songId, startedAt: at, skipped: false });
+}
+
+async function notePlaybackSkipped(songId: number): Promise<void> {
+  const rec = await loadCurrentPlayback();
+  if (!rec || rec.songId !== songId || rec.skipped) return;
+  await saveCurrentPlayback({ ...rec, skipped: true });
+}
+
 /** When the host advances to the next track, mark the previous completed if near end. */
-async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
+async function completePreviousIfNearEnd(
+  prevSongId: number,
+  wall?: { startedAt: number | null; nextPlayAt: number; skipped: boolean }
+): Promise<void> {
+  if (wall?.skipped) return;
   const prev = await resolveEpisodeIdentity(prevSongId, { remember: true });
   if (!prev) return;
   const prog = await getProgress(prev.feedUrl, prev.guid);
@@ -533,6 +613,30 @@ async function completePreviousIfNearEnd(prevSongId: number): Promise<void> {
   // Prefer episode/song duration — progress.durationSec may be poisoned by the next track.
   // If position already passed a too-short episode duration, keep the longer value.
   const dur = resolveDurationSec(prog?.durationSec, prev.durationSec, pos);
+  if (!(pos > 0)) {
+    // No saved position: the plugin page was closed / backgrounded, so the only
+    // evidence is wall time between this segment's first play and the next
+    // episode's play. Use this episode's own duration, and the two event times.
+    if (prog?.manualUncompleted === true) return;
+    const own =
+      typeof prev.durationSec === "number" && prev.durationSec > 0 ? prev.durationSec : null;
+    if (own == null || !wall) return;
+    const startedAt = wall.startedAt;
+    if (startedAt == null || !(startedAt > 0) || !(wall.nextPlayAt > 0)) return;
+    const elapsed = (wall.nextPlayAt - startedAt) / 1000;
+    if (!(elapsed > 2 && elapsed + 3 >= own && elapsed <= own + 45)) return;
+    await upsertProgress({
+      feedUrl: prev.feedUrl,
+      guid: prev.guid,
+      completed: true,
+      positionSec: own,
+      durationSec: own,
+      lastSongId: prevSongId,
+      lastPlayedAt: Date.now(),
+    }).catch(() => {});
+    await autoRemoveFinishedFromQueue(prevSongId);
+    return;
+  }
   // The plugin page may have been in the background, so the last saved position
   // can be minutes behind. If the time since that save covers the rest of the
   // episode, treat the previous track as having reached the end. A much longer
@@ -775,6 +879,8 @@ async function applyPlay(songId: number, at: number, source = "unknown"): Promis
   if (sameSongRestart) {
     pushDiag("play", songId, "same_song_restart_after_skip", { at });
     lastSongId = songId;
+    // This replay starts the same episode over from 0: a new listening segment.
+    await saveCurrentPlayback({ songId, startedAt: at, skipped: false });
     const moved = await playPreviousInLiveQueue(songId);
     if (moved) {
       clearUiPrevPromoteNeed(songId);
@@ -838,11 +944,31 @@ async function applyPlay(songId: number, at: number, source = "unknown"): Promis
     durationSec: id.durationSec ?? undefined,
   }).catch(() => {});
 
+  const playback = await loadCurrentPlayback();
   if (prevId != null && prevId !== songId) {
-    await completePreviousIfNearEnd(prevId).catch(() => {});
+    const seg = playback && playback.songId === prevId ? playback : null;
+    await completePreviousIfNearEnd(prevId, {
+      startedAt: seg ? seg.startedAt : null,
+      nextPlayAt: at,
+      skipped: seg ? seg.skipped : false,
+    }).catch(() => {});
+  } else if (
+    prevId == null &&
+    playback &&
+    playback.songId !== songId &&
+    !playback.skipped
+  ) {
+    // Memory previous is empty after a plugin reload. The persisted current
+    // playback record is the episode that was playing; judge only that one.
+    await completePreviousIfNearEnd(playback.songId, {
+      startedAt: playback.startedAt,
+      nextPlayAt: at,
+      skipped: false,
+    }).catch(() => {});
   }
 
   lastSongId = songId;
+  await notePlaybackStarted(songId, at);
 
   // New track (or first play this session): restore bookmark / skip-intro.
   // Same-song pause/play keeps prevId === songId and must not jump back.
@@ -942,6 +1068,7 @@ async function applySkip(songId: number, at: number, source = "unknown"): Promis
   // still recognize skip→same-play as a mid-track「上一曲」restart.
   recentSkipSongId = songId;
   recentSkipAt = at;
+  await notePlaybackSkipped(songId);
   pushDiag("skip", songId, "host_skip", { at });
 
   // Snapshot playhead before host prev-restart settles at 0 (best-effort).
@@ -1082,6 +1209,8 @@ export function isPlayEventsSubscribed(): boolean {
 export function __resetPlayEventStateForTests(): void {
   recent.clear();
   lastSongId = null;
+  currentPlayback = null;
+  currentPlaybackLoaded = false;
   recentSkipSongId = null;
   recentSkipAt = 0;
   uiPrevPromoteSongId = null;
