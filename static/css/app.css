@@ -3419,6 +3419,19 @@ input.skip-edit__field {
   /* 历史页窄屏：搜索的 flex-grow 远大于分段，同一行时剩余空间几乎全给搜索，分段保持内容宽度、紧挨搜索右侧。
      放不下「完整占位的搜索框 + 三段」时由上面的容器查询收成单按钮，不再换到下一行。 */
   .history-tools .search { min-width: 180px; flex: 10000 1 180px; }
+
+  /* 窄屏打开「添加订阅」时，表单排在订阅列表卡片下方；软键盘弹起后可视区只剩上半屏，
+     输入框正好落在键盘后面。窄屏把添加订阅卡片挪到列表上方，并在展开时滚到顶部，
+     输入框和搜索结果都留在键盘上方。--keyboard-inset 由 visualViewport 写入，
+     键盘盖住布局视口底部时补出可滚动的底部空间，结果列表末尾也能滚到键盘上方。 */
+  #tab-subs:has(> #addSubCard:not([hidden])) > #addSubCard {
+    order: -1;
+  }
+  #tab-subs:has(> #addSubCard:not([hidden])) {
+    padding-bottom: var(--keyboard-inset, 0px);
+    scroll-padding-bottom: calc(var(--keyboard-inset, 0px) + 12px);
+    scroll-padding-top: 12px;
+  }
 }
 
 /* 历史页收成单按钮时（工具区内容宽 ≤415px）：搜索框可缩到 180px 以下，单按钮始终留在同一行右侧。

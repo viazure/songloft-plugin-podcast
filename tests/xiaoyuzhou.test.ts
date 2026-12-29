@@ -6,6 +6,7 @@ import {
   parseXiaoyuzhouPodcastPage,
   xiaoyuzhouEpisodeGuid,
   xiaoyuzhouFallbackRssUrl,
+  subscriptionSourceUrl,
 } from "../src/xiaoyuzhou";
 import {
   addSubscription,
@@ -365,5 +366,22 @@ describe("xiaoyuzhou primary + rssgen fallback contract", () => {
     if (!added.ok) return;
     expect(added.subscription.url).toBe(FALLBACK_URL);
     expect(hitXiaoyuzhou).toBe(false);
+  });
+});
+
+
+describe("subscription source address", () => {
+  it("maps a stored Xiaoyuzhou episode URL to the podcast page and leaves other URLs alone", async () => {
+    const epHtml = nextHtml({ episode: { eid: EID_1, pid: PID, podcast: { pid: PID } } });
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes("/episode/")) return new Response(epHtml, { status: 200 });
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    await expect(subscriptionSourceUrl(EPISODE_URL, fetchImpl)).resolves.toBe(NORMALIZED_PODCAST_URL);
+    await expect(subscriptionSourceUrl(NORMALIZED_PODCAST_URL, fetchImpl)).resolves.toBe(NORMALIZED_PODCAST_URL);
+    await expect(subscriptionSourceUrl("https://example.com/feed.xml", fetchImpl)).resolves.toBe(
+      "https://example.com/feed.xml"
+    );
   });
 });

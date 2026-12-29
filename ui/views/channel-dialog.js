@@ -104,7 +104,7 @@ function prefillChannelFromSubs(subId) {
   state.title = sub.title || "";
   state.author = sub.author || "";
   state.description = sub.description || "";
-  state.url = sub.url || "";
+  state.url = sub.channelUrl || sub.url || "";
   state.coverUrl = sub.coverUrl || null;
   state.lastSuccessAt = sub.lastSuccessAt || null;
   state.lastError = sub.lastError || null;
@@ -503,7 +503,12 @@ function applyEpisodePayload(data, subId, opts = {}) {
   state.title = data.title || subId;
   state.author = typeof data.author === "string" ? data.author : "";
   state.description = typeof data.description === "string" ? data.description : "";
-  state.url = typeof data.url === "string" ? data.url : state.url || "";
+  state.url =
+    typeof data.channelUrl === "string" && data.channelUrl
+      ? data.channelUrl
+      : typeof data.url === "string"
+        ? data.url
+        : state.url || "";
   state.coverUrl = data.coverUrl || null;
   state.lastSuccessAt =
     typeof data.lastSuccessAt === "number" && Number.isFinite(data.lastSuccessAt)

@@ -43,11 +43,55 @@ afterEach(() => {
 });
 
 describe("copyText", () => {
-  it("uses navigator.clipboard.writeText when available", async () => {
+  it("uses execCommand during the click before the async clipboard API", async () => {
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
+    installFakeDocument(true);
     await expect(copyText("https://keychange.xyz/episodes/feed.xml")).resolves.toBe(true);
-    expect(writeText).toHaveBeenCalledWith("https://keychange.xyz/episodes/feed.xml");
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("falls back to navigator.clipboard.writeText when execCommand returns false", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("window", { isSecureContext: true });
+    installFakeDocument(false);
+    await expect(copyText("https://example.com/feed.xml")).resolves.toBe(true);
+    expect(writeText).toHaveBeenCalledWith("https://example.com/feed.xml");
+  });
+
+  it("does not report success when clipboard readback differs", async () => {
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: vi.fn(async () => undefined),
+        readText: vi.fn(async () => "old clipboard"),
+      },
+    });
+    vi.stubGlobal("window", { isSecureContext: true });
+    installFakeDocument(false);
+    await expect(copyText("https://example.com/feed.xml")).resolves.toBe(false);
+  });
+
+  it("mounts the fallback textarea inside an open dialog", async () => {
+    vi.stubGlobal("navigator", {});
+    const appended: unknown[] = [];
+    const dialog = {
+      appendChild(node: unknown) {
+        appended.push(node);
+        return node;
+      },
+      removeChild(node: unknown) {
+        return node;
+      },
+    };
+    const fake = installFakeDocument(true);
+    (fake.doc as { querySelectorAll?: (sel: string) => unknown[] }).querySelectorAll = (sel: string) => {
+      expect(sel).toBe("dialog[open]");
+      return [dialog];
+    };
+    await expect(copyText("https://example.com/podcast")).resolves.toBe(true);
+    expect(appended).toHaveLength(1);
+    expect(fake.removed).toHaveLength(0);
   });
 
   it("falls back to execCommand when clipboard.writeText rejects", async () => {
@@ -70,7 +114,7 @@ describe("copyText", () => {
     expect(dialog).toMatch(/import \{ copyText \} from "\.\.\/lib\/clipboard\.js"/);
     expect(dialog).toMatch(/copyText\(String\(state\.url/);
     expect(subs).toMatch(/import \{ copyText \} from "\.\.\/lib\/clipboard\.js"/);
-    expect(subs).toMatch(/act === "copy-url"[\s\S]*copyText\(String\(sub\.url/);
+    expect(subs).toMatch(/act === "copy-url"[\s\S]*copyText\(String\(sub\.channelUrl || sub\.url/);
     expect(subs).not.toMatch(/navigator\.clipboard\.writeText\(String\(sub\.url/);
     expect(dialog).not.toMatch(/navigator\.clipboard\.writeText\(String\(state\.url/);
   });

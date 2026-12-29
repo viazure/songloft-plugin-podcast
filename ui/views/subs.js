@@ -938,7 +938,7 @@ export function renderSubs() {
         } else if (act === "set-group") {
           await openSetGroupModal(sub);
         } else if (act === "copy-url") {
-          const ok = await copyText(String(sub.url || ""));
+          const ok = await copyText(String(sub.channelUrl || sub.url || ""));
           if (ok) notify("已复制源地址", "ok");
           else notify("复制失败，请手动选择地址复制", "warn");
         } else if (act === "delete") {
@@ -1339,10 +1339,23 @@ export function bindSubsToolbar() {
   if (btnOpenAdd && addCard) {
     btnOpenAdd.addEventListener("click", () => {
       setHidden(addCard, false);
+      // Narrow screens put the add card above the subscription list; start at the top
+      // so the search box is not left below the fold or behind the soft keyboard.
+      const tab = $("tab-subs");
+      if (tab) tab.scrollTop = 0;
       // Default focus goes to the program search box, not the RSS URL field.
       const field = $("podcastSearch") || $("feedUrl");
-      if (field) field.focus();
+      if (field) {
+        try {
+          field.focus({ preventScroll: true });
+        } catch {
+          field.focus();
+        }
+      }
+      if (tab) tab.scrollTop = 0;
+      syncAddSubKeyboardInset();
     });
+    bindAddSubKeyboardInset(addCard);
   }
   const btnCloseAdd = $("btnCloseAddSub");
   if (btnCloseAdd && addCard) {
@@ -1390,6 +1403,65 @@ export function bindSubsToolbar() {
 
   bindOpmlControls({ closeAddSubCard });
   bindPodcastSearch({ closeAddSubCard });
+}
+
+/**
+ * Soft keyboards on phones often cover the bottom of the layout viewport without
+ * shrinking it. Expose the covered height as --keyboard-inset so the open
+ * add-subscription panel can pad its scroll area, and keep the focused field
+ * inside the visible part above the keyboard.
+ */
+function keyboardInsetPx() {
+  const vv = typeof window !== "undefined" ? window.visualViewport : null;
+  if (!vv) return 0;
+  const overlap = window.innerHeight - (vv.height + vv.offsetTop);
+  return overlap > 80 ? Math.round(overlap) : 0;
+}
+
+function syncAddSubKeyboardInset() {
+  if (typeof document === "undefined") return;
+  document.documentElement.style.setProperty("--keyboard-inset", `${keyboardInsetPx()}px`);
+}
+
+function keepAddSubFieldAboveKeyboard() {
+  const card = $("addSubCard");
+  const tab = $("tab-subs");
+  if (!card || !tab || card.hasAttribute("hidden")) return;
+  syncAddSubKeyboardInset();
+  const active = document.activeElement;
+  if (!active || !card.contains(active) || typeof active.getBoundingClientRect !== "function") return;
+  const vv = window.visualViewport;
+  const visibleTop = vv ? vv.offsetTop : 0;
+  const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+  const rect = active.getBoundingClientRect();
+  const margin = 12;
+  if (rect.bottom > visibleBottom - margin) {
+    tab.scrollTop += rect.bottom - (visibleBottom - margin);
+  } else if (rect.top < visibleTop + margin) {
+    tab.scrollTop -= visibleTop + margin - rect.top;
+  }
+}
+
+let addSubKeyboardBound = false;
+function bindAddSubKeyboardInset(card) {
+  if (addSubKeyboardBound || typeof window === "undefined" || !card) return;
+  addSubKeyboardBound = true;
+  const vv = window.visualViewport;
+  const onViewport = () => {
+    // Wait a frame so the keyboard animation has settled the viewport.
+    const run = () => keepAddSubFieldAboveKeyboard();
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+    else run();
+  };
+  if (vv && typeof vv.addEventListener === "function") {
+    vv.addEventListener("resize", onViewport);
+    vv.addEventListener("scroll", onViewport);
+  }
+  window.addEventListener("resize", onViewport);
+  card.addEventListener("focusin", () => {
+    setTimeout(keepAddSubFieldAboveKeyboard, 50);
+    setTimeout(keepAddSubFieldAboveKeyboard, 300);
+  });
 }
 
 /** Apple Podcasts search inside the add-subscription card (backend proxy). */

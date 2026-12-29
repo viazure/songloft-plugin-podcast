@@ -94,6 +94,7 @@ import {
 import { normalizeFeedUrl } from "./hash";
 import { searchApplePodcasts } from "./podcastSearch";
 import { musicUrlHandler } from "./musicUrl";
+import { subscriptionSourceUrl } from "./xiaoyuzhou";
 
 const router = createRouter();
 
@@ -542,11 +543,14 @@ router.get("/api/subscriptions", async () => {
     // Top-level list plus a per-row flag so the subscription page can show a
     //「常听」badge without a second request.
     frequentFeedUrls: stats.frequentFeedUrls,
-    subscriptions: list.map((sub) => ({
-      ...publicSubscription(sub),
-      frequent: frequent.has(normalizeFeedUrl(sub.url) || sub.url),
-      recentStartCount: recentStartCountOf(stats.recentStartCounts, sub.url),
-    })),
+    subscriptions: await Promise.all(
+      list.map(async (sub) => ({
+        ...publicSubscription(sub),
+        channelUrl: await subscriptionSourceUrl(sub.url),
+        frequent: frequent.has(normalizeFeedUrl(sub.url) || sub.url),
+        recentStartCount: recentStartCountOf(stats.recentStartCounts, sub.url),
+      }))
+    ),
   });
 });
 
@@ -672,6 +676,7 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
     author: sub.author,
     description: sub.description || null,
     url: sub.url,
+    channelUrl: await subscriptionSourceUrl(sub.url),
     lastSuccessAt: sub.lastSuccessAt,
     lastError: sub.lastError || null,
     coverUrl: sub.coverUrl,

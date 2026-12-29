@@ -486,3 +486,41 @@ export async function fetchSubscriptionSource(
   if (classifyXiaoyuzhouUrl(url)) return fetchXiaoyuzhou(url, fetchImpl, options);
   return fetchRss(url, fetchImpl, options);
 }
+
+const episodeChannelUrlCache = new Map<string, string>();
+
+/**
+ * Address shown/copied as the subscription source.
+ * A Xiaoyuzhou episode page is not the channel feed: map it to the podcast page.
+ * Other URLs are returned unchanged. Does not rewrite stored sub.url / sub.id.
+ */
+export async function subscriptionSourceUrl(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+  options: FetchRssOptions = {}
+): Promise<string> {
+  const ref = classifyXiaoyuzhouUrl(url);
+  if (!ref || ref.kind !== "episode") return url;
+  const cached = episodeChannelUrlCache.get(ref.eid);
+  if (cached) return cached;
+  const resolved = await resolveXiaoyuzhouSubscriptionUrl(url, fetchImpl, options);
+  if (!resolved.ok || "passthrough" in resolved) return url;
+  const channel = normalizeDisplayUrl(resolved.url);
+  episodeChannelUrlCache.set(ref.eid, channel);
+  return channel;
+}
+
+function normalizeDisplayUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    u.hostname = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (u.protocol === "http:") u.protocol = "https:";
+    if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
+      u.pathname = u.pathname.replace(/\/+$/, "");
+    }
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
