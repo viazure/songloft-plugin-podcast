@@ -32,6 +32,7 @@ import {
   starredSubs,
 } from "../lib/subGroups.js";
 import { openChannelDialog } from "./channel-dialog.js";
+import { openChannelPreview } from "./channel-preview.js";
 import {
   SUB_SORT_ADDED,
   SUB_SORT_CUSTOM,
@@ -1443,6 +1444,17 @@ function bindPodcastSearch(hooks = {}) {
     resultsBox.innerHTML = results.map(resultRowHtml).join("");
     resultsBox.hidden = results.length === 0;
     resultsBox.querySelectorAll("[data-search-row]").forEach((row) => {
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-search-subscribe]")) return;
+        const feedUrl = row.getAttribute("data-feed-url") || "";
+        if (!feedUrl) return;
+        const item = results.find((x) => x.feedUrl === feedUrl) || {};
+        if (item.subscribed && item.subscriptionId) {
+          void openChannelDialog(item.subscriptionId);
+          return;
+        }
+        void openChannelPreview(feedUrl, item);
+      });
       const btn = row.querySelector("[data-search-subscribe]");
       if (!btn || btn.disabled) return;
       btn.addEventListener("click", async () => {

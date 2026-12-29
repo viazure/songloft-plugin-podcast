@@ -12,12 +12,12 @@ import {
   CHAPTERS_JSON_TIMEOUT_MS,
   enrichEpisodeChaptersFromUrls,
   extractShowNoteTimestamps,
-  fetchRss,
   mergeEpisodeChapters,
   type RssChapter,
   type RssEpisode,
   type RssChannel,
 } from "./rss";
+import { fetchSubscriptionSource, resolveXiaoyuzhouSubscriptionUrl } from "./xiaoyuzhou";
 import {
   appendLog,
   clampSkipSec,
@@ -338,7 +338,7 @@ export async function validateFeedUrl(
   url: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<{ ok: true; channel: RssChannel } | { ok: false; reason: string }> {
-  const result = await fetchRss(url, fetchImpl);
+  const result = await fetchSubscriptionSource(url, fetchImpl);
   if (!result.ok) return result;
   if (result.notModified || !result.channel) {
     return { ok: false, reason: "源无正文" };
@@ -361,7 +361,7 @@ export async function ensureChannelDescription(
     if (!sub) return null;
     if (typeof sub.description === "string" && sub.description.trim()) return sub;
 
-    const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, rssFetchOpts(deps));
+    const parsed = await fetchSubscriptionSource(sub.url, deps.fetchImpl || fetch, rssFetchOpts(deps));
     if (!parsed.ok) return sub;
     if (parsed.notModified || !parsed.channel) return sub;
 
@@ -529,7 +529,7 @@ export async function refreshSubscription(
   // fetchRss deadline settles this await (success or timeout). Per-channel
   // oneJobs / full-job slots MUST be released in the caller's finally when this
   // returns — even though the host HTTP may still occupy a connection.
-  const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, {
+  const parsed = await fetchSubscriptionSource(sub.url, deps.fetchImpl || fetch, {
     ...rssFetchOpts(deps),
     ...(needsFullFeed
       ? {}
@@ -647,7 +647,13 @@ async function addSubscriptionUnlocked(
   urlRaw: string,
   deps: RefreshDeps
 ): Promise<RefreshResult & { already?: boolean }> {
-  const url = normalizeFeedUrl(urlRaw);
+  const resolved = await resolveXiaoyuzhouSubscriptionUrl(
+    urlRaw,
+    deps.fetchImpl || fetch,
+    rssFetchOpts(deps)
+  );
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+  const url = normalizeFeedUrl(resolved.url);
   if (!url) return { ok: false, reason: "URL 为空" };
   const list = await loadSubscriptions();
   const existing = findByUrl(list, url);
@@ -727,7 +733,13 @@ async function updateSubscriptionUrlUnlocked(
   urlRaw: string,
   deps: RefreshDeps
 ): Promise<RefreshResult> {
-  const url = normalizeFeedUrl(urlRaw);
+  const resolved = await resolveXiaoyuzhouSubscriptionUrl(
+    urlRaw,
+    deps.fetchImpl || fetch,
+    rssFetchOpts(deps)
+  );
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+  const url = normalizeFeedUrl(resolved.url);
   if (!url) return { ok: false, reason: "URL 为空" };
   const sub = await getSubscription(id);
   if (!sub) return { ok: false, reason: "订阅不存在" };

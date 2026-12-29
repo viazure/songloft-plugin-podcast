@@ -14,6 +14,7 @@ import {
   reorderSubscriptions,
 } from "./refresh";
 import { pageEpisodes, parseStaleHistoryIndex, uniqueEpisodes } from "./episodeIndex";
+import { previewChannel, previewEpisodesPublic } from "./preview";
 import { runOpmlImport, runOpmlPreview } from "./opmlImport";
 import {
   appendLog,
@@ -574,6 +575,29 @@ router.post("/api/subscriptions", async (req) => {
   });
 });
 
+/** Unsubscribed channel preview. Does not write the subscription list. */
+router.get("/api/subscriptions/preview", async (req) => {
+  const rawQuery = String((req && req.query) || "");
+  const query = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
+  const url = query.get("url") || "";
+  if (!url.trim()) return jsonResponse({ ok: false, error: "需要频道 URL" }, 400);
+  const result = await previewChannel(url);
+  if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 400);
+  const episodes = await previewEpisodesPublic(result.channel);
+  return jsonResponse({
+    ok: true,
+    url: result.channel.url,
+    title: result.channel.title,
+    author: result.channel.author,
+    description: result.channel.description,
+    coverUrl: result.channel.coverUrl,
+    subscribed: result.channel.subscribed,
+    subscriptionId: result.channel.subscriptionId,
+    total: episodes.length,
+    episodes,
+  });
+});
+
 /** Apple Podcasts public search. Must be registered before `:id`. */
 router.get("/api/subscriptions/search", async (req) => {
   const rawQuery = String((req && req.query) || "");
@@ -875,10 +899,12 @@ router.post("/api/refresh", async () => {
 router.post("/api/episodes/prepare", async (req) => {
   const body = readJson(req);
   const subscriptionId = typeof body.subscriptionId === "string" ? body.subscriptionId : "";
-  if (!subscriptionId) return jsonResponse({ ok: false, error: "需要 subscriptionId" }, 400);
+  const feedUrl = typeof body.feedUrl === "string" ? body.feedUrl : "";
+  if (!subscriptionId && !feedUrl) return jsonResponse({ ok: false, error: "需要 subscriptionId 或 feedUrl" }, 400);
   const result = await prepareEpisode(
     {
       subscriptionId,
+      feedUrl: feedUrl || undefined,
       guid: typeof body.guid === "string" ? body.guid : undefined,
       dedupKey: typeof body.dedupKey === "string" ? body.dedupKey : undefined,
       enclosureUrl: typeof body.enclosureUrl === "string" ? body.enclosureUrl : undefined,

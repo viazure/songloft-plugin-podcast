@@ -6,6 +6,8 @@
  */
 
 import { episodeDedupKey } from "./dedup";
+import { feedIdFromUrl } from "./hash";
+import { findPreviewEpisode } from "./preview";
 import { normalizeFeedUrl } from "./hash";
 import {
   appendLog,
@@ -291,11 +293,76 @@ function toCreateInput(sub: Subscription, ep: EpisodeSummary) {
  * already dropped out of the RSS window, reuse the existing host song instead
  * of failing with「剧集不存在」.
  */
+function previewPrepareTarget(opts: PrepareInput): { sub: Subscription; ep: EpisodeSummary } | null {
+  const feedUrl = typeof opts.feedUrl === "string" ? normalizeFeedUrl(opts.feedUrl) || opts.feedUrl.trim() : "";
+  if (!feedUrl) return null;
+  const hit = findPreviewEpisode(feedUrl, opts);
+  if (!hit) return null;
+  const sub: Subscription = {
+    id: feedIdFromUrl(hit.channel.url),
+    url: hit.channel.url,
+    title: hit.channel.title,
+    author: hit.channel.author,
+    description: null,
+    coverUrl: hit.channel.coverUrl,
+    createdAt: 0,
+    updatedAt: 0,
+    lastSuccessAt: null,
+    lastError: null,
+    lastSkippedNonAudio: 0,
+    episodeCount: hit.channel.episodes.length,
+    truncated: false,
+    ...defaultHistoryIndexFields(),
+    skipIntroSec: 0,
+    skipOutroSec: 0,
+    group: null,
+    starredAt: null,
+    episodes: hit.channel.episodes,
+  };
+  return { sub, ep: hit.episode };
+}
+
+async function createPreparedSong(
+  sub: Subscription,
+  ep: EpisodeSummary,
+  songsApi: SongsApi
+): Promise<PrepareResult> {
+  if (!ep.enclosureUrl) return { ok: false, reason: "缺少音频地址", code: "no_enclosure" };
+  try {
+    const input = toCreateInput(sub, ep);
+    const hostDedupKey = input.dedupKey + ":v2";
+    const batch = await songsApi.create([{ ...input, dedupKey: hostDedupKey }]);
+    const song = Array.isArray(batch) ? batch[0] : null;
+    const songId = song && typeof song.id === "number" ? song.id : null;
+    if (songId == null) {
+      const reused = await tryReuseExistingSong(
+        { feedUrl: sub.url, guid: ep.guid || undefined, enclosureUrl: ep.enclosureUrl },
+        songsApi,
+        sub
+      );
+      if (reused) return reused;
+      return { ok: false, reason: "入库未返回 songId", code: "create_failed" };
+    }
+    const updatedEp = { ...ep, songId, dedupKey: input.dedupKey };
+    return { ok: true, songId, created: true, episode: updatedEp, subscription: sub };
+  } catch (e) {
+    const reused = await tryReuseExistingSong(
+      { feedUrl: sub.url, guid: ep.guid || undefined, enclosureUrl: ep.enclosureUrl },
+      songsApi,
+      sub
+    );
+    if (reused) return reused;
+    return { ok: false, reason: sanitizeReason(e), code: "create_failed" };
+  }
+}
+
 export async function prepareEpisode(opts: PrepareInput, songsApi: SongsApi): Promise<PrepareResult> {
   const { sub, ep } = await resolveSubscriptionAndEpisode(opts);
   if (!sub) {
     const reused = await tryReuseExistingSong(opts, songsApi, null);
     if (reused) return reused;
+    const preview = previewPrepareTarget(opts);
+    if (preview) return createPreparedSong(preview.sub, preview.ep, songsApi);
     return { ok: false, reason: "订阅不存在", code: "not_found" };
   }
 

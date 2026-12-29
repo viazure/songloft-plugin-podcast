@@ -1927,6 +1927,29 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* 打开「添加订阅」后，订阅列表卡片会被下方表单挤矮。卡片自身 min-height:0，
+   标题行（窄屏含第二行搜索框）默认又能被压扁，内容便溢出卡片、被后面的
+   添加订阅卡片盖住：星标封面只露上半截，「搜索节目名称」压在封面上。
+   标题行和星标/分组条保持自然高度，列表卡片不低于这些内容，#subList 自身从 0
+   起算避免把整份列表撑开，放不下时由订阅页整体滚动，而不是互相叠在一起。 */
+#tab-subs > .card > .card__head,
+#tab-subs .subs-star-strip,
+#tab-subs .subs-all-bar,
+#tab-subs .sub-group-chips-mount,
+#tab-subs .subs-select-bar {
+  flex-shrink: 0;
+}
+#tab-subs:has(> #addSubCard:not([hidden])) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#tab-subs:has(> #addSubCard:not([hidden])) > .card--fill {
+  min-height: min-content;
+}
+#tab-subs:has(> #addSubCard:not([hidden])) #subList {
+  min-height: 0;
+  flex: 1 1 0;
+}
 .podcast-search {
   display: flex;
   flex-direction: column;
@@ -1981,6 +2004,7 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
 }
 .podcast-search__results[hidden] { display: none; }
 .podcast-search__row {
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 10px;

@@ -45,6 +45,7 @@ export const api = {
 
   listSubscriptions: () => get("/api/subscriptions"),
   searchPodcasts: (term) => get(`/api/subscriptions/search?q=${enc(term)}`),
+  previewChannel: (url) => get(`/api/subscriptions/preview?url=${enc(url)}`),
   /** One subscription row (no episodes): cheap enough to use for skip settings. */
   getSubscription: (id) => get(`/api/subscriptions/${enc(id)}`),
   addSubscription: (url) => post("/api/subscriptions", { url }),
