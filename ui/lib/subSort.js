@@ -24,8 +24,8 @@ const collator =
     : null;
 
 function compareName(a, b) {
-  const left = String((a && (a.title || a.url)) || "");
-  const right = String((b && (b.title || b.url)) || "");
+  const left = a ? String(a.customTitle || a.title || a.url || "") : "";
+  const right = b ? String(b.customTitle || b.title || b.url || "") : "";
   if (collator) return collator.compare(left, right);
   return left.localeCompare(right);
 }

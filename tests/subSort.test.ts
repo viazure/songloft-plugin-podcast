@@ -94,6 +94,19 @@ describe("subscription display sorting", () => {
     expect(sorted).not.toBe(list);
   });
 
+  it("sorts by display alias and falls back to the source title or URL", () => {
+    const list = [
+      { ...sub("a", "A原名", 1), customTitle: "Z别名" },
+      { ...sub("b", "B原名", 2), customTitle: null },
+      { ...sub("c", "C原名", 3), customTitle: "A别名" },
+      { ...sub("d", "D原名", 4), customTitle: "" },
+      { ...sub("e", "", 5), url: "E地址", customTitle: null },
+    ];
+    const sorted = sortSubscriptions(list, SUB_SORT_NAME);
+    expect(sorted.map((s) => s.id)).toEqual(["c", "b", "d", "e", "a"]);
+    expect(list[0].title).toBe("A原名");
+  });
+
   it("sorts by added time, newest first, with name as tiebreaker", () => {
     const added = [
       sub("x", "Same", 5),

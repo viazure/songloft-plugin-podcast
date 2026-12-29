@@ -188,6 +188,10 @@ export interface Subscription {
    * null / absent = not starred; number = when it was last starred (ms).
    */
   starredAt: number | null;
+  /** Skip this channel in scheduled and manual refresh-all passes. Default false. */
+  autoRefreshPaused?: boolean;
+  /** Optional user display alias (never mutates url, id, guid, or source title). */
+  customTitle?: string | null;
   /**
    * True once this channel has merged a full feed under the keep-previous rule.
    * Absent / false (channels stored before the rule changed) = the next refresh
@@ -210,6 +214,19 @@ export function normalizeGroupName(raw: unknown): string | null {
     .trim();
   if (!s) return null;
   return s.length > MAX_GROUP_NAME_CHARS ? s.slice(0, MAX_GROUP_NAME_CHARS) : s;
+}
+
+/** Max characters kept for a user-defined channel display alias. */
+export const MAX_CUSTOM_TITLE_CHARS = 80;
+
+/** Normalize a custom channel display alias: trim, collapse spaces, cap length; empty → null. */
+export function normalizeCustomTitle(raw: unknown): string | null {
+  if (raw == null) return null;
+  const v = String(raw)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!v) return null;
+  return v.length > MAX_CUSTOM_TITLE_CHARS ? v.slice(0, MAX_CUSTOM_TITLE_CHARS) : v;
 }
 
 export function defaultHistoryIndexFields(): {
@@ -1429,6 +1446,8 @@ function normalizeSub(raw: unknown): Subscription | null {
       typeof o.starredAt === "number" && Number.isFinite(o.starredAt) && o.starredAt > 0
         ? o.starredAt
         : null,
+    autoRefreshPaused: o.autoRefreshPaused === true,
+    customTitle: normalizeCustomTitle(o.customTitle),
     retainMerged: o.retainMerged === true,
     episodes,
   };
@@ -1795,6 +1814,10 @@ export type UpsertSubscriptionOptions = {
    * since then, carry later songId values and episodes added after the snapshot.
    */
   episodeSnapshot?: EpisodeSummary[];
+  /** Keep the locked latest autoRefreshPaused unless explicitly false. */
+  preserveAutoRefreshPaused?: boolean;
+  /** Keep the locked latest customTitle unless explicitly false. */
+  preserveCustomTitle?: boolean;
   /** Apply only this episode's songId onto the locked latest episode list. */
   songIdPatch?: {
     guid?: string;
@@ -1802,6 +1825,13 @@ export type UpsertSubscriptionOptions = {
     songId: number;
     nextDedupKey?: string;
   };
+  /** Apply multiple episodes' songIds onto the locked latest episode list in one write. */
+  songIdPatches?: Array<{
+    guid?: string;
+    dedupKey?: string;
+    songId: number;
+    nextDedupKey?: string;
+  }>;
 };
 
 function indexEpisodesByAlias(list: EpisodeSummary[]): Map<string, EpisodeSummary> {
@@ -1874,16 +1904,28 @@ export async function upsertSubscription(
     let episodes = Array.isArray(sub.episodes) ? sub.episodes : latestEpisodes;
     if (opts.keepStoredEpisodes && current) {
       episodes = latestEpisodes;
-    } else if (opts.songIdPatch && current) {
-      const patch = opts.songIdPatch;
+    } else if ((opts.songIdPatches && opts.songIdPatches.length || opts.songIdPatch) && current) {
+      const patches = opts.songIdPatches && opts.songIdPatches.length
+        ? opts.songIdPatches
+        : opts.songIdPatch
+          ? [opts.songIdPatch]
+          : [];
+      const byGuid = new Map<string, (typeof patches)[number]>();
+      const byDedup = new Map<string, (typeof patches)[number]>();
+      for (const p of patches) {
+        if (p.guid) byGuid.set(p.guid, p);
+        if (p.dedupKey) byDedup.set(p.dedupKey, p);
+      }
       episodes = latestEpisodes.map((row) => {
-        const guidHit = !!patch.guid && row.guid === patch.guid;
-        const dedupHit = !!patch.dedupKey && row.dedupKey === patch.dedupKey;
-        if (!guidHit && !dedupHit) return row;
+        const hit =
+          (row.guid && byGuid.get(row.guid)) ||
+          (row.dedupKey && byDedup.get(row.dedupKey)) ||
+          null;
+        if (!hit) return row;
         return {
           ...row,
-          songId: patch.songId,
-          dedupKey: patch.nextDedupKey || row.dedupKey,
+          songId: hit.songId,
+          dedupKey: hit.nextDedupKey || row.dedupKey,
         };
       });
     } else if (opts.episodeSnapshot && current) {
@@ -1899,12 +1941,16 @@ export async function upsertSubscription(
       const keepStar = opts.preserveStar ?? preserveUserFields;
       const keepGroup = opts.preserveGroup ?? preserveUserFields;
       const keepSkip = opts.preserveSkip ?? preserveUserFields;
+      const keepPaused = opts.preserveAutoRefreshPaused !== false;
+      const keepCustomTitle = opts.preserveCustomTitle !== false;
       next = {
         ...next,
         starredAt: keepStar ? current.starredAt : next.starredAt,
         group: keepGroup ? current.group : next.group,
         skipIntroSec: keepSkip ? current.skipIntroSec : next.skipIntroSec,
         skipOutroSec: keepSkip ? current.skipOutroSec : next.skipOutroSec,
+        autoRefreshPaused: keepPaused ? Boolean(current.autoRefreshPaused) : Boolean(next.autoRefreshPaused),
+        customTitle: keepCustomTitle ? normalizeCustomTitle(current.customTitle) : normalizeCustomTitle(next.customTitle),
       };
     }
 
@@ -2109,6 +2155,72 @@ export async function setSubscriptionsStar(
     }
     if (updated > 0) await writeSubscriptionMetasUnlocked(list);
     return { ok: true, updated };
+  });
+}
+
+/**
+ * Pause or resume automatic / refresh-all updates for a single channel.
+ * Never deletes episodes or touches progress / favorites / history.
+ */
+export async function setSubscriptionAutoRefreshPaused(
+  id: string,
+  paused: boolean
+): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const sub = list.find((s) => s.id === id);
+    if (!sub) return { ok: false, reason: "订阅不存在" };
+    sub.autoRefreshPaused = paused === true;
+    await writeSubscriptionMetasUnlocked(list);
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    return { ok: true, subscription: attachEpisodes(sub, episodes) };
+  });
+}
+
+/** Batch pause / resume auto-refresh for multiple channels. */
+export async function setSubscriptionsAutoRefreshPaused(
+  ids: string[],
+  paused: boolean
+): Promise<{ ok: true; updated: number } | { ok: false; reason: string }> {
+  const idSet = new Set(
+    (Array.isArray(ids) ? ids : []).map((x) => String(x ?? "").trim()).filter(Boolean)
+  );
+  if (!idSet.size) return { ok: false, reason: "需要 ids" };
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const target = paused === true;
+    let updated = 0;
+    for (const sub of list) {
+      if (!idSet.has(sub.id)) continue;
+      if (Boolean(sub.autoRefreshPaused) !== target) {
+        sub.autoRefreshPaused = target;
+        updated += 1;
+      }
+    }
+    if (updated > 0) await writeSubscriptionMetasUnlocked(list);
+    return { ok: true, updated };
+  });
+}
+
+/**
+ * Set or clear a user-defined display alias for a channel.
+ * Never mutates sub.url, sub.id, guid, or source title.
+ */
+export async function updateSubscriptionCustomTitle(
+  id: string,
+  customTitle: string | null
+): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const sub = list.find((s) => s.id === id);
+    if (!sub) return { ok: false, reason: "订阅不存在" };
+    sub.customTitle = normalizeCustomTitle(customTitle);
+    await writeSubscriptionMetasUnlocked(list);
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    return { ok: true, subscription: attachEpisodes(sub, episodes) };
   });
 }
 
@@ -2690,6 +2802,8 @@ export function publicSubscription(s: Subscription) {
     skipOutroSec: clampSkipSec(s.skipOutroSec, 0),
     group: s.group || null,
     starredAt: typeof s.starredAt === "number" && s.starredAt > 0 ? s.starredAt : null,
+    autoRefreshPaused: Boolean(s.autoRefreshPaused),
+    customTitle: normalizeCustomTitle(s.customTitle),
   };
 }
 

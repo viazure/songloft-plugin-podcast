@@ -68,7 +68,27 @@ let subsSort = "custom";
 let subsSorting = false;
 let dragJustFinished = false;
 const pendingState = { opmlText: null };
-const selectState = { mode: false, keys: new Set() };
+const selectState = { mode: false, keys: new Set(), selectedOnly: false };
+
+/** Display title prefers user custom alias without altering source title/url/id. */
+export function subDisplayTitle(sub) {
+  if (!sub) return "";
+  const custom = typeof sub.customTitle === "string" ? sub.customTitle.trim() : "";
+  if (custom) return custom;
+  const title = typeof sub.title === "string" ? sub.title.trim() : "";
+  return title || (typeof sub.url === "string" ? sub.url : "");
+}
+
+function currentFilteredSubs(all) {
+  const grouped = sortSubscriptions(filterSubsByGroup(all, subGroupFilter), subsSort);
+  if (!subQuery.trim()) return grouped;
+  return grouped.filter(
+    (item) =>
+      matchesQuery(subDisplayTitle(item), subQuery) ||
+      matchesQuery(item.title, subQuery) ||
+      matchesQuery(item.url, subQuery)
+  );
+}
 
 /** Drag handles only exist in compact custom order, outside multi-select. */
 function canSortSubsNow() {
@@ -528,11 +548,29 @@ async function openMoveSelectedToGroupModal() {
   });
 }
 
+/** Drop selected ids whose subscriptions no longer exist. */
+function pruneSubsSelection() {
+  if (!selectState.keys.size) return;
+  const existing = new Set((getData().subs || []).filter(Boolean).map((s) => s.id));
+  let removed = false;
+  for (const key of selectState.keys) {
+    if (!existing.has(key)) {
+      selectState.keys.delete(key);
+      removed = true;
+    }
+  }
+  if (removed && selectState.keys.size === 0) selectState.selectedOnly = false;
+}
+
 function syncSubsSelectUi() {
+  pruneSubsSelection();
   const bar = $("subsSelectBar");
+  const selectAllBtn = $("btnSubsSelectAll");
+  const selectedOnlyBtn = $("btnSubsSelectedOnly");
   const del = $("btnSubsDeleteSelected");
   const move = $("btnSubsMoveGroup");
   const star = $("btnSubsStarSelected");
+  const pauseBtn = $("btnSubsPauseSelected");
   const count = $("subsSelectCount");
   const toggle = $("btnSubsSelect");
   const sort = $("btnSubsSort");
@@ -542,16 +580,37 @@ function syncSubsSelectUi() {
     sort.disabled = selectState.mode;
     sort.setAttribute("aria-disabled", selectState.mode ? "true" : "false");
   }
+  const all = getData().subs || [];
+  const filtered = currentFilteredSubs(all);
+  if (selectAllBtn) {
+    const allVisibleSelected =
+      filtered.length > 0 && filtered.every((item) => selectState.keys.has(item.id));
+    selectAllBtn.disabled = filtered.length === 0;
+    selectAllBtn.textContent = allVisibleSelected ? "取消全选" : "全选当前";
+  }
+  if (selectedOnlyBtn) {
+    selectedOnlyBtn.classList.toggle("is-on", selectState.selectedOnly);
+    selectedOnlyBtn.setAttribute("aria-pressed", selectState.selectedOnly ? "true" : "false");
+    selectedOnlyBtn.disabled = !selectState.selectedOnly && selectState.keys.size === 0;
+  }
   if (del) del.disabled = selectState.keys.size === 0;
   if (move) move.disabled = selectState.keys.size === 0;
+  const selected = all.filter((item) => item && selectState.keys.has(item.id));
   if (star) {
-    const selected = (getData().subs || []).filter((s) => s && selectState.keys.has(s.id));
     const allStarred =
       selected.length > 0 &&
       selected.length === selectState.keys.size &&
-      selected.every((s) => typeof s.starredAt === "number" && s.starredAt > 0);
+      selected.every((item) => typeof item.starredAt === "number" && item.starredAt > 0);
     star.disabled = selectState.keys.size === 0;
     star.textContent = allStarred ? "取消星标" : "星标";
+  }
+  if (pauseBtn) {
+    const allPaused =
+      selected.length > 0 &&
+      selected.length === selectState.keys.size &&
+      selected.every((item) => item.autoRefreshPaused === true);
+    pauseBtn.disabled = selectState.keys.size === 0;
+    pauseBtn.textContent = allPaused ? "恢复自动更新" : "暂停自动更新";
   }
   if (count) {
     count.textContent = selectState.mode
@@ -570,7 +629,10 @@ function syncSubsSelectUi() {
 
 function setSubsSelectMode(on) {
   selectState.mode = !!on;
-  if (!on) selectState.keys.clear();
+  if (!on) {
+    selectState.keys.clear();
+    selectState.selectedOnly = false;
+  }
   if (selectState.mode) {
     // Multi-select only manages rows; leave sortable mode and its handles.
     subsSorting = false;
@@ -582,7 +644,7 @@ function setSubsSelectMode(on) {
 
 function subCoverHtml(sub) {
   const abs = absoluteCoverUrl(sub.coverUrl);
-  const letterSrc = String(sub.title || "?").trim();
+  const letterSrc = String(subDisplayTitle(sub) || "?").trim();
   const letter = letterSrc.charAt(0).toUpperCase() || "?";
   const color = colorFromString(letterSrc === "?" ? "" : letterSrc);
   if (abs) {
@@ -645,7 +707,7 @@ function paintStarStrip(all) {
     `<div class="subs-star-strip__track">` +
     starred
       .map((sub) => {
-        const label = sub.title || sub.url || "频道";
+        const label = subDisplayTitle(sub) || "频道";
         const id = escapeHtml(sub.id);
         return (
           `<span class="subs-star-strip__cell">` +
@@ -676,6 +738,7 @@ function showSubscriptionBadges() {
 }
 
 export function renderSubs() {
+  pruneSubsSelection();
   const box = $("subList");
   if (!box) return;
   const all = getData().subs || [];
@@ -689,19 +752,23 @@ export function renderSubs() {
     return;
   }
 
-  const grouped = sortSubscriptions(filterSubsByGroup(all, subGroupFilter), subsSort);
-  const list = subQuery.trim()
-    ? grouped.filter((s) => matchesQuery(s.title, subQuery) || matchesQuery(s.url, subQuery))
-    : grouped;
+  const filtered = currentFilteredSubs(all);
+  const list =
+    selectState.mode && selectState.selectedOnly
+      ? filtered.filter((item) => selectState.keys.has(item.id))
+      : filtered;
 
   if (!list.length) {
-    const emptyMsg = subQuery.trim()
-      ? `没有匹配「${escapeHtml(subQuery)}」的频道。`
-      : subGroupFilter === UNGROUPED_FILTER
-        ? "没有未分组的频道。"
-        : subGroupFilter
-          ? `「${escapeHtml(subGroupFilter)}」里还没有频道。`
-          : "没有匹配的频道。";
+    const emptyMsg =
+      selectState.mode && selectState.selectedOnly
+        ? "当前筛选下没有已选频道。"
+        : subQuery.trim()
+          ? `没有匹配「${escapeHtml(subQuery)}」的频道。`
+          : subGroupFilter === UNGROUPED_FILTER
+            ? "没有未分组的频道。"
+            : subGroupFilter
+              ? `「${escapeHtml(subGroupFilter)}」里还没有频道。`
+              : "没有匹配的频道。";
     box.innerHTML = `<div class="empty">${emptyMsg}</div>`;
     syncSubClear();
     syncSubsSelectUi();
@@ -743,6 +810,12 @@ export function renderSubs() {
                 key: typeof s.starredAt === "number" && s.starredAt > 0 ? "unstar" : "star",
                 label: typeof s.starredAt === "number" && s.starredAt > 0 ? "取消星标" : "星标",
                 iconName: "star",
+                attrs: `data-idx="${idx}"`,
+              },
+              {
+                key: s.autoRefreshPaused ? "resume-auto-refresh" : "pause-auto-refresh",
+                label: s.autoRefreshPaused ? "恢复自动更新" : "暂停自动更新",
+                iconName: s.autoRefreshPaused ? "play" : "pause",
                 attrs: `data-idx="${idx}"`,
               },
               {
@@ -803,7 +876,11 @@ export function renderSubs() {
         starBadge +
         frequentBadge +
         `<div class="sub-card__body">` +
-        `<div class="sub-card__title">${escapeHtml(s.title || s.url)}</div>` +
+        `<div class="sub-card__title">${escapeHtml(subDisplayTitle(s))}${
+          s.autoRefreshPaused
+            ? '<span class="sub-card__paused" title="已暂停自动更新">已暂停</span>'
+            : ""
+        }</div>` +
         authorHtml +
         groupHtml +
         `</div>` +
@@ -930,6 +1007,20 @@ export function renderSubs() {
               return;
             }
             notify(starred ? "已星标" : "已取消星标", "ok");
+            await reloadSubs();
+            renderSubs();
+          } catch (e) {
+            notify(String(e), "err");
+          }
+        } else if (act === "pause-auto-refresh" || act === "resume-auto-refresh") {
+          const paused = act === "pause-auto-refresh";
+          try {
+            const r = await api.setAutoRefreshPaused(sub.id, paused);
+            if (!r || !r.ok) {
+              notify((r && r.error) || "自动更新设置保存失败", "err");
+              return;
+            }
+            notify(paused ? "已暂停该频道自动更新" : "已恢复该频道自动更新", "ok");
             await reloadSubs();
             renderSubs();
           } catch (e) {
@@ -1251,6 +1342,52 @@ export function bindSubsToolbar() {
   if (selectCancel) {
     selectCancel.addEventListener("click", () => setSubsSelectMode(false));
   }
+  const selectAllBtn = $("btnSubsSelectAll");
+  if (selectAllBtn) {
+    selectAllBtn.addEventListener("click", () => {
+      const filtered = currentFilteredSubs(getData().subs || []);
+      const allSelected =
+        filtered.length > 0 && filtered.every((item) => selectState.keys.has(item.id));
+      if (allSelected) {
+        for (const item of filtered) selectState.keys.delete(item.id);
+      } else {
+        for (const item of filtered) selectState.keys.add(item.id);
+      }
+      syncSubsSelectUi();
+      renderSubs();
+    });
+  }
+  const selectedOnlyBtn = $("btnSubsSelectedOnly");
+  if (selectedOnlyBtn) {
+    selectedOnlyBtn.addEventListener("click", () => {
+      selectState.selectedOnly = !selectState.selectedOnly;
+      syncSubsSelectUi();
+      renderSubs();
+    });
+  }
+  const pauseSelected = $("btnSubsPauseSelected");
+  if (pauseSelected) {
+    pauseSelected.addEventListener("click", async () => {
+      const ids = Array.from(selectState.keys);
+      if (!ids.length) return;
+      const selected = (getData().subs || []).filter((item) => item && selectState.keys.has(item.id));
+      const paused = selected.some((item) => item.autoRefreshPaused !== true);
+      try {
+        const r = await api.batchAutoRefreshPaused(ids, paused);
+        if (!r || !r.ok) {
+          notify((r && r.error) || "自动更新设置保存失败", "err");
+          return;
+        }
+        notify(paused ? "已暂停所选频道自动更新" : "已恢复所选频道自动更新", "ok");
+        selectState.keys.clear();
+        setSubsSelectMode(false);
+        await reloadSubs();
+        renderSubs();
+      } catch (e) {
+        notify(String(e), "err");
+      }
+    });
+  }
   const deleteSelected = $("btnSubsDeleteSelected");
   if (deleteSelected) {
     deleteSelected.addEventListener("click", async () => {
@@ -1475,6 +1612,28 @@ function bindPodcastSearch(hooks = {}) {
   let timer = null;
   let seq = 0;
   let results = [];
+  let resultsCollapsed = false;
+
+  const renderResultsBar = () => {
+    if (!results.length) return;
+    status.hidden = false;
+    status.textContent = "";
+    const summary = document.createElement("span");
+    summary.textContent = `找到 ${results.length} 个节目`;
+    status.appendChild(summary);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "btn btn--ghost btn--sm podcast-search__toggle";
+    toggle.setAttribute("data-search-collapse-toggle", "1");
+    toggle.setAttribute("aria-expanded", resultsCollapsed ? "false" : "true");
+    toggle.textContent = resultsCollapsed ? `展开结果（${results.length}）` : "收起结果";
+    toggle.addEventListener("click", () => {
+      resultsCollapsed = !resultsCollapsed;
+      resultsBox.hidden = resultsCollapsed;
+      renderResultsBar();
+    });
+    status.appendChild(toggle);
+  };
 
   const setStatus = (text, withRetry = false) => {
     status.hidden = !text;
@@ -1572,27 +1731,35 @@ function bindPodcastSearch(hooks = {}) {
       if (mySeq !== seq) return;
       if (!r || !r.ok) {
         results = [];
+        resultsCollapsed = false;
         resultsBox.hidden = true;
         resultsBox.innerHTML = "";
-        setStatus("搜索失败", true);
+        const errMsg =
+          (r && typeof r.error === "string" && r.error.trim()) ||
+          (r && r.rateLimited ? "搜索过于频繁，请稍后再试" : "搜索失败");
+        setStatus(errMsg, true);
         return;
       }
       results = Array.isArray(r.results) ? r.results : [];
+      resultsCollapsed = false;
       if (!results.length) {
         resultsBox.hidden = true;
         resultsBox.innerHTML = "";
         setStatus("没有找到节目。可以改用下面的 RSS URL。");
         return;
       }
-      setStatus("");
+      renderResultsBar();
       resultsBox.hidden = false;
       paintResults();
     } catch (e) {
       if (mySeq !== seq) return;
       results = [];
+      resultsCollapsed = false;
       resultsBox.hidden = true;
       resultsBox.innerHTML = "";
-      setStatus("搜索失败", true);
+      const errMsg =
+        (e && typeof e.message === "string" && e.message.trim()) || "搜索失败";
+      setStatus(errMsg, true);
     }
   };
 
@@ -1612,6 +1779,11 @@ function bindPodcastSearch(hooks = {}) {
         timer = null;
       }
       void runSearch(true);
+    } else if (ev.key === "Escape" && results.length && !resultsCollapsed) {
+      ev.preventDefault();
+      resultsCollapsed = true;
+      resultsBox.hidden = true;
+      renderResultsBar();
     }
   });
   if (clear) {

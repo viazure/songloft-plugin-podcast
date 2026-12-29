@@ -650,6 +650,10 @@ export function requestFeedRefresh({ quietBusy = false } = {}) {
         paintRecentRefreshHint(false);
         setRecentListError(null);
         renderRecent();
+        const skippedPaused = Number(r && r.skippedPaused) || 0;
+        if (!quietBusy && skippedPaused > 0) {
+          notify(`已刷新，跳过 ${skippedPaused} 个已暂停自动更新的频道`, "muted");
+        }
       } catch (e) {
         if (!quietBusy) {
           notify(humanizeRefreshFailure(e, "刷新后读取更新失败"), "err");

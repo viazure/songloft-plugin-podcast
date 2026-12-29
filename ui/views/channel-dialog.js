@@ -59,6 +59,8 @@ function emptyChannelState(subId = "") {
     modal: null,
     subId,
     title: "",
+    customTitle: null,
+    autoRefreshPaused: false,
     author: "",
     description: "",
     url: "",
@@ -102,6 +104,8 @@ function prefillChannelFromSubs(subId) {
   const sub = (getData().subs || []).find((s) => s && s.id === subId);
   if (!sub) return;
   state.title = sub.title || "";
+  state.customTitle = typeof sub.customTitle === "string" && sub.customTitle.trim() ? sub.customTitle.trim() : null;
+  state.autoRefreshPaused = sub.autoRefreshPaused === true;
   state.author = sub.author || "";
   state.description = sub.description || "";
   state.url = sub.channelUrl || sub.url || "";
@@ -268,16 +272,26 @@ function paintHero(body) {
   const extra = body.querySelector("#channelAboutExtra");
   const urlEl = body.querySelector("#channelUrl");
   const lastEl = body.querySelector("#channelLastSuccess");
+  const displayTitle = state.customTitle || state.title || "";
   if (cover) cover.innerHTML = channelCoverHtml();
-  if (title) title.textContent = state.title || "";
+  if (title) title.textContent = displayTitle;
   if (author) {
     const a = String(state.author || "").trim();
     author.hidden = !a;
     author.textContent = a;
   }
   if (count) {
-    if (state.loading && !state.total) count.textContent = "加载中…";
-    else count.textContent = state.total ? `共 ${state.total} 集` : "共 0 集";
+    const baseCount =
+      state.loading && !state.total
+        ? "加载中…"
+        : state.total
+          ? `共 ${state.total} 集`
+          : "共 0 集";
+    count.innerHTML =
+      escapeHtml(baseCount) +
+      (state.autoRefreshPaused
+        ? ' <span class="channel-dialog__paused-badge">已暂停自动更新</span>'
+        : "");
   }
   const text = String(state.description || "").trim();
   const hasDesc = !!text;
@@ -308,6 +322,20 @@ function paintHero(body) {
         ? `上次刷新成功 ${fmtTime(state.lastSuccessAt)}`
         : "还没有成功刷新记录";
     }
+  }
+  const pauseToggle = body.querySelector("#channelToggleAutoRefresh");
+  if (pauseToggle) {
+    pauseToggle.textContent = state.autoRefreshPaused ? "恢复自动更新" : "暂停自动更新";
+    pauseToggle.setAttribute("aria-pressed", state.autoRefreshPaused ? "true" : "false");
+  }
+  const aliasInput = body.querySelector("#channelAliasInput");
+  if (aliasInput && document.activeElement !== aliasInput) {
+    aliasInput.value = state.customTitle || "";
+    aliasInput.placeholder = state.title ? `原名：${state.title}（留空还原）` : "显示别名（留空还原原名）";
+  }
+  const aliasReset = body.querySelector("#channelAliasReset");
+  if (aliasReset) {
+    aliasReset.hidden = !state.customTitle;
   }
   paintSkipEditor(body);
 }
@@ -501,6 +529,9 @@ function applyEpisodePayload(data, subId, opts = {}) {
   const append = !!opts.append;
   state.subId = subId;
   state.title = data.title || subId;
+  const cachedSub = (getData().subs || []).find((s) => s && s.id === subId);
+  state.customTitle = data.customTitle !== undefined ? (typeof data.customTitle === "string" && data.customTitle.trim() ? data.customTitle.trim() : null) : (cachedSub && cachedSub.customTitle ? cachedSub.customTitle : null);
+  state.autoRefreshPaused = data.autoRefreshPaused !== undefined ? data.autoRefreshPaused === true : Boolean(cachedSub && cachedSub.autoRefreshPaused);
   state.author = typeof data.author === "string" ? data.author : "";
   state.description = typeof data.description === "string" ? data.description : "";
   state.url =
@@ -810,7 +841,7 @@ async function loadEpisodes(body, subId, opts = {}) {
 
   applyEpisodePayload(data, subId, { append: false });
   state.loading = false;
-  setModalTitle(state.title || "");
+  setModalTitle(state.customTitle || state.title || "");
   paintHero(body);
   paintIndexStatus(body);
 
@@ -912,7 +943,15 @@ export async function openChannelDialog(subId) {
     `<button type="button" class="btn btn--ghost btn--sm" id="channelCopyUrl" title="复制源地址">` +
     `<span data-icon="copy" data-size="14"></span><span>复制</span></button>` +
     `</div>` +
+    `<div class="channel-dialog__meta-row">` +
     `<div class="channel-dialog__last-success muted" id="channelLastSuccess"></div>` +
+    `<button type="button" class="btn btn--ghost btn--sm" id="channelToggleAutoRefresh" aria-pressed="false">暂停自动更新</button>` +
+    `</div>` +
+    `<div class="channel-dialog__alias-row">` +
+    `<input type="text" id="channelAliasInput" maxlength="80" placeholder="显示别名（留空还原原名）" aria-label="频道显示别名" />` +
+    `<button type="button" class="btn btn--ghost btn--sm" id="channelAliasSave">保存别名</button>` +
+    `<button type="button" class="btn btn--ghost btn--sm" id="channelAliasReset" hidden>还原原名</button>` +
+    `</div>` +
     `</div></div>` +
     `<details class="channel-dialog__skip" id="channelSkipPanel">` +
     `<summary class="channel-dialog__skip-summary">` +
@@ -966,6 +1005,72 @@ export async function openChannelDialog(subId) {
     if (ok) notify("已复制源地址", "ok");
     else notify("复制失败，请手动选择地址复制", "warn");
   });
+
+  const pauseToggleBtn = body.querySelector("#channelToggleAutoRefresh");
+  if (pauseToggleBtn) {
+    pauseToggleBtn.addEventListener("click", async () => {
+      const nextPaused = !state.autoRefreshPaused;
+      pauseToggleBtn.disabled = true;
+      try {
+        const r = await api.setAutoRefreshPaused(subId, nextPaused);
+        if (!r || !r.ok) {
+          notify((r && r.error) || "自动更新设置保存失败", "err");
+          return;
+        }
+        state.autoRefreshPaused = nextPaused;
+        paintHero(body);
+        notify(nextPaused ? "已暂停该频道自动更新" : "已恢复该频道自动更新", "ok");
+        void reloadSubs();
+      } catch (e) {
+        notify(String(e), "err");
+      } finally {
+        pauseToggleBtn.disabled = false;
+      }
+    });
+  }
+
+  const saveAlias = async (rawValue) => {
+    const saveBtn = body.querySelector("#channelAliasSave");
+    const resetBtn = body.querySelector("#channelAliasReset");
+    const val = typeof rawValue === "string" ? rawValue.trim() : "";
+    if (saveBtn) saveBtn.disabled = true;
+    if (resetBtn) resetBtn.disabled = true;
+    try {
+      const r = await api.updateSubscriptionCustomTitle(subId, val || null);
+      if (!r || !r.ok) {
+        notify((r && r.error) || "别名保存失败", "err");
+        return;
+      }
+      state.customTitle =
+        r.subscription && typeof r.subscription.customTitle === "string" && r.subscription.customTitle
+          ? r.subscription.customTitle
+          : null;
+      setModalTitle(state.customTitle || state.title || "");
+      paintHero(body);
+      notify(state.customTitle ? "已更新显示别名" : "已还原原名", "ok");
+      void reloadSubs();
+    } catch (e) {
+      notify(String(e), "err");
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+      if (resetBtn) resetBtn.disabled = false;
+    }
+  };
+  const aliasSaveBtn = body.querySelector("#channelAliasSave");
+  const aliasResetBtn = body.querySelector("#channelAliasReset");
+  const aliasInputEl = body.querySelector("#channelAliasInput");
+  if (aliasSaveBtn && aliasInputEl) {
+    aliasSaveBtn.addEventListener("click", () => void saveAlias(aliasInputEl.value));
+    aliasInputEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void saveAlias(aliasInputEl.value);
+      }
+    });
+  }
+  if (aliasResetBtn) {
+    aliasResetBtn.addEventListener("click", () => void saveAlias(""));
+  }
 
   const stopQueueUi = onQueueChange((index, opts) => {
     const listEl = body.querySelector("#channelEpList");

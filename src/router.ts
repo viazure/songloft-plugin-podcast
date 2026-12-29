@@ -5,7 +5,7 @@ import {
   deleteSubscription,
   deleteSubscriptions,
   startManualRefreshOne,
-  startManualRefreshAll,
+  acceptManualRefreshAll,
   getRefreshJobSnapshot,
   updateSubscriptionUrl,
   updateSubscriptionSkip,
@@ -15,6 +15,7 @@ import {
 } from "./refresh";
 import { pageEpisodes, parseStaleHistoryIndex, uniqueEpisodes } from "./episodeIndex";
 import { previewChannel, previewEpisodesPublic } from "./preview";
+import { fetchXiaoyuzhouEpisodeComments } from "./xiaoyuzhouComments";
 import { runOpmlImport, runOpmlPreview } from "./opmlImport";
 import {
   appendLog,
@@ -43,8 +44,11 @@ import {
   rememberSongMapping,
   saveRefreshSchedule,
   saveSettings,
+  setSubscriptionAutoRefreshPaused,
+  setSubscriptionsAutoRefreshPaused,
   setSubscriptionStar,
   setSubscriptionsStar,
+  updateSubscriptionCustomTitle,
   toggleFavorite,
   touchHistoryProgress,
   upsertProgress,
@@ -692,6 +696,8 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
     cap: MAX_HISTORY_INDEX,
     skipIntroSec: sub.skipIntroSec || 0,
     skipOutroSec: sub.skipOutroSec || 0,
+    autoRefreshPaused: Boolean(sub.autoRefreshPaused),
+    customTitle: sub.customTitle || null,
     total: paged.total,
     offset: paged.offset,
     limit: paged.limit,
@@ -709,7 +715,9 @@ router.put("/api/subscriptions/:id", async (req, params) => {
   const hasSkipIntro = body.skipIntroSec !== undefined;
   const hasSkipOutro = body.skipOutroSec !== undefined;
   const hasGroup = Object.prototype.hasOwnProperty.call(body, "group");
-  const metaOnly = !url && (hasSkipIntro || hasSkipOutro || hasGroup);
+  const hasAutoRefreshPaused = Object.prototype.hasOwnProperty.call(body, "autoRefreshPaused");
+  const hasCustomTitle = Object.prototype.hasOwnProperty.call(body, "customTitle");
+  const metaOnly = !url && (hasSkipIntro || hasSkipOutro || hasGroup || hasAutoRefreshPaused || hasCustomTitle);
 
   if (metaOnly) {
     let subscription = null as ReturnType<typeof publicSubscription> | null;
@@ -731,6 +739,26 @@ router.put("/api/subscriptions/:id", async (req, params) => {
             ? body.group
             : String(body.group);
       const result = await updateSubscriptionGroup(id, groupRaw);
+      if (!result.ok) {
+        return jsonResponse({ ok: false, error: result.reason }, 404);
+      }
+      subscription = publicSubscription(result.subscription);
+    }
+    if (hasAutoRefreshPaused) {
+      const result = await setSubscriptionAutoRefreshPaused(id, body.autoRefreshPaused === true);
+      if (!result.ok) {
+        return jsonResponse({ ok: false, error: result.reason }, 404);
+      }
+      subscription = publicSubscription(result.subscription);
+    }
+    if (hasCustomTitle) {
+      const titleRaw =
+        body.customTitle == null || body.customTitle === ""
+          ? null
+          : typeof body.customTitle === "string"
+            ? body.customTitle
+            : String(body.customTitle);
+      const result = await updateSubscriptionCustomTitle(id, titleRaw);
       if (!result.ok) {
         return jsonResponse({ ok: false, error: result.reason }, 404);
       }
@@ -873,6 +901,23 @@ router.post("/api/subscriptions/batch-star", async (req) => {
   if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 400);
   return jsonResponse({ ok: true, updatedCount: result.updated, starred: body.starred === true });
 });
+router.post("/api/subscriptions/:id/auto-refresh", async (req, params) => {
+  const id = params.id || "";
+  const body = readJson(req);
+  const paused = body.paused === true;
+  const result = await setSubscriptionAutoRefreshPaused(id, paused);
+  if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 404);
+  return jsonResponse({ ok: true, subscription: publicSubscription(result.subscription) });
+});
+router.post("/api/subscriptions/batch-auto-refresh", async (req) => {
+  const body = readJson(req);
+  const raw = Array.isArray(body.ids) ? body.ids : [];
+  const ids = raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+  if (!ids.length) return jsonResponse({ ok: false, error: "需要 ids" }, 400);
+  const result = await setSubscriptionsAutoRefreshPaused(ids, body.paused === true);
+  if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 400);
+  return jsonResponse({ ok: true, updatedCount: result.updated, paused: body.paused === true });
+});
 router.post("/api/subscriptions/:id/refresh", async (_req, params) => {
   // Return immediately so progress / history / episodes GETs are not stuck behind a
   // long RSS pass when the host serializes plugin HTTP. Clients poll refreshBusy.
@@ -893,12 +938,25 @@ router.post("/api/refresh", async () => {
   // Return immediately so history/queue GETs are not stuck behind a long RSS pass
   // when the host serializes plugin HTTP. Clients poll refreshBusy on /api/status.
   // Duplicate accepts join the in-flight full job (joined) instead of 409.
-  const run = startManualRefreshAll();
+  const run = await acceptManualRefreshAll();
   return jsonResponse({
     ok: true,
     started: true,
     joined: !!run.joined,
+    ...(run.skippedPaused !== undefined ? { skippedPaused: run.skippedPaused } : {}),
   });
+});
+
+/** On-demand Xiaoyuzhou public episode hot comments (decoupled from refresh/playback). */
+router.get("/api/episodes/comments", async (req) => {
+  const rawQuery = String((req && req.query) || "");
+  const query = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
+  const result = await fetchXiaoyuzhouEpisodeComments({
+    feedUrl: query.get("feedUrl") || "",
+    guid: query.get("guid") || "",
+    link: query.get("link") || "",
+  });
+  return jsonResponse(result);
 });
 
 router.post("/api/episodes/prepare", async (req) => {

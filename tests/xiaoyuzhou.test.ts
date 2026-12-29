@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   classifyXiaoyuzhouUrl,
   extractXiaoyuzhouEid,
@@ -383,5 +383,73 @@ describe("subscription source address", () => {
     await expect(subscriptionSourceUrl("https://example.com/feed.xml", fetchImpl)).resolves.toBe(
       "https://example.com/feed.xml"
     );
+  });
+});
+
+describe("Xiaoyuzhou chapter extraction", () => {
+  it("extracts chapters from full untruncated description and shownotes in primary parse", () => {
+    const longPrefix = "前情提要：".repeat(1300); // > 6000 chars before timestamps
+    const html = nextHtml({
+      podcast: {
+        pid: PID,
+        title: "带章节的节目",
+        episodes: [
+          {
+            eid: EID_1,
+            title: "长文带时间轴",
+            duration: 3600,
+            enclosure: { url: "https://media.xyzcdn.net/long.m4a" },
+            description: `${longPrefix}\n01:43 羽绒市场\n29:03 鲍鱼产业\n01:02:09 奶龙奶蛙`,
+          },
+          {
+            eid: EID_2,
+            title: "HTML shownotes 带时间轴",
+            duration: 1800,
+            enclosure: { url: "https://media.xyzcdn.net/html.m4a" },
+            shownotes: "<p>00:10 开场</p><p>12:34 正题</p>",
+            description: "简短描述无时间轴",
+          },
+        ],
+      },
+    });
+    const parsed = parseXiaoyuzhouPodcastPage(html);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.channel.episodes[0].chapters).toEqual([
+      { startSec: 103, title: "羽绒市场" },
+      { startSec: 1743, title: "鲍鱼产业" },
+      { startSec: 3729, title: "奶龙奶蛙" },
+    ]);
+    expect(parsed.channel.episodes[1].chapters).toEqual([
+      { startSec: 10, title: "开场" },
+      { startSec: 754, title: "正题" },
+    ]);
+  });
+
+  it("also preserves chapters when falling back to rssgen", async () => {
+    const fallbackXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>备源节目</title>
+<item>
+  <title>备源带时间轴</title>
+  <guid>https://www.xiaoyuzhoufm.com/episode/${EID_1}</guid>
+  <description><![CDATA[00:15 导语
+10:30 主体讨论]]></description>
+  <enclosure url="https://media.xyzcdn.net/fb.m4a" type="audio/mp4" />
+</item>
+</channel></rss>`;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes("xiaoyuzhoufm.com")) return new Response("Forbidden", { status: 403 });
+      return new Response(fallbackXml, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const res = await fetchSubscriptionSource(NORMALIZED_PODCAST_URL, fetchImpl, {
+      enrichChapters: false,
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok || res.notModified || !res.channel) return;
+    expect(res.channel.episodes[0].chapters).toEqual([
+      { startSec: 15, title: "导语" },
+      { startSec: 630, title: "主体讨论" },
+    ]);
   });
 });

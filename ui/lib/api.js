@@ -102,6 +102,15 @@ export const api = {
   updateSubscriptionSkip: (id, body) => put(`/api/subscriptions/${enc(id)}`, body),
   /** Persist / clear subscription group without refetching the feed. */
   updateSubscriptionGroup: (id, group) => put(`/api/subscriptions/${enc(id)}`, { group }),
+  /** Pause or resume automatic / refresh-all updates for one channel. */
+  setAutoRefreshPaused: (id, paused) =>
+    post(`/api/subscriptions/${enc(id)}/auto-refresh`, { paused }),
+  /** Batch pause / resume auto-refresh for selected channels. */
+  batchAutoRefreshPaused: (ids, paused) =>
+    post("/api/subscriptions/batch-auto-refresh", { ids, paused }),
+  /** Set or clear a user-defined display alias without mutating url/id/guid/title. */
+  updateSubscriptionCustomTitle: (id, customTitle) =>
+    put(`/api/subscriptions/${enc(id)}`, { customTitle }),
 
   prepare: (body) => post("/api/episodes/prepare", body),
 
@@ -142,6 +151,13 @@ export const api = {
   markEpisodeCompleted: (body) => post("/api/progress/mark-completed", body),
   getProgressOne: (feedUrl, guid) =>
     get(`/api/progress/one?feedUrl=${enc(feedUrl)}&guid=${enc(guid)}`),
+  getEpisodeComments: ({ feedUrl, guid, link } = {}) => {
+    const parts = [];
+    if (feedUrl) parts.push(`feedUrl=${enc(feedUrl)}`);
+    if (guid) parts.push(`guid=${enc(guid)}`);
+    if (link) parts.push(`link=${enc(link)}`);
+    return get(`/api/episodes/comments?${parts.join("&")}`);
+  },
   /** Drop one-shot prev-promote flag after UI Host.play(previous). */
   ackUiPrevPromote: (songId) => post("/api/ui-prev-promote/ack", { songId }),
   /** UI → plugin storage log (prev-promote / cancel_next diagnostics). */

@@ -441,7 +441,56 @@ export async function prepareEpisode(opts: PrepareInput, songsApi: SongsApi): Pr
   }
 }
 
-/** Prepare many episodes; continues on individual failures. */
+/** Maximum songs sent in a single host songs.create batch. */
+export const MAX_SONGS_CREATE_BATCH = 100;
+
+type PendingCreateEntry = {
+  idx: number;
+  item: PrepareInput;
+  sub: Subscription;
+  ep: EpisodeSummary;
+  persist: boolean;
+  input: ReturnType<typeof toCreateInput>;
+  hostDedupKey: string;
+};
+
+async function createSingleFallback(
+  entry: PendingCreateEntry,
+  songsApi: SongsApi
+): Promise<PrepareResult> {
+  try {
+    const batch = await songsApi.create([{ ...entry.input, dedupKey: entry.hostDedupKey }]);
+    const song = Array.isArray(batch) ? batch[0] : null;
+    const songId = song && typeof song.id === "number" && Number.isFinite(song.id) ? song.id : null;
+    if (songId == null) {
+      const reused = await tryReuseExistingSong(entry.item, songsApi, entry.sub);
+      if (reused) return reused;
+      return { ok: false, reason: "入库未返回 songId", code: "create_failed" };
+    }
+    return {
+      ok: true,
+      songId,
+      created: true,
+      episode: { ...entry.ep, songId, dedupKey: entry.input.dedupKey },
+      subscription: entry.sub,
+    };
+  } catch (e) {
+    const reused = await tryReuseExistingSong(entry.item, songsApi, entry.sub);
+    if (reused) return reused;
+    const reason = sanitizeReason(e);
+    await appendLog("error", `准备音频失败 ${entry.sub.title}/${entry.ep.title}: ${reason}`);
+    return { ok: false, reason, code: "create_failed" };
+  }
+}
+
+/**
+ * Prepare many episodes:
+ * - Chunks newly created songs into songs.create batches of up to 100 items
+ *   (keeping default metadata probing so MIot timers have duration).
+ * - Automatically falls back to per-episode songs.create([item]) if a multi-item
+ *   batch throws or returns a mismatched count.
+ * - Aggregates songId writebacks per channel into a single locked upsert.
+ */
 export async function prepareEpisodes(
   items: Array<PrepareInput>,
   songsApi: SongsApi
@@ -450,12 +499,190 @@ export async function prepareEpisodes(
   results: Array<PrepareResult & { subscriptionId: string }>;
   songIds: number[];
 }> {
-  const results: Array<PrepareResult & { subscriptionId: string }> = [];
+  if (!items.length) return { ok: true, results: [], songIds: [] };
+  if (items.length === 1) {
+    const r = await prepareEpisode(items[0], songsApi);
+    return {
+      ok: r.ok,
+      results: [{ ...r, subscriptionId: items[0].subscriptionId || "" }],
+      songIds: r.ok ? [r.songId] : [],
+    };
+  }
+
+  const slots: Array<(PrepareResult & { subscriptionId: string }) | null> = new Array(items.length).fill(null);
+  const pending: PendingCreateEntry[] = [];
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    const subIdTag = item.subscriptionId || "";
+    const { sub, ep } = await resolveSubscriptionAndEpisode(item);
+    if (!sub) {
+      const reused = await tryReuseExistingSong(item, songsApi, null);
+      if (reused) {
+        slots[idx] = { ...reused, subscriptionId: subIdTag };
+        continue;
+      }
+      const preview = previewPrepareTarget(item);
+      if (preview) {
+        if (!preview.ep.enclosureUrl) {
+          slots[idx] = { ok: false, reason: "缺少音频地址", code: "no_enclosure", subscriptionId: subIdTag };
+          continue;
+        }
+        const input = toCreateInput(preview.sub, preview.ep);
+        pending.push({
+          idx,
+          item,
+          sub: preview.sub,
+          ep: preview.ep,
+          persist: false,
+          input,
+          hostDedupKey: `${input.dedupKey}:v2`,
+        });
+        continue;
+      }
+      slots[idx] = { ok: false, reason: "订阅不存在", code: "not_found", subscriptionId: subIdTag };
+      continue;
+    }
+
+    if (!ep) {
+      const reused = await tryReuseExistingSong(item, songsApi, sub);
+      slots[idx] = reused
+        ? { ...reused, subscriptionId: subIdTag }
+        : { ok: false, reason: "剧集不存在", code: "not_found", subscriptionId: subIdTag };
+      continue;
+    }
+
+    if (!ep.enclosureUrl) {
+      slots[idx] = { ok: false, reason: "缺少音频地址", code: "no_enclosure", subscriptionId: subIdTag };
+      continue;
+    }
+
+    if (typeof ep.songId === "number" && Number.isFinite(ep.songId)) {
+      let reusable = true;
+      if (typeof songsApi.getById === "function") {
+        try {
+          const existing = await songsApi.getById(ep.songId);
+          reusable = songHasResolvableSource(existing, ep.enclosureUrl);
+          if (!reusable && typeof songsApi.delete === "function") {
+            try {
+              await songsApi.delete(ep.songId);
+            } catch {
+              /* ignore stale delete */
+            }
+          }
+        } catch {
+          reusable = false;
+        }
+      }
+      if (reusable) {
+        slots[idx] = {
+          ok: true,
+          songId: ep.songId,
+          created: false,
+          episode: ep,
+          subscription: sub,
+          subscriptionId: subIdTag,
+        };
+        continue;
+      }
+    }
+
+    const input = toCreateInput(sub, ep);
+    pending.push({
+      idx,
+      item,
+      sub,
+      ep,
+      persist: true,
+      input,
+      hostDedupKey: `${input.dedupKey}:v2`,
+    });
+  }
+
+  // Group successful new songIds per persisted subscription for one locked writeback each.
+  const patchesBySub = new Map<
+    string,
+    {
+      sub: Subscription;
+      patches: Array<{ guid?: string; dedupKey?: string; songId: number; nextDedupKey?: string }>;
+    }
+  >();
+
+  const recordPatch = (entry: PendingCreateEntry, songId: number) => {
+    if (!entry.persist) return;
+    let bucket = patchesBySub.get(entry.sub.id);
+    if (!bucket) {
+      bucket = { sub: entry.sub, patches: [] };
+      patchesBySub.set(entry.sub.id, bucket);
+    }
+    bucket.patches.push({
+      guid: entry.ep.guid ?? undefined,
+      dedupKey: entry.ep.dedupKey,
+      songId,
+      nextDedupKey: entry.input.dedupKey,
+    });
+  };
+
+  for (let offset = 0; offset < pending.length; offset += MAX_SONGS_CREATE_BATCH) {
+    const chunk = pending.slice(offset, offset + MAX_SONGS_CREATE_BATCH);
+    if (chunk.length === 1) {
+      const entry = chunk[0];
+      const r = await createSingleFallback(entry, songsApi);
+      slots[entry.idx] = { ...r, subscriptionId: entry.item.subscriptionId || "" };
+      if (r.ok && r.created) recordPatch(entry, r.songId);
+      continue;
+    }
+
+    let batchOk = false;
+    try {
+      const created = await songsApi.create(
+        chunk.map((entry) => ({ ...entry.input, dedupKey: entry.hostDedupKey }))
+      );
+      if (
+        Array.isArray(created) &&
+        created.length === chunk.length &&
+        created.every((s) => s && typeof s.id === "number" && Number.isFinite(s.id))
+      ) {
+        batchOk = true;
+        for (let k = 0; k < chunk.length; k += 1) {
+          const entry = chunk[k];
+          const songId = created[k].id;
+          slots[entry.idx] = {
+            ok: true,
+            songId,
+            created: true,
+            episode: { ...entry.ep, songId, dedupKey: entry.input.dedupKey },
+            subscription: entry.sub,
+            subscriptionId: entry.item.subscriptionId || "",
+          };
+          recordPatch(entry, songId);
+        }
+      }
+    } catch {
+      batchOk = false;
+    }
+
+    if (!batchOk) {
+      for (const entry of chunk) {
+        const r = await createSingleFallback(entry, songsApi);
+        slots[entry.idx] = { ...r, subscriptionId: entry.item.subscriptionId || "" };
+        if (r.ok && r.created) recordPatch(entry, r.songId);
+      }
+    }
+  }
+
+  // Single locked writeback per channel.
+  const now = Date.now();
+  for (const { sub, patches } of patchesBySub.values()) {
+    await upsertSubscription({ ...sub, updatedAt: now }, { songIdPatches: patches });
+  }
+
+  const results = slots.map((r, i) =>
+    r || { ok: false as const, reason: "准备音频失败", code: "create_failed" as const, subscriptionId: items[i].subscriptionId || "" }
+  );
   const songIds: number[] = [];
   let allOk = true;
-  for (const item of items) {
-    const r = await prepareEpisode(item, songsApi);
-    results.push({ ...r, subscriptionId: item.subscriptionId || "" });
+  for (const r of results) {
     if (r.ok) songIds.push(r.songId);
     else allOk = false;
   }

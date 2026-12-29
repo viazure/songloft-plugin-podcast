@@ -32,6 +32,7 @@ let unbindQueueRepaint = null;
 let unbindPlayback = null;
 /** Monotonic token so a late progress response cannot paint into a newer ShowNote. */
 let shownoteGen = 0;
+let shownoteCommentsState = null;
 
 function disposeShownoteQueueBindings() {
   if (typeof unbindQueueRepaint === "function") {
@@ -305,8 +306,232 @@ function paintShownoteChaptersState(root, ep) {
   });
 }
 
+const XYZ_EPISODE_PATH = /^\/episode\/([0-9a-f]{24})\/?$/i;
+const XYZ_PODCAST_PATH = /^\/podcast\/([0-9a-f]{24})\/?$/i;
+const BARE_HEX_24 = /^([0-9a-f]{24})$/i;
+
+function parseXiaoyuzhouUrlKind(raw) {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return null;
+  let u;
+  try {
+    u = new URL(text);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const host = u.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "xiaoyuzhoufm.com") return null;
+  const epMatch = XYZ_EPISODE_PATH.exec(u.pathname);
+  if (epMatch) return { kind: "episode", id: epMatch[1].toLowerCase() };
+  const podMatch = XYZ_PODCAST_PATH.exec(u.pathname);
+  if (podMatch) return { kind: "podcast", id: podMatch[1].toLowerCase() };
+  return null;
+}
+
+/**
+ * Extract a verified 24-hex Xiaoyuzhou episode EID from an episode object.
+ * Returns null for ordinary RSS episodes (never guesses from plain GUIDs/titles).
+ */
+export function extractXiaoyuzhouEpisodeEid(ep) {
+  if (!ep || typeof ep !== "object") return null;
+  const fromGuid = parseXiaoyuzhouUrlKind(ep.guid);
+  if (fromGuid && fromGuid.kind === "episode") return fromGuid.id;
+  const fromLink = parseXiaoyuzhouUrlKind(ep.link);
+  if (fromLink && fromLink.kind === "episode") return fromLink.id;
+  const fromFeed = parseXiaoyuzhouUrlKind(ep.feedUrl);
+  if (fromFeed && fromFeed.kind === "podcast") {
+    const bare = BARE_HEX_24.exec(typeof ep.guid === "string" ? ep.guid.trim() : "");
+    if (bare) return bare[1].toLowerCase();
+  }
+  return null;
+}
+
+export function xiaoyuzhouEpisodePageUrl(eid) {
+  return `https://www.xiaoyuzhoufm.com/episode/${String(eid || "").toLowerCase()}`;
+}
+
+const INITIAL_VISIBLE_COMMENTS = 3;
+
+/** Render the Xiaoyuzhou partial hot-comments block (empty string when unsupported). */
+export function renderXiaoyuzhouCommentsHtml(state) {
+  if (!state || !state.eid || state.status === "unsupported") return "";
+  const url = state.episodeUrl || xiaoyuzhouEpisodePageUrl(state.eid);
+  const items = Array.isArray(state.comments) ? state.comments : [];
+  const total =
+    Number.isFinite(Number(state.totalCommentCount)) && Number(state.totalCommentCount) > 0
+      ? Math.floor(Number(state.totalCommentCount))
+      : null;
+  const countBadge =
+    state.status === "ok" && items.length
+      ? total && total > items.length
+        ? `<span class="sn-comments__count">${items.length} / ${total} 条</span>`
+        : `<span class="sn-comments__count">${items.length} 条</span>`
+      : "";
+  const showHeadExt = state.status !== "unavailable";
+  const headExtHtml = showHeadExt
+    ? `<a class="sn-comments__ext" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">到小宇宙看评论 ↗</a>`
+    : "";
+
+  let inner = "";
+  const isBusy = state.status === "loading";
+  if (state.status === "loading") {
+    inner =
+      `<div class="sn-comments__skeletons" aria-hidden="true">` +
+      `<div class="sn-comments__skeleton"></div>` +
+      `<div class="sn-comments__skeleton"></div>` +
+      `</div>`;
+  } else if (state.status === "empty") {
+    inner = `<div class="sn-comments__state-box">暂无公开热评</div>`;
+  } else if (state.status === "unavailable") {
+    inner =
+      `<div class="sn-comments__state-box">暂时无法读取小宇宙热评 ` +
+      `<a class="sn-comments__state-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">到小宇宙看评论 ↗</a>` +
+      `</div>`;
+  } else if (state.status === "ok" && items.length) {
+    const expanded = !!state.expanded;
+    const needsFold = items.length > INITIAL_VISIBLE_COMMENTS;
+    const visible = needsFold && !expanded ? items.slice(0, INITIAL_VISIBLE_COMMENTS) : items;
+    const cards = visible
+      .map((c) => {
+        const author = escapeHtml((c && c.author) || "小宇宙听友");
+        const pinned = c && c.pinned ? `<span class="sn-comment__pin">置顶</span>` : "";
+        const likes = Number(c && c.likeCount) || 0;
+        const likeHtml =
+          likes > 0
+            ? `<span class="sn-comment__likes" aria-label="点赞数">赞 ${likes}</span>`
+            : "";
+        const ms =
+          c && c.createdAtMs != null
+            ? Number(c.createdAtMs)
+            : c && c.createdAt
+              ? Date.parse(c.createdAt)
+              : NaN;
+        const timeStr = Number.isFinite(ms) ? fmtTime(ms) : "";
+        const ipLoc = c && typeof c.ipLoc === "string" && c.ipLoc.trim() ? c.ipLoc.trim() : "";
+        const metaParts = [];
+        if (timeStr && timeStr !== "—") metaParts.push(escapeHtml(timeStr));
+        if (ipLoc) metaParts.push(escapeHtml(ipLoc));
+        const metaHtml = metaParts.length
+          ? `<div class="sn-comment__meta">${metaParts.join(" · ")}</div>`
+          : "";
+        const bodyHtml = escapeHtml((c && c.text) || "").replace(/\r\n|\r|\n/g, "<br />");
+        return (
+          `<li class="sn-comment">` +
+          `<div class="sn-comment__head">` +
+          `<div class="sn-comment__author-wrap"><span class="sn-comment__author">${author}</span>${pinned}</div>` +
+          likeHtml +
+          `</div>` +
+          `<div class="sn-comment__text">${bodyHtml}</div>` +
+          metaHtml +
+          `</li>`
+        );
+      })
+      .join("");
+    const moreBtnHtml = needsFold
+      ? `<button type="button" class="sn-comments__more" data-sn-comments-toggle="1" aria-expanded="${expanded ? "true" : "false"}">${
+          expanded ? "收起热评" : `展开其余 ${items.length - INITIAL_VISIBLE_COMMENTS} 条热评`
+        }</button>`
+      : "";
+    const noteHtml =
+      !needsFold || expanded
+        ? `<p class="sn-comments__note">仅展示小宇宙公开页面部分热评，完整讨论请到小宇宙查看</p>`
+        : "";
+    inner = `<ul class="sn-comments__list">${cards}</ul>${moreBtnHtml}${noteHtml}`;
+  } else {
+    inner = `<div class="sn-comments__state-box">暂无公开热评</div>`;
+  }
+
+  return (
+    `<section class="sn-comments" data-sn-comments="1" data-sn-comments-status="${escapeHtml(state.status || "")}"${
+      isBusy ? ' aria-busy="true"' : ""
+    }>` +
+    `<div class="sn-comments__head">` +
+    `<div class="sn-comments__title-wrap">` +
+    `<h3 class="sn-comments__title">部分热评</h3>` +
+    countBadge +
+    `</div>` +
+    headExtHtml +
+    `</div>` +
+    inner +
+    `</section>`
+  );
+}
+
+function activeCommentsAnchorCount() {
+  if (!shownoteCommentsState || shownoteCommentsState.status !== "ok") return 0;
+  const items = Array.isArray(shownoteCommentsState.comments) ? shownoteCommentsState.comments : [];
+  return items.length;
+}
+
+function bindShownoteCommentsToggle(root) {
+  if (!root || !root.querySelector) return;
+  const btn = root.querySelector("[data-sn-comments-toggle]");
+  if (!btn || (btn.dataset && btn.dataset.bound === "1")) return;
+  if (btn.dataset) btn.dataset.bound = "1";
+  btn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    if (!shownoteCommentsState) return;
+    shownoteCommentsState = {
+      ...shownoteCommentsState,
+      expanded: !shownoteCommentsState.expanded,
+    };
+    paintShownoteComments(root, shownoteCommentsState);
+  });
+}
+
+function paintShownoteComments(root, state) {
+  shownoteCommentsState = state || null;
+  const slot = root && root.querySelector ? root.querySelector("#snComments") : null;
+  if (!slot) return;
+  slot.innerHTML = renderXiaoyuzhouCommentsHtml(state);
+  bindShownoteCommentsToggle(root);
+  if (context) paintShownoteMeta(root, context);
+}
+
+/**
+ * On-demand Xiaoyuzhou hot comments loader. Never blocks openModal, playback,
+ * chapters, or show-note body. Discards stale responses after episode switch/close.
+ */
+async function loadShownoteComments(ep, body, gen, eid) {
+  if (!ep || !eid) return;
+  if (!api || typeof api.getEpisodeComments !== "function") return;
+  const episodeUrl = xiaoyuzhouEpisodePageUrl(eid);
+  try {
+    const res = await api.getEpisodeComments({
+      feedUrl: ep.feedUrl || "",
+      guid: ep.guid || "",
+      link: ep.link || "",
+    });
+    if (gen !== shownoteGen || context !== ep) return;
+    if (!res || res.status === "unsupported") {
+      paintShownoteComments(body, null);
+      return;
+    }
+    paintShownoteComments(body, {
+      eid: res.eid || eid,
+      episodeUrl: res.episodeUrl || episodeUrl,
+      status: res.status || "unavailable",
+      comments: Array.isArray(res.comments) ? res.comments : [],
+      totalCommentCount: res.totalCommentCount ?? null,
+      reason: res.reason || "",
+    });
+  } catch (_) {
+    if (gen !== shownoteGen || context !== ep) return;
+    paintShownoteComments(body, {
+      eid,
+      episodeUrl,
+      status: "unavailable",
+      comments: [],
+      reason: "网络异常",
+    });
+  }
+}
+
 function paintShownoteBody(root, ep) {
-  const snBody = root && root.querySelector ? root.querySelector("#snBody") : null;
+  const snBody =
+    (root && root.querySelector ? root.querySelector("#snNoteContent") : null) ||
+    (root && root.querySelector ? root.querySelector("#snBody") : null);
   if (!snBody) return;
   snBody.innerHTML = renderShowNoteHtml(ep);
   // Re-bind: body paint replaces nodes (incl. after enrich / linkify).
@@ -364,7 +589,7 @@ export function metaLine(ep) {
 }
 
 /** Meta HTML with a tappable channel name when we know the subscription. */
-export function metaLineHtml(ep) {
+export function metaLineHtml(ep, opts = {}) {
   const parts = [];
   const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
   if (ms && Number.isFinite(ms)) parts.push(`<span>${escapeHtml(fmtTime(ms))}</span>`);
@@ -381,18 +606,25 @@ export function metaLineHtml(ep) {
   }
   const dur = resolveEpisodeDurationSec(ep);
   if (dur) parts.push(`<span>${escapeHtml(fmtSec(dur))}</span>`);
+  const commentsCount = Number(opts && opts.commentsCount) || 0;
+  if (commentsCount > 0) {
+    parts.push(
+      `<button type="button" class="channel-link sn-meta-anchor" data-sn-comments-jump="1" title="跳转到部分热评">热评 ${commentsCount}</button>`
+    );
+  }
   return parts.join(`<span class="sn-meta-sep" aria-hidden="true"> · </span>`);
 }
 
 function paintShownoteMeta(root, ep) {
   const meta = root && root.querySelector ? root.querySelector(".sn-meta") : null;
   if (!meta) return;
-  meta.innerHTML = metaLineHtml(ep);
-  bindShownoteChannel(meta);
+  meta.innerHTML = metaLineHtml(ep, { commentsCount: activeCommentsAnchorCount() });
+  bindShownoteChannel(meta, root);
 }
 
-function bindShownoteChannel(root) {
+function bindShownoteChannel(root, frameRoot) {
   if (!root) return;
+  const scope = frameRoot || root;
   root.querySelectorAll("[data-sn-channel]").forEach((btn) => {
     if (btn.dataset.bound === "1") return;
     btn.dataset.bound = "1";
@@ -403,6 +635,20 @@ function bindShownoteChannel(root) {
       if (!id) return;
       closeShowNote();
       void openChannelDialog(id);
+    });
+  });
+  root.querySelectorAll("[data-sn-comments-jump]").forEach((btn) => {
+    if (btn.dataset && btn.dataset.bound === "1") return;
+    if (btn.dataset) btn.dataset.bound = "1";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const target =
+        (scope && scope.querySelector ? scope.querySelector("#snComments") : null) ||
+        (typeof document !== "undefined" && document.getElementById ? document.getElementById("snComments") : null);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     });
   });
 }
@@ -545,6 +791,7 @@ export function openShowNote(ep, opts = {}) {
   if (!ep) return;
   disposeShownoteQueueBindings();
   shownoteGen += 1;
+  shownoteCommentsState = null;
   const gen = shownoteGen;
   hydrateEpisodeFromStore(ep);
   context = ep;
@@ -561,6 +808,16 @@ export function openShowNote(ep, opts = {}) {
 
   // ShowNote content is untrusted feed HTML: always re-sanitize right before
   // rendering, even though the backend sanitized it at ingest time.
+  const xyzEid = extractXiaoyuzhouEpisodeEid(ep);
+  const initialCommentsHtml = xyzEid
+    ? renderXiaoyuzhouCommentsHtml({
+        eid: xyzEid,
+        episodeUrl: xiaoyuzhouEpisodePageUrl(xyzEid),
+        status: "loading",
+        comments: [],
+      })
+    : "";
+
   const html =
     `<div class="sn-head">` +
     `<div class="sn-meta">${metaLineHtml(ep)}</div>` +
@@ -568,7 +825,10 @@ export function openShowNote(ep, opts = {}) {
     `</div>` +
     renderChaptersHtml(ep) +
     `<div class="sn-body" id="snBody">` +
+    `<div class="sn-note-content" id="snNoteContent">` +
     renderShowNoteHtml(ep) +
+    `</div>` +
+    (xyzEid ? `<div class="sn-comments-slot" id="snComments">${initialCommentsHtml}</div>` : "") +
     `</div>`;
   body.innerHTML = html;
   bindShownoteChannel(body);
@@ -592,6 +852,7 @@ export function openShowNote(ep, opts = {}) {
     onClose: () => {
       disposeShownoteQueueBindings();
       context = null;
+      shownoteCommentsState = null;
       shownoteGen += 1;
     },
     actions: [
@@ -653,11 +914,15 @@ export function openShowNote(ep, opts = {}) {
   if (!resolveEpisodeDurationSec(ep)) {
     void enrichShownoteDuration(ep, body, gen);
   }
+  if (xyzEid) {
+    void loadShownoteComments(ep, body, gen, xyzEid);
+  }
 }
 
 export function closeShowNote() {
   disposeShownoteQueueBindings();
   context = null;
+  shownoteCommentsState = null;
   shownoteGen += 1;
   closeModal();
 }

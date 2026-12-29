@@ -41,9 +41,13 @@ import { refreshScheduler } from "./schedule";
 
 /* ---------- refresh jobs: full coalesce + per-channel + mutation queue ---------- */
 
+export type FullRefreshMode = "scheduled" | "manual";
+
 type FullRefreshResult = {
   ok: boolean;
   results: Array<{ id: string; title: string; ok: boolean; reason?: string }>;
+  skippedPaused: number;
+  mode: FullRefreshMode;
 };
 
 type ChannelSlot = {
@@ -60,6 +64,8 @@ type FullJob = {
   snapshotIds: Set<string>;
   channelSlots: Map<string, ChannelSlot>;
   deps: RefreshDeps;
+  skippedPaused: number;
+  mode: FullRefreshMode;
 };
 
 let fullJob: FullJob | null = null;
@@ -127,6 +133,8 @@ export function __resetHistoryIndexLocksForTests(): void {
   mutationRunning = false;
   drainingMutations = null;
   fullStartArm = null;
+  if (fullArmJob) fullArmJob.resolve(null);
+  fullArmJob = null;
 }
 
 export function __resetRefreshJobsForTests(): void {
@@ -1078,7 +1086,7 @@ async function processFullJob(job: FullJob): Promise<FullRefreshResult> {
       const row = byId.get(id);
       if (row) results.push(row);
     }
-    return { ok: allOk, results };
+    return { ok: allOk, results, skippedPaused: job.skippedPaused, mode: job.mode };
   } finally {
     for (const [cid, slot] of job.channelSlots) {
       if (!job.completedIds.has(cid)) {
@@ -1090,7 +1098,11 @@ async function processFullJob(job: FullJob): Promise<FullRefreshResult> {
   }
 }
 
-function beginFullJob(deps: RefreshDeps, ids: string[]): FullJob {
+function beginFullJob(
+  deps: RefreshDeps,
+  ids: string[],
+  opts: { skippedPaused?: number; mode?: FullRefreshMode } = {}
+): FullJob {
   const job: FullJob = {
     promise: null as unknown as Promise<FullRefreshResult>,
     pendingIds: [...ids],
@@ -1099,44 +1111,82 @@ function beginFullJob(deps: RefreshDeps, ids: string[]): FullJob {
     snapshotIds: new Set(ids),
     channelSlots: new Map(),
     deps,
+    skippedPaused: opts.skippedPaused || 0,
+    mode: opts.mode || "manual",
   };
   job.promise = processFullJob(job);
   fullJob = job;
   return job;
 }
 
-export async function refreshAll(deps: RefreshDeps = {}): Promise<
-  FullRefreshResult & { started?: boolean; joined?: boolean }
-> {
+export async function refreshAll(
+  deps: RefreshDeps = {},
+  opts: { mode?: FullRefreshMode } = {}
+): Promise<FullRefreshResult & { started?: boolean; joined?: boolean }> {
   if (fullStartArm) await fullStartArm;
   if (fullJob) {
     const r = await fullJob.promise;
     return { ...r, started: true, joined: true };
   }
+  const mode: FullRefreshMode = opts.mode || "manual";
   const list = await loadSubscriptions();
-  const ids = list.map((s) => s.id);
-  const job = beginFullJob(deps, ids);
+  const active = list.filter((s) => !s.autoRefreshPaused);
+  const skippedPaused = list.length - active.length;
+  const ids = active.map((s) => s.id);
+  const job = beginFullJob(deps, ids, { skippedPaused, mode });
   const r = await job.promise;
   return { ...r, started: true, joined: false };
 }
 
 export async function runScheduledRefreshAll(): Promise<void> {
-  const result = await refreshAll({});
+  const result = await refreshAll({}, { mode: "scheduled" });
   // Joining an in-flight full pass: that pass records its own completion.
   if (result.joined) return;
-  // A resolved full pass finished every subscription in this round.
-  // Per-channel failures stay on that channel and do not hold back「上次刷新」.
+  // A resolved full pass finished every active subscription in this round.
+  // Paused channels are skipped (not failed) and do not hold back「上次刷新」.
   await refreshScheduler.noteAttemptFinished(true);
 }
 
-export async function runManualRefreshAll(): Promise<
-  | { skipped: false; ok: boolean; results: FullRefreshResult["results"]; joined?: boolean; started?: boolean }
-> {
-  const result = await refreshAll({});
-  // Completed pass updates the clock even when some channels failed.
+export async function runManualRefreshAll(): Promise<{
+  skipped: false;
+  ok: boolean;
+  results: FullRefreshResult["results"];
+  skippedPaused: number;
+  joined?: boolean;
+  started?: boolean;
+}> {
+  const result = await refreshAll({}, { mode: "manual" });
+  // Completed pass updates the clock even when some channels failed or were paused.
   // A joined caller must not record completion a second time.
   if (!result.joined) await refreshScheduler.noteSuccess();
-  return { skipped: false, ok: result.ok, results: result.results, joined: result.joined, started: result.started };
+  return {
+    skipped: false,
+    ok: result.ok,
+    results: result.results,
+    skippedPaused: result.skippedPaused,
+    joined: result.joined,
+    started: result.started,
+  };
+}
+
+let fullArmJob: { promise: Promise<FullJob | null>; resolve: (job: FullJob | null) => void } | null = null;
+
+/** Wait only for the accepted refresh's subscription snapshot, not the RSS pass. */
+export async function acceptManualRefreshAll(): Promise<{
+  skipped: false;
+  started: true;
+  joined: boolean;
+  skippedPaused?: number;
+}> {
+  const run = startManualRefreshAll();
+  const arm = fullArmJob as { promise: Promise<FullJob | null> } | null;
+  const job = fullJob || (arm ? await arm.promise : null);
+  return {
+    skipped: false,
+    started: true,
+    joined: !!run.joined,
+    ...(job ? { skippedPaused: job.skippedPaused } : {}),
+  };
 }
 
 /**
@@ -1145,15 +1195,33 @@ export async function runManualRefreshAll(): Promise<
  */
 export function startManualRefreshAll(): { skipped: false; started: true; joined?: boolean } {
   if (fullJob || fullStartArm) return { skipped: false, started: true, joined: true };
+  let resolveArm!: (job: FullJob | null) => void;
+  const arm = {
+    promise: new Promise<FullJob | null>((resolve) => {
+      resolveArm = resolve;
+    }),
+    resolve: (job: FullJob | null) => resolveArm(job),
+  };
+  fullArmJob = arm;
   fullStartArm = (async () => {
     try {
-      if (fullJob) return;
+      if (fullJob) {
+        arm.resolve(fullJob);
+        return;
+      }
       const list = await loadSubscriptions();
-      if (fullJob) return;
+      if (fullJob) {
+        arm.resolve(fullJob);
+        return;
+      }
+      const active = list.filter((s) => !s.autoRefreshPaused);
+      const skippedPaused = list.length - active.length;
       const job = beginFullJob(
         {},
-        list.map((s) => s.id)
+        active.map((s) => s.id),
+        { skippedPaused, mode: "manual" }
       );
+      arm.resolve(job);
       // HTTP returns before RSS settles — still advance the schedule clock when
       // this pass finishes, otherwise「上次刷新」stays stuck on an older auto run.
       void job.promise
@@ -1171,7 +1239,9 @@ export function startManualRefreshAll(): { skipped: false; started: true; joined
         /* ignore */
       }
     } finally {
+      arm.resolve(null);
       fullStartArm = null;
+      fullArmJob = null;
       kickMutationsIfIdle();
     }
   })();

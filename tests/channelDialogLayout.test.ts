@@ -101,7 +101,7 @@ describe("channel dialog narrow layout", () => {
     expect(dialogSrc).toMatch(/resetChannelState\(\)/);
     expect(dialogSrc).toMatch(/stopRefreshUi/);
     expect(dialogSrc).toMatch(/closeChannelDialog/);
-    expect(dialogSrc).toMatch(/setModalTitle\(state\.title/);
+    expect(dialogSrc).toMatch(/setModalTitle\((?:state\.customTitle \|\| )?state\.title/);
     expect(dialogSrc).toMatch(/channel-dialog__hero/);
     expect(dialogSrc).toMatch(/channelHeroTitle/);
     expect(dialogSrc).toMatch(/channelHeroCount/);

@@ -14,7 +14,9 @@ import { fetchWithDeadline, isTimeoutError, withDeadline } from "./httpDeadline"
 import {
   CHAPTERS_JSON_TIMEOUT_MS,
   enrichEpisodeChaptersFromUrls,
+  extractShowNoteTimestamps,
   fetchRss,
+  mergeEpisodeChapters,
   parseRssXml,
   sanitizeShowNoteHtml,
   type FetchRssOptions,
@@ -135,6 +137,16 @@ function shownoteOf(ep: Record<string, unknown>): string | null {
   return html;
 }
 
+function chaptersOf(ep: Record<string, unknown>) {
+  // Extract from full (untruncated) shownotes & description so timestamps past 6000 chars survive.
+  const shownotes = textOf(ep.shownotes);
+  const description = textOf(ep.description);
+  return mergeEpisodeChapters(
+    shownotes ? extractShowNoteTimestamps(shownotes) : undefined,
+    description && description !== shownotes ? extractShowNoteTimestamps(description) : undefined
+  );
+}
+
 function mapEpisode(raw: unknown, fallbackCover: string | null): RssEpisode | null {
   const ep = asRecord(raw);
   if (!ep) return null;
@@ -144,6 +156,7 @@ function mapEpisode(raw: unknown, fallbackCover: string | null): RssEpisode | nu
   const pubDate = textOf(ep.pubDate);
   const pubDateMs = pubDate ? Date.parse(pubDate) : NaN;
   const duration = typeof ep.duration === "number" && ep.duration > 0 ? Math.round(ep.duration) : null;
+  const chapters = chaptersOf(ep);
   return {
     title: textOf(ep.title) || "未命名单集",
     guid: xiaoyuzhouEpisodeGuid(eid),
@@ -153,6 +166,7 @@ function mapEpisode(raw: unknown, fallbackCover: string | null): RssEpisode | nu
     coverUrl: picUrl(ep.image) || fallbackCover,
     enclosure: audio,
     description: shownoteOf(ep),
+    ...(chapters && chapters.length ? { chapters } : {}),
   };
 }
 
