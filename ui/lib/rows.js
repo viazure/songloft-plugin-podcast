@@ -14,7 +14,7 @@
  */
 
 import { escapeHtml } from "./dom.js";
-import { icon } from "./icons.js";
+import { icon, replaceIcon } from "./icons.js";
 import {
   fmtSec,
   fmtTime,
@@ -98,6 +98,24 @@ export function episodeIsCompleted(ep) {
   const dur = ep.durationSec != null ? ep.durationSec : ep.duration;
   const healed = effectiveProgress(prog, dur);
   return !!(healed && healed.completed);
+}
+
+/**
+ * Rewrite a row's「更多」completion item in place (label, tooltip and icon).
+ * Signature-stable lists keep their rows, so the item written at paint time
+ * would otherwise keep showing a stale「取消已听完」/「标记已听完」.
+ */
+export function paintCompletionMenuOnRow(row, completed) {
+  if (!row || typeof row.querySelectorAll !== "function") return;
+  const label = completed ? "取消已听完" : "标记已听完";
+  const iconName = completed ? "checkCircle" : "check";
+  row.querySelectorAll('[data-more-act="toggle-completed"]').forEach((btn) => {
+    const span = btn.querySelector("span:not(.ico)");
+    const stale = !!span && span.textContent !== label;
+    if (stale) span.textContent = label;
+    if (btn.getAttribute("title") !== label) btn.setAttribute("title", label);
+    if (stale) replaceIcon(btn, iconName, 14);
+  });
 }
 
 /** 「更多」item for 标记已听完 / 取消已听完. */

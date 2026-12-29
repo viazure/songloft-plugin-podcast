@@ -44,6 +44,7 @@ export const api = {
   saveSettings: (body) => post("/api/settings", body),
 
   listSubscriptions: () => get("/api/subscriptions"),
+  searchPodcasts: (term) => get(`/api/subscriptions/search?q=${enc(term)}`),
   /** One subscription row (no episodes): cheap enough to use for skip settings. */
   getSubscription: (id) => get(`/api/subscriptions/${enc(id)}`),
   addSubscription: (url) => post("/api/subscriptions", { url }),
@@ -57,6 +58,7 @@ export const api = {
       const q = new URLSearchParams();
       if (offset) q.set("offset", String(offset));
       if (opts && opts.limit != null) q.set("limit", String(opts.limit));
+      if (opts && (opts.order === "asc" || opts.order === "desc")) q.set("order", opts.order);
       const qs = q.toString();
       const r = await get(`/api/subscriptions/${enc(id)}/episodes${qs ? `?${qs}` : ""}`);
       last = r;
@@ -82,13 +84,13 @@ export const api = {
       : last;
   },
   refreshOne: (id) => post(`/api/subscriptions/${enc(id)}/refresh`, {}),
-  indexHistory: (id) => post(`/api/subscriptions/${enc(id)}/index-history`, {}),
   refreshAll: () => post("/api/refresh", {}),
   deleteSubscription: (id) => del(`/api/subscriptions/${enc(id)}`),
   batchDeleteSubscriptions: (ids) =>
     post("/api/subscriptions/batch-delete", { ids }),
   moveSubscriptionsToGroup: (ids, group) =>
     post("/api/subscriptions/group-move", { ids, group }),
+  reorderSubscriptions: (ids) => post("/api/subscriptions/reorder", { ids }),
   /** Channel-level star (separate from episode favourites). */
   starSubscription: (id, starred) =>
     post(`/api/subscriptions/${enc(id)}/star`, { starred }),
@@ -104,7 +106,16 @@ export const api = {
 
   queue: () => get("/api/queue"),
   queueAdd: (body) => post("/api/queue/add", body),
-  queueAddShow: (subscriptionId) => post("/api/queue/add-show", { subscriptionId }),
+  /** Optional `{ order, offset, limit }` picks one batch range; omitted keeps the whole show. */
+  queueAddShow: (subscriptionId, opts) => {
+    const body = { subscriptionId };
+    if (opts && typeof opts === "object") {
+      if (opts.order === "asc" || opts.order === "desc") body.order = opts.order;
+      if (opts.offset != null) body.offset = opts.offset;
+      if (opts.limit != null) body.limit = opts.limit;
+    }
+    return post("/api/queue/add-show", body);
+  },
   queueRemove: (songIds) => post("/api/queue/remove", { songIds }),
   queueRemovePlayed: (body = {}) => post("/api/queue/remove-played", body),
   queueMove: (songId, direction) => post("/api/queue/move", { songId, direction }),
@@ -113,6 +124,7 @@ export const api = {
   queueAddIds: (songIds) => post("/api/queue/add-ids", { songIds }),
 
   favorites: () => get("/api/favorites"),
+  exportFavorites: () => get("/api/favorites/export"),
   toggleFavorite: (body) => post("/api/favorites/toggle", body),
 
   history: () => get("/api/history"),
@@ -121,6 +133,9 @@ export const api = {
   batchDeleteHistory: (items, pruneMappings = true) =>
     post("/api/history/batch-delete", { items, pruneMappings }),
   clearHistory: () => post("/api/history/clear", {}),
+  exportListeningLog: (format = "json") =>
+    get(`/api/listening-log/export?format=${format === "csv" ? "csv" : "json"}`),
+  listeningStats: () => get("/api/listening-stats"),
 
   saveProgress: (body) => post("/api/progress", body),
   markEpisodeCompleted: (body) => post("/api/progress/mark-completed", body),

@@ -110,9 +110,9 @@ function renderShowNoteHtml(ep) {
     return linkifyShowNoteTimestamps(html);
   }
   if (ep && ep.hasShowNote) {
-    return `<p class="muted">正在加载 ShowNote…</p>`;
+    return `<p class="muted">正在加载单集介绍…</p>`;
   }
-  return `<p class="muted">暂无 ShowNote。可在「订阅」中刷新该节目后再试。</p>`;
+  return `<p class="muted">暂无单集介绍。可在「订阅」中刷新该频道后再试。</p>`;
 }
 
 /** Normalize chapters for the ShowNote panel; require at least 2 entries. */
@@ -564,7 +564,7 @@ export function openShowNote(ep, opts = {}) {
   const html =
     `<div class="sn-head">` +
     `<div class="sn-meta">${metaLineHtml(ep)}</div>` +
-    `<div class="sn-title">${escapeHtml(ep.title || "ShowNote")}</div>` +
+    `<div class="sn-title">${escapeHtml(ep.title || "未命名")}</div>` +
     `</div>` +
     renderChaptersHtml(ep) +
     `<div class="sn-body" id="snBody">` +
@@ -584,7 +584,8 @@ export function openShowNote(ep, opts = {}) {
   const key = episodeKey(ep.feedUrl, ep.guid);
 
   openModal({
-    title: "",
+    // Fixed short title on the left; the full episode title stays in .sn-title.
+    title: "单集详情",
     body,
     size: "wide",
     footClass: SHOWNNOTE_FOOT_CLASS,

@@ -4,7 +4,6 @@ import {
   addSubscription,
   deleteSubscription,
   deleteSubscriptions,
-  indexSubscriptionHistory,
   startManualRefreshOne,
   startManualRefreshAll,
   getRefreshJobSnapshot,
@@ -12,12 +11,15 @@ import {
   updateSubscriptionSkip,
   updateSubscriptionGroup,
   updateSubscriptionGroups,
+  reorderSubscriptions,
 } from "./refresh";
 import { pageEpisodes, parseStaleHistoryIndex, uniqueEpisodes } from "./episodeIndex";
 import { runOpmlImport, runOpmlPreview } from "./opmlImport";
 import {
   appendLog,
   episodeIdentityKey,
+  findEpisodeMetaByFeed,
+  loadEpisodesForChannelIds,
   getProgress,
   getSubscription,
   loadAllProgress,
@@ -26,6 +28,7 @@ import {
   loadLog,
   loadSettings,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
   loadSubscriptionsDeduped,
   markManualCompleted,
   MAX_AUTO_WINDOW,
@@ -48,6 +51,14 @@ import {
   type EpisodeSummary,
 } from "./store";
 import { resolveEpisodeIdentity } from "./episodeIdentity";
+import {
+  aggregateListeningStats,
+  buildListeningLogExport,
+  hasActiveListeningSession,
+  loadListeningLog,
+  recordListeningProgress,
+  recordListeningStart,
+} from "./listeningLog";
 import {
   ackUiPrevPromoteNeed,
   getPlayEventDiag,
@@ -80,6 +91,7 @@ import {
   listCastCleanupCandidates,
 } from "./castSlots";
 import { normalizeFeedUrl } from "./hash";
+import { searchApplePodcasts } from "./podcastSearch";
 import { musicUrlHandler } from "./musicUrl";
 
 const router = createRouter();
@@ -189,7 +201,7 @@ function favoriteKey(feedUrl: string, guid: string): string {
 }
 
 async function recentEpisodes(limit: number) {
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   const progressList = await loadAllProgress();
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
@@ -293,7 +305,7 @@ router.get("/api/status", async () => {
   return jsonResponse({
     ok: true,
     /** Manifest version — distinguish stale hot-reload from unfixed bugs. */
-    version: "0.9.0",
+    version: "1.0.0",
     subscriptionCount: subs.length,
     maxEpisodes: settings.maxEpisodes,
     podcastPlaylistId: settings.podcastPlaylistId,
@@ -406,8 +418,10 @@ router.get("/api/settings", async () => {
     /** Best-effort seek the cast start episode to its saved progress. */
     speakerResumeFromProgress: settings.speakerResumeFromProgress,
     subsLayout: settings.subsLayout,
+    subsSort: settings.subsSort,
     listCardBorders: settings.listCardBorders,
     showChapters: settings.showChapters,
+    showBadges: settings.showBadges,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -430,8 +444,10 @@ router.post("/api/settings", async (req) => {
     removeFinishedFromQueue?: boolean;
     speakerResumeFromProgress?: boolean;
     subsLayout?: "compact" | "large";
+    subsSort?: "custom" | "name" | "added" | "frequent";
     listCardBorders?: boolean;
     showChapters?: boolean;
+    showBadges?: boolean;
     /** Legacy name kept for an already-open page during the rename. */
     listDividers?: boolean;
   } = {};
@@ -451,6 +467,14 @@ router.post("/api/settings", async (req) => {
   if (body.subsLayout === "compact" || body.subsLayout === "large") {
     patch.subsLayout = body.subsLayout;
   }
+  if (
+    body.subsSort === "custom" ||
+    body.subsSort === "name" ||
+    body.subsSort === "added" ||
+    body.subsSort === "frequent"
+  ) {
+    patch.subsSort = body.subsSort;
+  }
   if (typeof body.listCardBorders === "boolean") {
     patch.listCardBorders = body.listCardBorders;
   } else if (typeof body.listDividers === "boolean") {
@@ -458,6 +482,9 @@ router.post("/api/settings", async (req) => {
   }
   if (typeof body.showChapters === "boolean") {
     patch.showChapters = body.showChapters;
+  }
+  if (typeof body.showBadges === "boolean") {
+    patch.showBadges = body.showBadges;
   }
   const settings = Object.keys(patch).length ? await saveSettings(patch) : await loadSettings();
 
@@ -486,8 +513,10 @@ router.post("/api/settings", async (req) => {
     /** Best-effort seek the cast start episode to its saved progress. */
     speakerResumeFromProgress: settings.speakerResumeFromProgress,
     subsLayout: settings.subsLayout,
+    subsSort: settings.subsSort,
     listCardBorders: settings.listCardBorders,
     showChapters: settings.showChapters,
+    showBadges: settings.showBadges,
     scheduleEnabled: !!schedule.enabled,
     scheduleIntervalHours: schedule.intervalHours,
     scheduleLastSuccessAt: schedule.lastSuccessAt,
@@ -496,11 +525,27 @@ router.post("/api/settings", async (req) => {
   });
 });
 
+/** Starts in the「常听」window for one subscription, keyed like the frequent flag. */
+function recentStartCountOf(counts: Record<string, number>, url: string): number {
+  const key = normalizeFeedUrl(url) || url;
+  const n = counts ? counts[key] : 0;
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 router.get("/api/subscriptions", async () => {
   const list = await loadSubscriptionsDeduped();
+  const stats = aggregateListeningStats(await loadListeningLog());
+  const frequent = new Set(stats.frequentFeedUrls);
   return jsonResponse({
     ok: true,
-    subscriptions: list.map(publicSubscription),
+    // Top-level list plus a per-row flag so the subscription page can show a
+    //「常听」badge without a second request.
+    frequentFeedUrls: stats.frequentFeedUrls,
+    subscriptions: list.map((sub) => ({
+      ...publicSubscription(sub),
+      frequent: frequent.has(normalizeFeedUrl(sub.url) || sub.url),
+      recentStartCount: recentStartCountOf(stats.recentStartCounts, sub.url),
+    })),
   });
 });
 
@@ -526,6 +571,37 @@ router.post("/api/subscriptions", async (req) => {
     subscription: publicSubscription(result.subscription),
     skippedNonAudio: result.skippedNonAudio,
     truncated: result.truncated,
+  });
+});
+
+/** Apple Podcasts public search. Must be registered before `:id`. */
+router.get("/api/subscriptions/search", async (req) => {
+  const rawQuery = String((req && req.query) || "");
+  const query = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
+  const term = query.get("q") || "";
+  const result = await searchApplePodcasts(term);
+  if (!result.ok) {
+    return jsonResponse(
+      { ok: false, error: result.error, rateLimited: !!result.rateLimited },
+      result.rateLimited ? 429 : 502
+    );
+  }
+  const subs = await loadSubscriptionsDeduped();
+  const byFeed = new Map<string, { id: string; title: string }>();
+  for (const sub of subs) {
+    byFeed.set(normalizeFeedUrl(sub.url) || sub.url, { id: sub.id, title: sub.title });
+  }
+  return jsonResponse({
+    ok: true,
+    results: result.results.map((item) => {
+      const hit = byFeed.get(normalizeFeedUrl(item.feedUrl) || item.feedUrl);
+      return {
+        ...item,
+        subscribed: !!hit,
+        subscriptionId: hit ? hit.id : null,
+        subscriptionTitle: hit ? hit.title : null,
+      };
+    }),
   });
 });
 
@@ -560,7 +636,10 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
   const query = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
   const offset = Number(query.get("offset") || 0);
   const hasLimit = query.has("limit") && query.get("limit") !== "";
-  const paged = pageEpisodes(all, offset, hasLimit ? Number(query.get("limit")) : undefined);
+  // Newest first unless the channel asks for oldest first. Never mutate `all`.
+  const order: "desc" | "asc" = query.get("order") === "asc" ? "asc" : "desc";
+  const ordered = order === "asc" ? all.slice().reverse() : all;
+  const paged = pageEpisodes(ordered, offset, hasLimit ? Number(query.get("limit")) : undefined);
   const stale = parseStaleHistoryIndex(sub.historyIndexStatus, sub.historyIndexAt);
   return jsonResponse({
     ok: true,
@@ -589,6 +668,7 @@ router.get("/api/subscriptions/:id/episodes", async (req, params) => {
     limit: paged.limit,
     hasMore: paged.hasMore,
     nextOffset: paged.nextOffset,
+    order,
     episodes: paged.items,
   });
 });
@@ -703,6 +783,29 @@ router.post("/api/subscriptions/batch-delete", async (req) => {
     tip: result.tip,
   });
 });
+router.post("/api/subscriptions/reorder", async (req) => {
+  const body = readJson(req);
+  const raw = Array.isArray(body.ids) ? body.ids : [];
+  const ids = raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+  if (!ids.length) return jsonResponse({ ok: false, error: "需要 ids" }, 400);
+  const result = await reorderSubscriptions(ids);
+  if (!result.ok) {
+    return jsonResponse({ ok: false, error: result.reason || "顺序保存失败" }, 400);
+  }
+  // Match GET /api/subscriptions: the reordered rows keep their「常听」flag so
+  // the client can replace the whole list after a drag without losing badges.
+  const stats = aggregateListeningStats(await loadListeningLog());
+  const frequent = new Set(stats.frequentFeedUrls);
+  return jsonResponse({
+    ok: true,
+    subscriptions: result.subscriptions.map((sub) => ({
+      ...publicSubscription(sub),
+      frequent: frequent.has(normalizeFeedUrl(sub.url) || sub.url),
+      recentStartCount: recentStartCountOf(stats.recentStartCounts, sub.url),
+    })),
+  });
+});
+
 router.post("/api/subscriptions/group-move", async (req) => {
   const body = readJson(req);
   const raw = Array.isArray(body.ids) ? body.ids : [];
@@ -741,40 +844,6 @@ router.post("/api/subscriptions/batch-star", async (req) => {
   if (!result.ok) return jsonResponse({ ok: false, error: result.reason }, 400);
   return jsonResponse({ ok: true, updatedCount: result.updated, starred: body.starred === true });
 });
-router.post("/api/subscriptions/:id/index-history", async (_req, params) => {
-  const id = params.id || "";
-  const result = await indexSubscriptionHistory(id, {});
-  if (!result.ok) {
-    return jsonResponse(
-      {
-        ok: false,
-        error: result.reason,
-        alreadyRunning: !!result.alreadyRunning,
-        subscription: result.subscription ? publicSubscription(result.subscription) : undefined,
-        indexedCount: result.subscription ? result.subscription.episodeCount : 0,
-        feedAvailableCount: result.subscription ? result.subscription.feedEpisodeCount : 0,
-        historyIndexStatus: result.subscription ? result.subscription.historyIndexStatus : "error",
-        historyIndexError: result.reason,
-      },
-      result.alreadyRunning ? 409 : result.reason === "订阅不存在" ? 404 : 400
-    );
-  }
-  return jsonResponse({
-    ok: true,
-    subscription: publicSubscription(result.subscription),
-    indexedCount: result.indexedCount,
-    feedAvailableCount: result.feedAvailableCount,
-    truncated: result.truncated,
-    capped: result.capped,
-    sourceLimited: result.sourceLimited,
-    skippedNonAudio: result.skippedNonAudio,
-    historyIndexStatus: result.subscription.historyIndexStatus,
-    earliestConfirmed: result.earliestConfirmed,
-    cap: result.cap,
-    historyIndexLimit: result.cap,
-  });
-});
-
 router.post("/api/subscriptions/:id/refresh", async (_req, params) => {
   // Return immediately so progress / history / episodes GETs are not stuck behind a
   // long RSS pass when the host serializes plugin HTTP. Clients poll refreshBusy.
@@ -902,7 +971,24 @@ router.post("/api/queue/add-show", async (req) => {
   if (!subscriptionId) return jsonResponse({ ok: false, error: "需要 subscriptionId" }, 400);
   const sub = await getSubscription(subscriptionId);
   if (!sub) return jsonResponse({ ok: false, error: "订阅不存在" }, 404);
-  const items = sub.episodes.map((ep) => ({
+  // Same de-duplicated order as GET /episodes, so a batch range matches the list.
+  const order: "desc" | "asc" = body.order === "asc" ? "asc" : "desc";
+  const unique = uniqueEpisodes(sub.episodes);
+  const ordered = order === "asc" ? unique.slice().reverse() : unique;
+  const hasOffset = body.offset !== undefined && body.offset !== null && body.offset !== "";
+  const hasLimit = body.limit !== undefined && body.limit !== null && body.limit !== "";
+  const sliced =
+    hasOffset || hasLimit
+      ? pageEpisodes(
+          ordered,
+          hasOffset ? Number(body.offset) : 0,
+          hasLimit ? Number(body.limit) : undefined
+        ).items
+      : ordered;
+  if (!sliced.length) {
+    return jsonResponse({ ok: true, added: 0, skipped: 0, songIds: [], prepareFailures: 0 });
+  }
+  const items = sliced.map((ep) => ({
     subscriptionId,
     dedupKey: ep.dedupKey,
     guid: episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl).guid,
@@ -948,7 +1034,7 @@ async function buildQueueListing() {
   const progressList = await loadAllProgress();
   const favorites = await loadFavorites();
   const favKeys = new Set(favorites.map((f) => favoriteKey(f.feedUrl, f.guid)));
-  const subs = await loadSubscriptions();
+  const subs = await loadSubscriptionsWithEpisodes();
   const songs = [];
   for (const s of q.songs) {
     let feedUrl = "";
@@ -1223,19 +1309,30 @@ router.post("/api/queue/add-ids", async (req) => {
 
 router.get("/api/favorites", async () => {
   const favorites = await loadFavorites();
+  if (favorites.length === 0) return jsonResponse({ ok: true, favorites: [] });
   const progressList = await loadAllProgress();
   const subs = await loadSubscriptions();
-  const items = favorites.map((f) => {
-    const prog = findProgress(progressList, f.feedUrl, f.guid);
+  const matched = favorites.map((f) => {
     const sub =
       (f.subscriptionId && subs.find((s) => s.id === f.subscriptionId)) ||
       subs.find((s) => normalizeFeedUrl(s.url) === normalizeFeedUrl(f.feedUrl)) ||
       null;
+    return { f, sub };
+  });
+  const channelIds = [
+    ...new Set(matched.map((row) => row.sub?.id).filter((id): id is string => !!id)),
+  ];
+  const episodesByChannel = await loadEpisodesForChannelIds(channelIds);
+  const items = matched.map(({ f, sub }) => {
+    const prog = findProgress(progressList, f.feedUrl, f.guid);
+    const episodes = sub ? episodesByChannel.get(sub.id) || [] : [];
     const ep =
-      sub?.episodes.find((e) => {
-        const id = episodeIdentityKey(sub.url, e.guid, e.enclosureUrl);
-        return id.guid === f.guid || e.guid === f.guid;
-      }) || null;
+      (sub &&
+        episodes.find((e) => {
+          const id = episodeIdentityKey(sub.url, e.guid, e.enclosureUrl);
+          return id.guid === f.guid || e.guid === f.guid;
+        })) ||
+      null;
     const chapters =
       ep && Array.isArray(ep.chapters) && ep.chapters.length ? ep.chapters : undefined;
     return {
@@ -1258,6 +1355,17 @@ router.get("/api/favorites", async () => {
     };
   });
   return jsonResponse({ ok: true, favorites: items });
+});
+
+/** Full favourites export — deliberately independent of list filters. */
+router.get("/api/favorites/export", async () => {
+  const favorites = await loadFavorites();
+  return jsonResponse({
+    ok: true,
+    count: favorites.length,
+    exportedAt: new Date().toISOString(),
+    items: favorites,
+  });
 });
 
 router.post("/api/favorites/toggle", async (req) => {
@@ -1324,6 +1432,42 @@ router.post("/api/progress", async (req) => {
       typeof body.manualUncompleted === "boolean" ? body.manualUncompleted : undefined,
     mode,
   }).catch(() => {});
+  // Feed the append-only listening ledger from the same progress ticks. This
+  // never replaces play_history / progress semantics — it only accumulates the
+  // natural forward seconds (seek/drag jumps are filtered in listeningLog).
+  if (typeof body.positionSec === "number") {
+    try {
+      const source = typeof body.source === "string" ? body.source : "plugin";
+      let feedTitle = "";
+      let episodeTitle = "";
+      if (!hasActiveListeningSession(feedUrl, guid)) {
+        const meta = await findEpisodeMetaByFeed(feedUrl, guid);
+        feedTitle = meta?.showTitle || "";
+        episodeTitle = meta?.title || "";
+      }
+      await recordListeningProgress(
+        {
+          feedUrl,
+          guid,
+          feedTitle,
+          episodeTitle,
+          durationSec: typeof body.durationSec === "number" ? body.durationSec : undefined,
+          positionSec: body.positionSec,
+          source,
+        },
+        Date.now(),
+        {
+          // Do not open a new session from an explicit seek or a completion
+          // write; only genuine playback progress may start one.
+          startIfMissing:
+            body.seek !== true && body.mode !== "seek" && body.completed !== true,
+          seek: body.seek === true || body.mode === "seek",
+        }
+      );
+    } catch {
+      /* listening stats are best-effort; progress write already succeeded */
+    }
+  }
   return jsonResponse({ ok: true, progress: saved });
 });
 
@@ -1410,6 +1554,21 @@ router.post("/api/history", async (req) => {
       dedupKey: typeof body.dedupKey === "string" ? body.dedupKey : undefined,
       positionSec: typeof body.positionSec === "number" ? body.positionSec : undefined,
     });
+    // The UI records history when an episode starts; use that as a fallback
+    // start signal when the host play event was missed (older hosts). Repeated
+    // rows for the same episode keep the active session, so no duplicate start.
+    await recordListeningStart(
+      {
+        feedUrl,
+        guid,
+        feedTitle: typeof body.showTitle === "string" ? body.showTitle : "",
+        episodeTitle: typeof body.title === "string" ? body.title : "",
+        durationSec: typeof body.durationSec === "number" ? body.durationSec : null,
+        positionSec: typeof body.positionSec === "number" ? body.positionSec : 0,
+        source: "plugin",
+      },
+      Date.now()
+    ).catch(() => undefined);
     return jsonResponse({ ok: true, count: history.length });
   } catch (e) {
     return jsonResponse({ ok: false, error: String(e ?? "写入历史失败") }, 500);
@@ -1446,6 +1605,25 @@ router.post("/api/history/batch-delete", async (req) => {
 router.post("/api/history/clear", async () => {
   await clearHistory();
   return jsonResponse({ ok: true });
+});
+
+/* ------------------------------------------------------------------ */
+/* append-only listening log + stats                                   */
+/* ------------------------------------------------------------------ */
+
+/** Export all listening rows (no filters) as JSON (default) or CSV. */
+router.get("/api/listening-log/export", async (req) => {
+  const rawQuery = String((req && (req as { query?: string }).query) || "");
+  const query = new URLSearchParams(rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery);
+  const format = (query.get("format") || "json").trim().toLowerCase() === "csv" ? "csv" : "json";
+  const events = await loadListeningLog();
+  return jsonResponse(buildListeningLogExport(events, format));
+});
+
+/** Listening time / per-day / per-channel stats and frequent channels. */
+router.get("/api/listening-stats", async () => {
+  const stats = aggregateListeningStats(await loadListeningLog());
+  return jsonResponse({ ok: true, ...stats });
 });
 
 /** Explicit songId→episode bridge (P0). Prefer calling on play / queue from the UI. */

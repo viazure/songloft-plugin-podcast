@@ -27,24 +27,58 @@ import { icon, setButtonIcon } from "../lib/icons.js";
 import {
   UNGROUPED_FILTER,
   collectGroupNames,
-  countUngrouped,
   filterSubsByGroup,
   groupFilterChipsHtml,
   starredSubs,
 } from "../lib/subGroups.js";
 import { openChannelDialog } from "./channel-dialog.js";
+import {
+  SUB_SORT_ADDED,
+  SUB_SORT_CUSTOM,
+  SUB_SORT_NAME,
+  SUB_SORT_OPTIONS,
+  applyGroupOrder,
+  normalizeSubsSort,
+  sortSubscriptions,
+} from "../lib/subSort.js";
+import { bindSubDragHandle } from "../lib/subDrag.js";
+
+/** Success toast after adding an RSS subscription, including the channel name. */
+export function addedSubscriptionNotice(result) {
+  const title =
+    result && result.subscription && typeof result.subscription.title === "string"
+      ? result.subscription.title.trim()
+      : "";
+  if (result && result.already) {
+    return title ? `「${title}」已存在，已刷新索引` : "已存在，已刷新索引";
+  }
+  return title ? `已添加「${title}」并拉取索引` : "已添加并拉取索引";
+}
+
 
 let subQuery = "";
 /** "" = all; UNGROUPED_FILTER; or exact group name. */
 let subGroupFilter = "";
 /** compact | large — mirrored from settings. */
 let subsLayout = "compact";
+/** custom | name | added | frequent — display-only; custom keeps the saved order. */
+let subsSort = "custom";
+/** Sort icon toggles drag handles on only while this is true. */
+let subsSorting = false;
+let dragJustFinished = false;
 const pendingState = { opmlText: null };
 const selectState = { mode: false, keys: new Set() };
+
+/** Drag handles only exist in compact custom order, outside multi-select. */
+function canSortSubsNow() {
+  return subsLayout === "compact" && subsSort === SUB_SORT_CUSTOM && !selectState.mode;
+}
 
 function syncSubsLayoutUi() {
   const box = $("subList");
   if (box) box.classList.toggle("is-large", subsLayout === "large");
+  // Large covers never drag. Leaving the compact layout must also hide handles.
+  if (subsLayout !== "compact") subsSorting = false;
   const btn = $("btnSubsLayout");
   if (btn) {
     const large = subsLayout === "large";
@@ -56,6 +90,47 @@ function syncSubsLayoutUi() {
   // Keep compact star rail / 「所有订阅」 title in sync when layout flips
   // without a full list rebuild (large badges are CSS-driven via .is-large).
   paintStarStrip(getData().subs || []);
+  syncSubsSortUi();
+}
+
+function syncSubsSortUi() {
+  const btn = $("btnSubsSort");
+  const menu = $("subsSortMenu");
+  if (!btn) return;
+  const current = normalizeSubsSort(subsSort);
+  const currentOption = SUB_SORT_OPTIONS.find((opt) => opt.key === current);
+  const label = currentOption ? currentOption.label : "自定义顺序";
+  btn.title = subsSorting ? `排序：${label}（拖动手柄已显示）` : `排序：${label}`;
+  btn.setAttribute("aria-label", btn.title);
+  btn.classList.toggle("is-on", subsSorting);
+  if (!menu) return;
+  const options = SUB_SORT_OPTIONS.map((opt) => {
+    const on = opt.key === current;
+    return (
+      `<button type="button" data-sort-option="${opt.key}" role="menuitemradio" aria-checked="${on ? "true" : "false"}">` +
+      `<span class="more-menu__check">${on ? icon("check", 14) : ""}</span>` +
+      `<span>${opt.label}</span>` +
+      `</button>`
+    );
+  }).join("");
+  const done = subsSorting
+    ? `<div class="sep"></div>` +
+      `<button type="button" class="brand-text" data-sort-done role="menuitem">` +
+      `<span class="more-menu__check"></span><span>完成排序</span>` +
+      `</button>`
+    : "";
+  menu.innerHTML = options + done;
+}
+
+function setSubsSorting(on) {
+  const next = !!on && canSortSubsNow();
+  if (next === subsSorting) {
+    syncSubsSortUi();
+    return;
+  }
+  subsSorting = next;
+  syncSubsSortUi();
+  if ($("subList")) renderSubs();
 }
 
 /** Apply layout from /api/settings (or saveSettings response). */
@@ -65,8 +140,38 @@ export function applySubsLayoutSetting(raw) {
     syncSubsLayoutUi();
     return;
   }
+  const wasSorting = subsSorting;
   subsLayout = next;
   syncSubsLayoutUi();
+  if (wasSorting) renderSubs();
+}
+
+/** Apply sort mode from /api/settings without rebuilding the saved order. */
+export function applySubsSortSetting(raw) {
+  subsSort = normalizeSubsSort(raw);
+  syncSubsSortUi();
+  if ($("subList")) renderSubs();
+}
+
+let groupChipsResizeBound = false;
+
+/** Reveal the right fade/chevron only while chips are hidden past the edge. */
+function updateSubsGroupChipsHint() {
+  const mount = $("subsGroupChips");
+  if (!mount || mount.hidden) return;
+  const scroller = mount.querySelector(".sub-group-chips");
+  if (!scroller) {
+    mount.classList.remove("has-more-right");
+    return;
+  }
+  const remaining = scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft;
+  mount.classList.toggle("has-more-right", remaining > 1);
+}
+
+function bindSubsGroupChipsResize() {
+  if (groupChipsResizeBound || typeof window === "undefined") return;
+  groupChipsResizeBound = true;
+  window.addEventListener("resize", updateSubsGroupChipsHint);
 }
 
 function paintSubsGroupChips(all) {
@@ -76,6 +181,7 @@ function paintSubsGroupChips(all) {
   if (!groups.length) {
     subGroupFilter = "";
     mount.hidden = true;
+    mount.classList.remove("has-more-right");
     mount.innerHTML = "";
     return;
   }
@@ -86,19 +192,30 @@ function paintSubsGroupChips(all) {
   ) {
     subGroupFilter = "";
   }
-  if (subGroupFilter === UNGROUPED_FILTER && !countUngrouped(all)) {
+  // The ungrouped entry is no longer offered in the UI. If an old saved state
+  // (or a stale click) left the filter there, fall back to 全部 so the list
+  // cannot stay filtered with no way back.
+  if (subGroupFilter === UNGROUPED_FILTER) {
     subGroupFilter = "";
   }
-  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml, {
-    manageIconHtml: icon("folder", 16),
-  });
+  const html = groupFilterChipsHtml(all, subGroupFilter, escapeHtml);
   if (!html) {
     mount.hidden = true;
+    mount.classList.remove("has-more-right");
     mount.innerHTML = "";
     return;
   }
+  // Rebuilding innerHTML resets scrollLeft; remember it so picking a filter
+  // deep in the row does not snap the strip back to its left edge.
+  const prevScroll = mount.querySelector(".sub-group-chips")?.scrollLeft || 0;
   mount.hidden = false;
   mount.innerHTML = html;
+  const scroller = mount.querySelector(".sub-group-chips");
+  if (scroller) {
+    if (prevScroll > 0) scroller.scrollLeft = prevScroll;
+    // Listeners live on the freshly created scroller, so each rebuild drops them.
+    scroller.addEventListener("scroll", updateSubsGroupChipsHint, { passive: true });
+  }
   mount.querySelectorAll("[data-group-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-group-filter") || "";
@@ -106,12 +223,8 @@ function paintSubsGroupChips(all) {
       renderSubs();
     });
   });
-  const manage = mount.querySelector("[data-group-manage]");
-  if (manage) {
-    manage.addEventListener("click", () => {
-      void openManageGroupsSheet();
-    });
-  }
+  updateSubsGroupChipsHint();
+  bindSubsGroupChipsResize();
 }
 
 async function openSetGroupModal(sub) {
@@ -421,7 +534,13 @@ function syncSubsSelectUi() {
   const star = $("btnSubsStarSelected");
   const count = $("subsSelectCount");
   const toggle = $("btnSubsSelect");
+  const sort = $("btnSubsSort");
   setHidden(bar, !selectState.mode);
+  // Sorting is a browse action; multi-select only manages the chosen rows.
+  if (sort) {
+    sort.disabled = selectState.mode;
+    sort.setAttribute("aria-disabled", selectState.mode ? "true" : "false");
+  }
   if (del) del.disabled = selectState.keys.size === 0;
   if (move) move.disabled = selectState.keys.size === 0;
   if (star) {
@@ -451,6 +570,11 @@ function syncSubsSelectUi() {
 function setSubsSelectMode(on) {
   selectState.mode = !!on;
   if (!on) selectState.keys.clear();
+  if (selectState.mode) {
+    // Multi-select only manages rows; leave sortable mode and its handles.
+    subsSorting = false;
+    closePopovers();
+  }
   syncSubsSelectUi();
   renderSubs();
 }
@@ -472,7 +596,7 @@ function subCoverHtml(sub) {
   );
 }
 
-/** Compact list only: show star rail + 「所有订阅」 when starred and not searching. */
+/** Compact list only: show the star rail when starred and not searching. */
 function shouldShowStarredSections(all) {
   return (
     subsLayout === "compact" &&
@@ -481,10 +605,23 @@ function shouldShowStarredSections(all) {
   );
 }
 
+/** The 「所有订阅」 bar owns the sort entry, so it stays visible whenever there
+ * is at least one subscription — in both layouts, with or without stars, and
+ * while searching. It only disappears when there is nothing to sort. */
+function shouldShowAllSubsBar(all) {
+  return Array.isArray(all) && all.length > 0;
+}
+
 function paintAllSubsTitle(all) {
-  const el = $("subsAllTitle");
-  if (!el) return;
-  el.hidden = !shouldShowStarredSections(all);
+  const bar = $("subsAllBar") || $("subsAllTitle");
+  if (!bar) return;
+  bar.hidden = !shouldShowAllSubsBar(all);
+  // The folder entry only appears when named groups exist — the same
+  // condition that makes the group-filter row (and its old manage button)
+  // visible. It is a static button, so its listener is bound once in
+  // bindSubsToolbar instead of being re-attached on every repaint.
+  const manage = $("btnSubsManageGroups");
+  if (manage) manage.hidden = collectGroupNames(all).length === 0;
 }
 
 /** 「星标订阅」horizontal cover rail: compact + has stars + no search. No unstar control. */
@@ -531,6 +668,12 @@ function paintStarStrip(all) {
   paintAllSubsTitle(all);
 }
 
+/** 「显示徽章」: absent (older installs, settings not loaded yet) stays on. */
+function showSubscriptionBadges() {
+  const settings = getData().settings;
+  return !settings || settings.showBadges !== false;
+}
+
 export function renderSubs() {
   const box = $("subList");
   if (!box) return;
@@ -539,13 +682,13 @@ export function renderSubs() {
   paintStarStrip(all);
   paintSubsGroupChips(all);
   if (!all.length) {
-    box.innerHTML = '<div class="empty">还没有订阅。点右上角「+」粘贴 RSS URL 或导入 OPML。</div>';
+    box.innerHTML = '<div class="empty">还没有订阅。用右上角的「添加订阅」，可以搜索节目、粘贴 RSS URL 或导入 OPML。</div>';
     syncSubClear();
     syncSubsSelectUi();
     return;
   }
 
-  const grouped = filterSubsByGroup(all, subGroupFilter);
+  const grouped = sortSubscriptions(filterSubsByGroup(all, subGroupFilter), subsSort);
   const list = subQuery.trim()
     ? grouped.filter((s) => matchesQuery(s.title, subQuery) || matchesQuery(s.url, subQuery))
     : grouped;
@@ -571,7 +714,12 @@ export function renderSubs() {
         ? `<input type="checkbox" class="sel-box" data-sel-key="${escapeHtml(s.id)}" ${
             selected ? "checked" : ""
           } aria-label="选择订阅" />`
-        : "";
+        : subsLayout === "compact" && subsSort === "custom" && subsSorting
+          ? `<span class="drag-handle sub-card__drag" data-sub-drag title="拖拽排序" aria-hidden="true">${icon(
+              "gripVertical",
+              16
+            )}</span>`
+          : "";
       const author = typeof s.author === "string" ? s.author.trim() : "";
       const authorHtml = author
         ? `<div class="sub-card__author">${escapeHtml(author)}</div>`
@@ -603,12 +751,6 @@ export function renderSubs() {
                 attrs: `data-idx="${idx}"`,
               },
               {
-                key: "index-history",
-                label: "索引历史",
-                iconName: "history",
-                attrs: `data-idx="${idx}"`,
-              },
-              {
                 key: "copy-url",
                 label: "复制源地址",
                 iconName: "copy",
@@ -625,8 +767,29 @@ export function renderSubs() {
             "sub-" + s.id
           );
       const isStarred = typeof s.starredAt === "number" && s.starredAt > 0;
-      const starBadge = isStarred
+      // 「显示徽章」only hides these marks. Star state, the「星标订阅」rail and
+      // 「按常听」sorting still read the stored data.
+      const badgesOn = showSubscriptionBadges();
+      const starBadge = badgesOn && isStarred
         ? `<span class="sub-card__star-badge" aria-hidden="true" title="已星标">` +
+          icon("star", 12) +
+          `</span>`
+        : "";
+      // 「常听」comes from the backend flag (recent-window start count), never a
+      // manual marker. Compact layout shows it inline before「更多」; large
+      // covers show a 20px badge at the cover bottom-left.
+      // A channel shows only one of these badges. Star wins over 「常听」.
+      const isFrequent = s.frequent === true && !isStarred;
+      const frequentBadge = badgesOn && isFrequent
+        ? `<span class="sub-card__frequent-badge" title="常听">常听</span>`
+        : "";
+      const frequentLabel = badgesOn && isFrequent
+        ? `<span class="sub-card__frequent" title="常听">常听</span>`
+        : "";
+      // Compact list marks a starred channel on the right, before 「常听」.
+      // Large covers already show the bottom-left star badge.
+      const starLabel = badgesOn && isStarred
+        ? `<span class="sub-card__star" aria-hidden="true" title="已星标">` +
           icon("star", 12) +
           `</span>`
         : "";
@@ -637,11 +800,14 @@ export function renderSubs() {
         lead +
         subCoverHtml(s) +
         starBadge +
+        frequentBadge +
         `<div class="sub-card__body">` +
         `<div class="sub-card__title">${escapeHtml(s.title || s.url)}</div>` +
         authorHtml +
         groupHtml +
         `</div>` +
+        starLabel +
+        frequentLabel +
         more +
         `</div>`
       );
@@ -691,7 +857,8 @@ export function renderSubs() {
       void openEpisodes(sub.id);
     };
     card.addEventListener("click", (ev) => {
-      if (ev.target instanceof Element && ev.target.closest(".more-wrap, input")) return;
+      if (dragJustFinished) return;
+      if (ev.target instanceof Element && ev.target.closest(".more-wrap, input, [data-sub-drag]")) return;
       open();
     });
     card.addEventListener("keydown", (ev) => {
@@ -738,7 +905,7 @@ export function renderSubs() {
                   return;
                 }
                 if (result.ok || result.started) {
-                  notify("已刷新（未改播放列表）", "ok");
+                  notify("已刷新该频道", "ok");
                 } else {
                   notify(humanizeRefreshFailure(result), "err");
                 }
@@ -752,27 +919,6 @@ export function renderSubs() {
               return;
             }
             notify(humanizeRefreshFailure(e), "err");
-          }
-        } else if (act === "index-history") {
-          btn.disabled = true;
-          try {
-            notify("正在索引该频道的历史节目…", "muted");
-            const r = await api.indexHistory(sub.id);
-            if (r && r.alreadyRunning) {
-              notify("该频道正在索引，请稍候", "warn");
-              return;
-            }
-            if (!r || !r.ok) {
-              notify((r && (r.error || r.historyIndexError)) || "索引失败", "err");
-              return;
-            }
-            notify("已按源里现有节目收录，更早的无法找回。", "ok");
-            await reloadSubs();
-            renderSubs();
-          } catch (e) {
-            notify(String(e), "err");
-          } finally {
-            btn.disabled = false;
           }
         } else if (act === "star" || act === "unstar") {
           const starred = act === "star";
@@ -797,7 +943,7 @@ export function renderSubs() {
         } else if (act === "delete") {
           const ok = await uiConfirm({
             title: "取消订阅",
-            message: "取消后该频道将从订阅列表移除。播放列表与进度不会自动清除。",
+            message: "取消后该频道将从订阅列表移除。「播客」列表与进度不会自动清除。",
             okText: "取消订阅",
             danger: true,
           });
@@ -811,8 +957,145 @@ export function renderSubs() {
     });
   });
 
+  bindSubDrag(box, list);
+  bindLargeCustomDragHint(box);
   syncSubClear();
   syncSubsSelectUi();
+}
+
+/**
+ * Large covers do not render a drag handle, so custom order cannot be dragged
+ * there. Detect a mouse drag from a card only to point the user at the list
+ * layout: no sorting, no layout switch, no save. Plain clicks still open the
+ * channel; touch scrolling is left untouched to avoid false warnings.
+ */
+function bindLargeCustomDragHint(box) {
+  if (!box || subsLayout !== "large" || subsSort !== SUB_SORT_CUSTOM || selectState.mode) return;
+  box.querySelectorAll("[data-sub-card]").forEach((card) => {
+    card.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType !== "mouse") return;
+      if (ev.button != null && ev.button !== 0) return;
+      if (ev.target instanceof Element && ev.target.closest(".more-wrap, input, button, a, [data-sub-drag]")) {
+        return;
+      }
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let hinted = false;
+      const onMove = (moveEv) => {
+        if (hinted || moveEv.pointerId !== ev.pointerId) return;
+        const dx = moveEv.clientX - startX;
+        const dy = moveEv.clientY - startY;
+        if (dx * dx + dy * dy < 100) return;
+        hinted = true;
+        // Suppress the click that the same gesture would otherwise fire, so a
+        // drag attempt does not open the channel.
+        dragJustFinished = true;
+        setTimeout(() => {
+          dragJustFinished = false;
+        }, 350);
+        notify("请切换到列表布局调整顺序", "warn");
+        cleanup();
+      };
+      const onUp = () => cleanup();
+      const cleanup = () => {
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onUp);
+        document.removeEventListener("pointercancel", onUp);
+      };
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointercancel", onUp);
+    });
+  });
+}
+
+/**
+ * Custom-order drag handle. Pointer events cover mouse + touch; rows are
+ * reordered live, then persisted once on release. Auto sort never binds here.
+ */
+function bindSubDrag(box, list) {
+  if (!box || subsLayout !== "compact" || subsSort !== "custom" || !subsSorting || selectState.mode) return;
+  const cards = Array.from(box.querySelectorAll("[data-sub-card]"));
+  cards.forEach((card) => {
+    const handle = card.querySelector("[data-sub-drag]");
+    if (!handle) return;
+    bindSubDragHandle({
+      handle,
+      card,
+      box,
+      startOrder: () =>
+        cards.map((c) => c.getAttribute("data-sub-id")).filter(Boolean),
+      onStart: () => {
+        dragJustFinished = false;
+      },
+      onCancel: ({ moved }) => {
+        if (moved) {
+          dragJustFinished = true;
+          setTimeout(() => {
+            dragJustFinished = false;
+          }, 350);
+        } else {
+          dragJustFinished = false;
+        }
+      },
+      onDrop: async ({ nextOrder, moved, startOrder }) => {
+        const changed =
+          moved ||
+          nextOrder.length !== startOrder.length ||
+          nextOrder.some((id, i) => id !== startOrder[i]);
+        if (!changed) {
+          dragJustFinished = false;
+          return;
+        }
+        dragJustFinished = true;
+        setTimeout(() => {
+          dragJustFinished = false;
+        }, 350);
+        const all = getData().subs || [];
+        // Snapshot the pre-drag order so a failed save can roll back in memory
+        // immediately, without waiting on (or depending on) reloadSubs.
+        const prevSubs = all.slice();
+        const allIds = all.map((s) => s.id);
+        const optimistic = applyGroupOrder(allIds, nextOrder);
+        const byId = new Map(all.map((s) => [s.id, s]));
+        patch({ subs: optimistic.map((id) => byId.get(id)).filter(Boolean) });
+        try {
+          const r = await api.reorderSubscriptions(nextOrder);
+          if (!r || !r.ok) {
+            patch({ subs: prevSubs });
+            notify("顺序保存失败", "err");
+            renderSubs();
+            return;
+          }
+          if (Array.isArray(r.subscriptions)) {
+            // The reorder response now carries「常听」like GET /api/subscriptions.
+            // Older hosts may omit it; in that case keep the in-memory flag for
+            // the same subscription instead of dropping the badge.
+            const merged = r.subscriptions.map((next) => {
+              if (!next || typeof next !== "object") return next;
+              const previous = byId.get(next.id);
+              if (!previous) return next;
+              // Older hosts may omit「常听」or the recent start count used by
+              //「按常听」; keep the in-memory values for the same subscription.
+              let kept = next;
+              for (const key of ["frequent", "recentStartCount"]) {
+                if (Object.prototype.hasOwnProperty.call(kept, key)) continue;
+                if (!Object.prototype.hasOwnProperty.call(previous, key)) continue;
+                kept = { ...kept, [key]: previous[key] };
+              }
+              return kept;
+            });
+            patch({ subs: merged });
+          }
+          renderSubs();
+        } catch (e) {
+          patch({ subs: prevSubs });
+          notify("顺序保存失败", "err");
+          renderSubs();
+        }
+      },
+    });
+  });
 }
 
 function syncSubClear() {
@@ -863,8 +1146,10 @@ export function bindSubsToolbar() {
     layoutBtn.addEventListener("click", async () => {
       const next = subsLayout === "large" ? "compact" : "large";
       const prev = subsLayout;
+      const wasSorting = subsSorting;
       subsLayout = next;
       syncSubsLayoutUi();
+      if (wasSorting) renderSubs();
       try {
         const r = await api.saveSettings({ subsLayout: next });
         if (!r || r.ok === false) {
@@ -886,6 +1171,77 @@ export function bindSubsToolbar() {
     });
   }
 
+  const manageGroupsBtn = $("btnSubsManageGroups");
+  if (manageGroupsBtn) {
+    manageGroupsBtn.addEventListener("click", () => {
+      void openManageGroupsSheet();
+    });
+  }
+
+  const sortBtn = $("btnSubsSort");
+  const sortWrap = sortBtn ? sortBtn.closest(".more-wrap") : null;
+  if (sortBtn && sortWrap) {
+    sortBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      // Multi-select owns the toolbar; do not open the sort menu mid-selection.
+      if (selectState.mode) return;
+      // First click in compact custom order enters sort mode; auto sorts and the
+      // large layout only open the menu (they have no drag handles). Once sort
+      // mode is on, the icon keeps opening the menu so the user can switch sort
+      // without leaving sort mode first; exiting stays on「完成排序」/auto sort.
+      if (canSortSubsNow()) setSubsSorting(true);
+      syncSubsSortUi();
+      togglePopover(sortWrap);
+    });
+    const menu = $("subsSortMenu");
+    if (menu) {
+      menu.addEventListener("click", async (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (target && target.closest("[data-sort-done]")) {
+          ev.stopPropagation();
+          closePopovers();
+          setSubsSorting(false);
+          return;
+        }
+        const btn = target ? target.closest("[data-sort-option]") : null;
+        if (!btn) return;
+        ev.stopPropagation();
+        closePopovers();
+        if (selectState.mode) return;
+        const next = normalizeSubsSort(btn.getAttribute("data-sort-option"));
+        if (next === subsSort) {
+          // Re-choosing 自定义顺序 is an explicit way to enter sort mode.
+          if (next === SUB_SORT_CUSTOM) setSubsSorting(true);
+          return;
+        }
+        const prev = subsSort;
+        subsSort = next;
+        // Choosing an automatic sort leaves sortable mode immediately.
+        subsSorting = next === SUB_SORT_CUSTOM && canSortSubsNow();
+        syncSubsLayoutUi();
+        renderSubs();
+        try {
+          const r = await api.saveSettings({ subsSort: next });
+          if (!r || r.ok === false) {
+            subsSort = prev;
+            subsSorting = false;
+            syncSubsLayoutUi();
+            renderSubs();
+            notify((r && r.error) || "排序保存失败", "err");
+            return;
+          }
+          patch({ settings: { ...(getData().settings || {}), subsSort } });
+        } catch (e) {
+          subsSort = prev;
+          subsSorting = false;
+          syncSubsLayoutUi();
+          renderSubs();
+          notify(String((e && e.message) || e), "err");
+        }
+      });
+    }
+  }
+
   const selectBtn = $("btnSubsSelect");
   if (selectBtn) {
     selectBtn.addEventListener("click", () => setSubsSelectMode(!selectState.mode));
@@ -901,7 +1257,7 @@ export function bindSubsToolbar() {
       if (!ids.length) return;
       const ok = await uiConfirm({
         title: "删除所选订阅",
-        message: `删除选中的 ${ids.length} 个订阅管理项？播放列表与进度不会自动清除。`,
+        message: `删除选中的 ${ids.length} 个订阅？「播客」列表与进度不会自动清除。`,
         okText: "删除",
         danger: true,
       });
@@ -913,7 +1269,7 @@ export function bindSubsToolbar() {
           notify(r.error || "删除失败", "err");
           return;
         }
-        notify(r.tip || `已删除 ${r.removedCount || ids.length} 条订阅`, "ok");
+        notify(r.tip || `已删除 ${r.removedCount || ids.length} 个订阅`, "ok");
         selectState.keys.clear();
         setSubsSelectMode(false);
         await reloadSubs();
@@ -982,7 +1338,8 @@ export function bindSubsToolbar() {
   if (btnOpenAdd && addCard) {
     btnOpenAdd.addEventListener("click", () => {
       setHidden(addCard, false);
-      const field = $("feedUrl");
+      // Default focus goes to the program search box, not the RSS URL field.
+      const field = $("podcastSearch") || $("feedUrl");
       if (field) field.focus();
     });
   }
@@ -1016,7 +1373,7 @@ export function bindSubsToolbar() {
         const r = await api.addSubscription(url);
         if (!r.ok) notify(r.error || "添加失败", "err");
         else {
-          notify(r.already ? "已存在，已刷新索引" : "已添加并拉取索引", "ok");
+          notify(addedSubscriptionNotice(r), "ok");
           $("feedUrl").value = "";
           closeAddSubCard();
           await reloadSubs();
@@ -1031,6 +1388,177 @@ export function bindSubsToolbar() {
   }
 
   bindOpmlControls({ closeAddSubCard });
+  bindPodcastSearch({ closeAddSubCard });
+}
+
+/** Apple Podcasts search inside the add-subscription card (backend proxy). */
+function bindPodcastSearch(hooks = {}) {
+  const input = $("podcastSearch");
+  const clear = $("podcastSearchClear");
+  const status = $("podcastSearchStatus");
+  const resultsBox = $("podcastSearchResults");
+  if (!input || !status || !resultsBox) return;
+
+  let timer = null;
+  let seq = 0;
+  let results = [];
+
+  const setStatus = (text, withRetry = false) => {
+    status.hidden = !text;
+    status.textContent = "";
+    if (!text) return;
+    status.textContent = text;
+    if (withRetry) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn--ghost btn--sm podcast-search__retry";
+      retry.textContent = "重试";
+      retry.addEventListener("click", () => {
+        void runSearch(true);
+      });
+      status.appendChild(retry);
+    }
+  };
+
+  const resultRowHtml = (item) => {
+    const cover = item.coverUrl
+      ? `<img class="podcast-search__cover" src="${escapeHtml(item.coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+      : `<div class="podcast-search__cover cover-ph" aria-hidden="true"></div>`;
+    const author = item.author ? `<div class="podcast-search__author muted">${escapeHtml(item.author)}</div>` : "";
+    const subscribed = !!item.subscribed;
+    return (
+      `<div class="podcast-search__row" data-search-row data-feed-url="${escapeHtml(item.feedUrl)}">` +
+      cover +
+      `<div class="podcast-search__body">` +
+      `<div class="podcast-search__title">${escapeHtml(item.title)}</div>` +
+      author +
+      `</div>` +
+      `<button type="button" class="btn btn--ghost btn--sm podcast-search__sub" data-search-subscribe ` +
+      `${subscribed ? "disabled" : ""}>${subscribed ? "已订阅" : "订阅"}</button>` +
+      `</div>`
+    );
+  };
+
+  const paintResults = () => {
+    resultsBox.innerHTML = results.map(resultRowHtml).join("");
+    resultsBox.hidden = results.length === 0;
+    resultsBox.querySelectorAll("[data-search-row]").forEach((row) => {
+      const btn = row.querySelector("[data-search-subscribe]");
+      if (!btn || btn.disabled) return;
+      btn.addEventListener("click", async () => {
+        const feedUrl = row.getAttribute("data-feed-url") || "";
+        if (!feedUrl) return;
+        btn.disabled = true;
+        try {
+          const r = await api.addSubscription(feedUrl);
+          if (!r || !r.ok) {
+            notify((r && r.error) || "添加失败", "err");
+            btn.disabled = false;
+            return;
+          }
+          notify(addedSubscriptionNotice(r), "ok");
+          const item = results.find((x) => x.feedUrl === feedUrl);
+          if (item) item.subscribed = true;
+          paintResults();
+          await reloadSubs();
+          renderSubs();
+        } catch (e) {
+          notify(String((e && e.message) || e), "err");
+          btn.disabled = false;
+        }
+      });
+    });
+  };
+
+  const runSearch = async (force = false) => {
+    const term = String(input.value || "").trim();
+    clear.classList.toggle("hidden", !term);
+    if (!term) {
+      results = [];
+      resultsBox.hidden = true;
+      resultsBox.innerHTML = "";
+      setStatus("");
+      return;
+    }
+    const mySeq = ++seq;
+    setStatus("正在搜索…");
+    if (!force) resultsBox.hidden = true;
+    try {
+      const r = await api.searchPodcasts(term);
+      if (mySeq !== seq) return;
+      if (!r || !r.ok) {
+        results = [];
+        resultsBox.hidden = true;
+        resultsBox.innerHTML = "";
+        setStatus("搜索失败", true);
+        return;
+      }
+      results = Array.isArray(r.results) ? r.results : [];
+      if (!results.length) {
+        resultsBox.hidden = true;
+        resultsBox.innerHTML = "";
+        setStatus("没有找到节目。可以改用下面的 RSS URL。");
+        return;
+      }
+      setStatus("");
+      resultsBox.hidden = false;
+      paintResults();
+    } catch (e) {
+      if (mySeq !== seq) return;
+      results = [];
+      resultsBox.hidden = true;
+      resultsBox.innerHTML = "";
+      setStatus("搜索失败", true);
+    }
+  };
+
+  input.addEventListener("input", () => {
+    clear.classList.toggle("hidden", !String(input.value || "").trim());
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void runSearch();
+    }, 600);
+  });
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      void runSearch(true);
+    }
+  });
+  if (clear) {
+    clear.addEventListener("click", () => {
+      input.value = "";
+      clear.classList.add("hidden");
+      seq += 1;
+      results = [];
+      resultsBox.hidden = true;
+      resultsBox.innerHTML = "";
+      setStatus("");
+      input.focus();
+    });
+  }
+
+  // Closing the add card clears the temporary search state; opening starts clean.
+  const closeBtn = $("btnCloseAddSub");
+  const cancelBtn = $("btnCancelAddSub");
+  const reset = () => {
+    seq += 1;
+    results = [];
+    resultsBox.hidden = true;
+    resultsBox.innerHTML = "";
+    setStatus("");
+    input.value = "";
+    clear.classList.add("hidden");
+  };
+  for (const btn of [closeBtn, cancelBtn]) {
+    if (btn) btn.addEventListener("click", reset);
+  }
+  void hooks;
 }
 
 /** OPML import controls (preview → import) and export. */

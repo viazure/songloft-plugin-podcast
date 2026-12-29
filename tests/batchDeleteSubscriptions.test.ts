@@ -59,7 +59,7 @@ describe("deleteSubscriptions batch", () => {
     expect((r.removed || []).map((x) => x.id).sort()).toEqual(["a", "c"]);
     const left = await loadSubscriptions();
     expect(left.map((x) => x.id)).toEqual(["b"]);
-    expect(r.tip).toMatch(/播放列表与收听进度未自动清除/);
+    expect(r.tip).toMatch(/「播客」列表与收听进度未自动清除/);
   });
 
   it("fails when none match", async () => {

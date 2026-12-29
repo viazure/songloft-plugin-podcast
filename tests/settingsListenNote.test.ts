@@ -13,7 +13,7 @@ describe("settings listen-history note", () => {
     expect(html).toMatch(/data-tab="history"/);
     expect(html).toMatch(/id="tab-history"/);
     expect(html).toMatch(/id="historyList"/);
-    expect(html).toMatch(/<h2>订阅索引<\/h2>/);
+    expect(html).not.toMatch(/<h2>订阅索引<\/h2>/);
     expect(html).toMatch(/<h2>定时刷新<\/h2>/);
     expect(settingsSrc).not.toMatch(/playEventsNote/);
     expect(settingsSrc).not.toMatch(/playEventsActive/);

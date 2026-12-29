@@ -9,7 +9,7 @@
 import { $, setHidden } from "../lib/dom.js";
 import { icon, setButtonIcon } from "../lib/icons.js";
 import { getData, patch } from "../lib/store.js";
-import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem } from "../lib/rows.js";
+import { episodeRowHtml, moreMenuHtml, coverHtml, progressBadgeHtml, completionMenuItem, episodeIsCompleted, paintCompletionMenuOnRow } from "../lib/rows.js";
 import { absoluteCoverUrl } from "../lib/format.js";
 import { currentSongId } from "../lib/playback.js";
 import {
@@ -89,11 +89,67 @@ export function toggleQueue() {
   setQueueOpen(!getData().queueOpen);
 }
 
+/**
+ * Rows that can be checked in multi-select. Pending (still being added) rows
+ * render no checkbox, so they are never part of 全选. The playing row is selectable.
+ */
+export function selectableQueueIds(songs) {
+  return (Array.isArray(songs) ? songs : [])
+    .filter((s) => s && !s.pending && s.id != null && s.id !== "")
+    .map((s) => Number(s.id))
+    .filter((id) => Number.isFinite(id));
+}
+
+/** Button state for「全选 / 取消全选」. */
+export function queueSelectAllState(songs, selectedIds) {
+  const ids = selectableQueueIds(songs);
+  const selected = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+  const allSelected = ids.length > 0 && ids.every((id) => selected.has(id));
+  return {
+    disabled: ids.length === 0,
+    allSelected,
+    label: allSelected ? "取消全选" : "全选",
+  };
+}
+
+/** Drop checked ids whose row left the list or is no longer selectable (pending). */
+export function pruneQueueSelection(songs, selectedIds) {
+  const selected = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
+  const allowed = new Set(selectableQueueIds(songs));
+  for (const id of Array.from(selected)) {
+    if (!allowed.has(Number(id))) selected.delete(id);
+  }
+  return selected;
+}
+
 function syncSelectUi() {
   const bar = $("queueSelectBar");
   const del = $("btnQueueDeleteSelected");
   setHidden(bar, !selectState.mode);
+  if (selectState.mode) pruneQueueSelection(getData().queueSongs || [], selectState.ids);
   if (del) del.disabled = selectState.ids.size === 0;
+  const all = $("btnQueueSelectAll");
+  if (all) {
+    const st = queueSelectAllState(getData().queueSongs || [], selectState.ids);
+    all.disabled = st.disabled;
+    if (all.textContent !== st.label) all.textContent = st.label;
+    all.setAttribute("aria-pressed", st.allSelected ? "true" : "false");
+  }
+}
+
+function toggleSelectAll() {
+  const ids = selectableQueueIds(getData().queueSongs || []);
+  if (!ids.length) return;
+  const allSelected = ids.every((id) => selectState.ids.has(id));
+  selectState.ids.clear();
+  if (!allSelected) ids.forEach((id) => selectState.ids.add(id));
+  const box = $("queueList");
+  if (box) {
+    box.querySelectorAll("input[data-sel]").forEach((input) => {
+      input.checked = selectState.ids.has(Number(input.getAttribute("data-sel")));
+    });
+  }
+  syncSelectUi();
 }
 
 function setSelectMode(on) {
@@ -142,6 +198,27 @@ export function syncQueueProgressFromMemory(box, songs) {
       Number(row.getAttribute("data-duration")) ||
       null;
     slot.innerHTML = progressBadgeHtml(prog, dur, { showPosition: true });
+  });
+}
+
+/**
+ * Keep each row's「更多」completion item in step with memory, including the
+ * current row (whose badge is owned by the live clock). Rows are kept when the
+ * order is unchanged, so a cleared「已听完」would otherwise leave「取消已听完」.
+ */
+export function syncQueueCompletionMenus(box, songs) {
+  if (!box || typeof box.querySelectorAll !== "function") return;
+  const byId = new Map();
+  for (const s of Array.isArray(songs) ? songs : []) {
+    if (!s || s.id == null) continue;
+    byId.set(String(songDomId(s)), s);
+  }
+  box.querySelectorAll("[data-row]").forEach((row) => {
+    const id = row.getAttribute("data-song-id");
+    if (id == null || id === "") return;
+    const s = byId.get(String(songDomId({ id })));
+    if (!s) return;
+    paintCompletionMenuOnRow(row, episodeIsCompleted(s));
   });
 }
 
@@ -458,6 +535,7 @@ export function renderQueue() {
   if (box.dataset.renderSig === sig) {
     // Order/membership unchanged — still refresh progress badges from memory.
     syncQueueProgressFromMemory(box, songs);
+    syncQueueCompletionMenus(box, songs);
     syncSelectUi();
     return;
   }
@@ -500,6 +578,7 @@ export function renderQueue() {
   }
   box.dataset.renderSig = sig;
   syncQueueProgressFromMemory(box, songs);
+  syncQueueCompletionMenus(box, songs);
   finishQueuePaint(box, songs);
 }
 
@@ -853,21 +932,28 @@ export function bindQueuePanel() {
   const cancel = $("btnQueueSelectCancel");
   if (cancel) cancel.addEventListener("click", () => setSelectMode(false));
 
+  const selectAll = $("btnQueueSelectAll");
+  if (selectAll) selectAll.addEventListener("click", () => toggleSelectAll());
+
   const del = $("btnQueueDeleteSelected");
   if (del) {
     del.addEventListener("click", async () => {
+      pruneQueueSelection(getData().queueSongs || [], selectState.ids);
       const ids = Array.from(selectState.ids);
-      if (!ids.length) return;
+      if (!ids.length) {
+        syncSelectUi();
+        return;
+      }
       const ok = await uiConfirm({
         title: "删除所选",
-        message: `从「播客」列表删除选中的 ${ids.length} 首？`,
+        message: `从「播客」列表删除选中的 ${ids.length} 集？`,
         okText: "删除",
         danger: true,
       });
       if (!ok) return;
       const r = await removeSongs(ids);
       if (r && r.ok !== false) {
-        notify(`已删除 ${ids.length} 首`, "ok");
+        notify(`已删除 ${ids.length} 集`, "ok");
         setSelectMode(false);
       }
     });

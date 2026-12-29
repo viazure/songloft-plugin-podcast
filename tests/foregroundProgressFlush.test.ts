@@ -189,7 +189,7 @@ describe("foreground progress flush (visibility + timer)", () => {
     expect(api.saveProgress).toHaveBeenCalledTimes(1);
   });
 
-  it("does not run the foreground timer while document is hidden", async () => {
+  it("keeps saving progress while the plugin page is hidden", async () => {
     Playback.setPhase("playing", {
       current: {
         songId: 11,
@@ -207,7 +207,7 @@ describe("foreground progress flush (visibility + timer)", () => {
 
     setVisibility("hidden");
     await vi.advanceTimersByTimeAsync(FOREGROUND_FLUSH_INTERVAL_MS * 3);
-    expect(api.saveProgress).not.toHaveBeenCalled();
+    expect(api.saveProgress).toHaveBeenCalled();
   });
 
   it("foreground timer flushes while visible and playing", async () => {
@@ -656,5 +656,56 @@ describe("foreground progress flush (visibility + timer)", () => {
     host.getState.mockResolvedValue(stateAt(2.4));
     await vi.advanceTimersByTimeAsync(HOST_SYNC_INTERVAL_MS);
     expect(Playback.get().positionSec).toBe(2.4);
+  });
+});
+
+describe("near-zero flush for a「已听完」episode", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    __resetProgressFlushForTests();
+    setCapabilities({ available: true, hasPlayer: true });
+    Playback.setPhase("idle", { current: null, hostSongId: null, positionSec: 0, durationSec: null });
+  });
+
+  function setup(completed: boolean) {
+    patch({
+      queueSongs: [],
+      recent: [],
+      favorites: [],
+      history: [
+        {
+          songId: 21,
+          feedUrl: "https://ex/h",
+          guid: "done",
+          positionSec: 0,
+          durationSec: 2179,
+          completed,
+          manualCompleted: false,
+        },
+      ],
+      settings: {},
+    });
+    Playback.setPhase("paused", {
+      current: { songId: 21, feedUrl: "https://ex/h", guid: "done", title: "H", durationSec: 2179 },
+      hostSongId: 21,
+      positionSec: 0,
+      durationSec: 2179,
+    });
+  }
+
+  it("saves the intro position when the episode is still「已听完」", async () => {
+    setup(true);
+    expect(await flushProgress({ positionSec: 0, force: true })).toBe(true);
+    expect(api.saveProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ guid: "done", positionSec: 0, seek: false })
+    );
+    const body = api.saveProgress.mock.calls[0][0] as Record<string, unknown>;
+    expect(body.completed).toBeUndefined();
+  });
+
+  it("still drops intro noise for an episode that is not「已听完」", async () => {
+    setup(false);
+    expect(await flushProgress({ positionSec: 0, force: true })).toBe(false);
+    expect(api.saveProgress).not.toHaveBeenCalled();
   });
 });

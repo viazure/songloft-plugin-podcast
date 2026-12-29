@@ -13,6 +13,7 @@ import {
   episodeIdentityKey,
   getSubscription,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
   sanitizeReason,
   upsertSubscription,
   type EpisodeSummary,
@@ -97,14 +98,12 @@ function sameFeed(a: string, b: string): boolean {
 async function resolveSubscriptionAndEpisode(
   opts: PrepareInput
 ): Promise<{ sub: Subscription | null; ep: EpisodeSummary | null }> {
-  const all = await loadSubscriptions();
   const tried = new Set<string>();
   const candidates: Subscription[] = [];
 
   const subscriptionId = typeof opts.subscriptionId === "string" ? opts.subscriptionId.trim() : "";
   if (subscriptionId) {
-    const byId =
-      all.find((s) => s.id === subscriptionId) || (await getSubscription(subscriptionId));
+    const byId = await getSubscription(subscriptionId);
     if (byId) {
       candidates.push(byId);
       tried.add(byId.id);
@@ -113,12 +112,14 @@ async function resolveSubscriptionAndEpisode(
 
   const feedUrl = typeof opts.feedUrl === "string" ? opts.feedUrl.trim() : "";
   if (feedUrl) {
-    for (const sub of all) {
-      if (tried.has(sub.id)) continue;
-      if (sameFeed(sub.url, feedUrl)) {
-        candidates.push(sub);
-        tried.add(sub.id);
-      }
+    const metas = await loadSubscriptions();
+    for (const meta of metas) {
+      if (tried.has(meta.id)) continue;
+      if (!sameFeed(meta.url, feedUrl)) continue;
+      const sub = await getSubscription(meta.id);
+      if (!sub) continue;
+      candidates.push(sub);
+      tried.add(sub.id);
     }
   }
 
@@ -129,7 +130,7 @@ async function resolveSubscriptionAndEpisode(
 
   const songId = asPositiveSongId(opts.songId);
   if (songId != null) {
-    const pool = candidates.length ? candidates : all;
+    const pool = candidates.length ? candidates : await loadSubscriptionsWithEpisodes();
     for (const sub of pool) {
       const ep = sub.episodes.find((e) => e.songId === songId) || null;
       if (ep) return { sub, ep };
@@ -344,7 +345,14 @@ export async function prepareEpisode(opts: PrepareInput, songsApi: SongsApi): Pr
       e.dedupKey === ep.dedupKey || e.guid === ep.guid ? { ...e, songId, dedupKey: input.dedupKey } : e
     );
     const next: Subscription = { ...sub, episodes, updatedAt: Date.now() };
-    await upsertSubscription(next);
+    await upsertSubscription(next, {
+      songIdPatch: {
+        guid: ep.guid ?? undefined,
+        dedupKey: ep.dedupKey,
+        songId,
+        nextDedupKey: input.dedupKey,
+      },
+    });
     const updatedEp = episodes.find((e) => e.dedupKey === input.dedupKey) || {
       ...ep,
       songId,

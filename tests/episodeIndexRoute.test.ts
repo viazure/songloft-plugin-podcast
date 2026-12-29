@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { addSubscription, indexSubscriptionHistory, __resetHistoryIndexLocksForTests } from "../src/refresh";
+import { addSubscription, refreshSubscription, __resetHistoryIndexLocksForTests } from "../src/refresh";
 import { handleHTTP } from "../src/router";
 import { saveSettings } from "../src/store";
 import type { HTTPRequest } from "@songloft/plugin-sdk";
@@ -64,7 +64,7 @@ describe("episode index routes", () => {
     delete (globalThis as unknown as { songloft?: unknown }).songloft;
   });
 
-  it("pages episodes and reports channel context, then indexes history for that id only", async () => {
+  it("pages episodes and reports channel context after a refresh", async () => {
     installStorage();
     await saveSettings({ maxEpisodes: 3 });
     const added = await addSubscription("https://example.com/deep.xml", { fetchImpl: fetchOf(9) });
@@ -81,7 +81,7 @@ describe("episode index routes", () => {
     expect(Object.prototype.hasOwnProperty.call(page.json, "lastError")).toBe(true);
     // Read path must not nest RSS enrichment; description may be null until a refresh writes it.
     expect(page.json.description === null || typeof page.json.description === "string").toBe(true);
-    expect(page.json.total).toBe(3);
+    expect(page.json.total).toBe(9);
     expect(page.json.episodes).toHaveLength(2);
     expect(page.json.hasMore).toBe(true);
     expect(page.json.nextOffset).toBe(2);
@@ -90,38 +90,25 @@ describe("episode index routes", () => {
     const second = parse(
       await handleHTTP(req("GET", `/api/subscriptions/${id}/episodes`, "offset=2&limit=2"))
     );
-    expect(second.json.episodes).toHaveLength(1);
-    expect(second.json.hasMore).toBe(false);
+    expect(second.json.episodes).toHaveLength(2);
+    expect(second.json.hasMore).toBe(true);
     expect(second.json.title).toBe("Deep Feed");
 
-    const indexed = await indexSubscriptionHistory(id, { fetchImpl: fetchOf(9) });
-    expect(indexed.ok).toBe(true);
+    const refreshed = await refreshSubscription(id, { fetchImpl: fetchOf(9) });
+    expect(refreshed.ok).toBe(true);
 
     const all = parse(await handleHTTP(req("GET", `/api/subscriptions/${id}/episodes`, "")));
     expect(all.json.total).toBe(9);
     expect(all.json.episodes).toHaveLength(9);
-    expect(all.json.historyIndexed).toBe(true);
-    expect(all.json.historyIndexStatus).toBe("success");
     expect(all.json.feedEpisodeCount).toBe(9);
 
-    const previousFetch = globalThis.fetch;
-    globalThis.fetch = fetchOf(9) as typeof fetch;
-    try {
-      const viaRoute = parse(await handleHTTP(req("POST", `/api/subscriptions/${id}/index-history`)));
-      expect(viaRoute.status).toBe(200);
-      expect(viaRoute.json.ok).toBe(true);
-      expect(viaRoute.json.indexedCount).toBe(9);
-      expect(viaRoute.json.sourceLimited).toBe(true);
-    } finally {
-      globalThis.fetch = previousFetch;
-    }
   });
 
-  it("returns 404 for an unknown channel and does not invent episodes", async () => {
+  it("no longer serves the removed history index route", async () => {
     installStorage();
     const missing = parse(await handleHTTP(req("POST", "/api/subscriptions/nope/index-history")));
     expect(missing.status).toBe(404);
-    expect(missing.json.ok).toBe(false);
+    expect(missing.json.ok).not.toBe(true);
   });
 });
 
@@ -139,8 +126,8 @@ describe("episode list can pass the auto window", () => {
     expect(added.ok).toBe(true);
     if (!added.ok) return;
     const id = added.subscription.id;
-    const indexed = await indexSubscriptionHistory(id, { fetchImpl: fetchOf(230) });
-    expect(indexed.ok).toBe(true);
+    const refreshed = await refreshSubscription(id, { fetchImpl: fetchOf(230) });
+    expect(refreshed.ok).toBe(true);
 
     const all = parse(await handleHTTP(req("GET", `/api/subscriptions/${id}/episodes`, "")));
     expect(all.json.total).toBe(230);

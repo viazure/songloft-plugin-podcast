@@ -13,7 +13,9 @@ import {
 import * as Playback from "../lib/playback.js";
 import { bindRowInteractions } from "./row-events.js";
 import { closePopovers } from "../lib/modal.js";
-import { onQueueChange, toggleFavorite } from "../lib/actions.js";
+import { onQueueChange, toggleFavorite, notify } from "../lib/actions.js";
+import { api } from "../lib/api.js";
+import { downloadOrCopyExport } from "../lib/exportDownload.js";
 
 let query = "";
 
@@ -96,6 +98,35 @@ function syncClearButton() {
   if (clear) clear.classList.toggle("hidden", !query.trim());
 }
 
+/** Export every favourite (ignores the current search), falling back to copy. */
+async function exportFavorites() {
+  try {
+    const r = await api.exportFavorites();
+    if (!r || !r.ok) {
+      notify("导出失败", "err");
+      return;
+    }
+    if (!r.count) {
+      notify("还没有可导出的收藏", "warn");
+      return;
+    }
+    const stamp = String(r.exportedAt || new Date().toISOString()).slice(0, 10).replace(/-/g, "");
+    await downloadOrCopyExport({
+      content: JSON.stringify(
+        { ok: true, count: r.count, exportedAt: r.exportedAt, items: r.items || [] },
+        null,
+        2
+      ),
+      filename: `podcast-favorites-${stamp}.json`,
+      mimeType: "application/json;charset=utf-8",
+      title: "导出全部收藏",
+      successMessage: "已导出全部收藏",
+    });
+  } catch (_) {
+    notify("导出失败", "err");
+  }
+}
+
 /** In-place queue button state (no re-render). */
 let unbindQueueRepaint = null;
 export function bindFavoritesQueueState() {
@@ -110,6 +141,8 @@ export function bindFavoritesQueueState() {
 export function bindFavoritesToolbar() {
   const input = $("favSearch");
   const clear = $("favSearchClear");
+  const exportBtn = $("btnFavoritesExport");
+  if (exportBtn) exportBtn.addEventListener("click", exportFavorites);
   if (!input) return;
   input.addEventListener("input", () => {
     query = input.value;

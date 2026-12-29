@@ -1,8 +1,9 @@
 /**
  * Episode index merge, paging, and history-index status.
- * Auto-refresh stays a newest-window slice unless the user asked this
- * channel to keep a deeper history index. Progress / favorites / waitlist
- * are stored elsewhere and are never written here.
+ * Every merge (first subscribe, auto/manual refresh, history index) keeps
+ * previously stored episodes and only adds or updates what the feed carries,
+ * capped at MAX_HISTORY_INDEX. Progress / favorites / waitlist are stored
+ * elsewhere and are never written here.
  */
 
 import {
@@ -14,7 +15,7 @@ import {
   sortNewest,
   type HistoryCapResult,
 } from "./historyCap";
-import { MAX_AUTO_WINDOW, MAX_HISTORY_INDEX, type EpisodeSummary } from "./store";
+import { MAX_HISTORY_INDEX, type EpisodeSummary } from "./store";
 
 export type HistoryIndexStatus = "idle" | "running" | "success" | "error";
 
@@ -46,8 +47,10 @@ export function mergeSongIds(prev: EpisodeSummary[], next: EpisodeSummary[]): Ep
 }
 
 export type MergeEpisodeIndexOpts = {
-  mode: "window" | "history";
-  windowSize: number;
+  /** Accepted for older callers; both modes merge and keep previous rows. */
+  mode?: "window" | "history";
+  /** Accepted for older callers; no longer limits what is stored. */
+  windowSize?: number;
   cap?: number;
   keepPrevious?: boolean;
   pinnedEarliestKey?: string | null;
@@ -142,38 +145,18 @@ export function mergeEpisodeIndex(
   incoming: EpisodeSummary[] | null | undefined,
   opts: MergeEpisodeIndexOpts
 ): MergeEpisodeIndexResult {
-  const keepPrevious = !!(opts.keepPrevious || opts.mode === "history");
-  const defaultCap = keepPrevious ? MAX_HISTORY_INDEX : MAX_AUTO_WINDOW;
-  const cap = Number.isFinite(Number(opts.cap)) ? Math.max(1, Number(opts.cap)) : defaultCap;
-  const windowSize = Math.max(1, Math.min(Number(opts.windowSize) || 1, keepPrevious ? cap : Math.min(cap, MAX_AUTO_WINDOW)));
+  // Retention no longer depends on mode / keepPrevious / windowSize: previous
+  // rows are always kept, bounded only by the shared history safety cap.
+  const cap = Number.isFinite(Number(opts.cap)) ? Math.max(1, Number(opts.cap)) : MAX_HISTORY_INDEX;
   const prevList = Array.isArray(prev) ? prev : [];
   const incomingDocOrder = Array.isArray(incoming) ? incoming.slice() : [];
   const incomingList = incomingDocOrder.slice().sort(sortNewest);
   const feedCount = incomingList.length; // raw wire count before alias collapse
 
-  const emptyExtra = {
-    capped: false,
-    earliestKept: false,
-    earliestConfirmed: false,
-    earliestDedupKey: null as string | null,
-    retainedRange: null as MergeEpisodeIndexResult["retainedRange"],
-  };
-
   // Drop duplicate items inside the feed payload before merging (same guid /
   // enclosure appearing twice in one RSS document).
   const incomingUnique = Array.from(collapseByAliases(incomingList).values()).sort(sortNewest);
   const feedCountUnique = incomingUnique.length;
-
-  if (!keepPrevious) {
-    const slice = incomingUnique.slice(0, windowSize);
-    return {
-      episodes: mergeSongIds(prevList, slice),
-      truncated: feedCountUnique > slice.length,
-      feedCount: feedCountUnique,
-      keptPrevious: 0,
-      ...emptyExtra,
-    };
-  }
 
   const byKey = collapseByAliases([...prevList, ...incomingUnique]);
 
@@ -191,7 +174,15 @@ export function mergeEpisodeIndex(
   let pinConfirmed = !!pinKey && opts.pinnedEarliestConfirmed !== false;
   let pinEpisode: EpisodeSummary | null = findCollapsed(pinKey);
   if (!pinEpisode) {
-    const picked = pickEarliestFromFeed(incomingDocOrder);
+    // Older rows kept from earlier refreshes may predate everything still in
+    // the feed. When the stored rows carry dates, the earliest dated row of the
+    // merged set is the first episode to pin; otherwise fall back to the feed.
+    const datedPrev = prevList.some(
+      (ep) => typeof ep.pubDateMs === "number" && Number.isFinite(ep.pubDateMs)
+    );
+    const picked = datedPrev
+      ? pickEarliestFromFeed(Array.from(byKey.values()))
+      : pickEarliestFromFeed(incomingDocOrder);
     if (picked.episode) {
       pinEpisode = findCollapsed(episodeKey(picked.episode)) || picked.episode;
       pinKey = episodeKey(pinEpisode);

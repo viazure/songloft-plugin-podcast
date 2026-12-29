@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { addSubscription, refreshSubscription } from "../src/refresh";
 import { prepareEpisode } from "../src/prepare";
-import { loadSubscriptions, upsertProgress, getProgress } from "../src/store";
+import { loadSubscriptions,
+  loadSubscriptionsWithEpisodes, upsertProgress, getProgress } from "../src/store";
 import { appendToPodcastQueue, type PlaylistsApi } from "../src/podcastQueue";
 
 const SAMPLE = `<?xml version="1.0"?>
@@ -279,7 +280,7 @@ describe("subscription refresh + prepare + queue", () => {
     const p = await getProgress("https://example.com/feed.xml", "g-morning");
     expect(p?.positionSec).toBe(12);
     expect(p?.completed).toBe(false);
-    const subs = await loadSubscriptions();
+    const subs = await loadSubscriptionsWithEpisodes();
     expect(subs.length).toBe(0);
   });
 

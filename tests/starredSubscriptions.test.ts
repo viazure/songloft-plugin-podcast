@@ -165,7 +165,7 @@ describe("starred subscriptions", () => {
     expect(js).toContain("btnSubsStarSelected");
   });
 
-  it("list layout shows 星标订阅 + 所有订阅 only when compact, starred, and not searching", () => {
+  it("star rail shows only when compact, starred, and not searching", () => {
     const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
     expect(js).toContain("shouldShowStarredSections");
     expect(js).toContain('subsLayout === "compact"');
@@ -173,24 +173,126 @@ describe("starred subscriptions", () => {
     expect(js).toContain("paintAllSubsTitle");
     expect(js).toContain("所有订阅");
     expect(js).toContain("星标订阅");
+    // The 「所有订阅」 bar no longer follows the star-rail condition.
+    const paintIdx = js.indexOf("function paintAllSubsTitle");
+    const paintEnd = js.indexOf("\n}", paintIdx);
+    expect(js.slice(paintIdx, paintEnd)).not.toContain("shouldShowStarredSections");
+    expect(js.slice(paintIdx, paintEnd)).toContain("shouldShowAllSubsBar");
   });
 
-  it("DOM order: star strip, 所有订阅 title, then group chips (chips sit under the title)", () => {
+  it("所有订阅 bar stays visible whenever subscriptions exist (any layout, stars, search)", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    expect(js).toContain("function shouldShowAllSubsBar(all)");
+    expect(js).toMatch(
+      /function shouldShowAllSubsBar\(all\)\s*\{\s*return Array\.isArray\(all\)\s*&&\s*all\.length > 0;/
+    );
+    const paintIdx = js.indexOf("function paintAllSubsTitle");
+    const paintEnd = js.indexOf("\n}", paintIdx);
+    const paint = js.slice(paintIdx, paintEnd);
+    expect(paint).toContain('$("subsAllBar")');
+    expect(paint).toContain("!shouldShowAllSubsBar(all)");
+  });
+
+  it("DOM order: star strip, 所有订阅 bar/title, then group chips (chips sit under the title)", () => {
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     const search = html.indexOf('id="subSearch"');
     const rail = html.indexOf('id="subsStarStrip"');
+    const allBar = html.indexOf('id="subsAllBar"');
     const allTitle = html.indexOf('id="subsAllTitle"');
     const chips = html.indexOf('id="subsGroupChips"');
     const select = html.indexOf('id="subsSelectBar"');
     const list = html.indexOf('id="subList"');
     expect(search).toBeGreaterThan(-1);
     expect(rail).toBeGreaterThan(search);
-    expect(allTitle).toBeGreaterThan(rail);
+    expect(allBar).toBeGreaterThan(rail);
+    expect(allTitle).toBeGreaterThan(allBar);
+    expect(allTitle).toBeLessThan(chips);
     expect(chips).toBeGreaterThan(allTitle);
     expect(select).toBeGreaterThan(chips);
     expect(list).toBeGreaterThan(select);
     expect(html).toContain(">所有订阅<");
     expect(html).toContain('id="btnSubsStarSelected"');
+  });
+
+  it("sort entry lives at the right of the 所有订阅 bar, not in the toolbar", () => {
+    const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
+    const toolbarStart = html.indexOf('<div class="toolbar">');
+    const toolbarEnd = html.indexOf("</div>", html.indexOf('id="btnOpenAddSub"'));
+    const toolbar = html.slice(toolbarStart, toolbarEnd);
+    expect(toolbar).not.toContain('data-more-wrap="subs-sort"');
+    expect(toolbar).not.toContain('id="btnSubsSort"');
+    const barStart = html.indexOf('id="subsAllBar"');
+    const barEnd = html.indexOf('id="subsGroupChips"');
+    const bar = html.slice(barStart, barEnd);
+    expect(bar).toContain('data-more-wrap="subs-sort"');
+    expect(bar).toContain('id="btnSubsSort"');
+    expect(bar).toContain('id="subsSortMenu"');
+    // Folder (manage groups) sits in the same row, left of the sort entry.
+    expect(bar).toContain('id="btnSubsManageGroups"');
+    expect(bar.indexOf('id="btnSubsManageGroups"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
+    expect(bar).toContain('data-icon="folder"');
+    // Title then controls (left title, right controls).
+    expect(bar.indexOf('id="subsAllTitle"')).toBeLessThan(bar.indexOf('id="btnSubsSort"'));
+  });
+
+  it("separates 完成排序 from the sort options with a brand-purple, check-free row", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    const menuFn = js.slice(
+      js.indexOf("function syncSubsSortUi()"),
+      js.indexOf("function setSubsSorting(")
+    );
+    const optionsTemplate = menuFn.slice(
+      menuFn.indexOf("const options"),
+      menuFn.indexOf("const done")
+    );
+    const doneTemplate = menuFn.slice(
+      menuFn.indexOf("const done"),
+      menuFn.indexOf("menu.innerHTML")
+    );
+    // Only the sorting-mode branch adds the separator, and it sits above 完成排序.
+    expect(optionsTemplate).not.toContain('<div class="sep"></div>');
+    expect(doneTemplate).toContain("subsSorting");
+    expect(doneTemplate).toContain(': "";');
+    expect(doneTemplate).toContain('<div class="sep"></div>');
+    expect(doneTemplate.indexOf('<div class="sep"></div>')).toBeLessThan(
+      doneTemplate.indexOf("data-sort-done")
+    );
+    // 完成排序 is brand purple and keeps an empty check column (no checkmark).
+    expect(doneTemplate).toContain('class="brand-text" data-sort-done');
+    expect(doneTemplate).toContain(
+      '<span class="more-menu__check"></span><span>完成排序</span>'
+    );
+    expect(doneTemplate).not.toContain('icon("check"');
+    const brandRule =
+      css.match(/\.more-menu button\.brand-text\s*\{([^}]*)\}/)?.[1] || "";
+    expect(brandRule).toContain("color: var(--brand)");
+  });
+
+  it("sort button reuses the slim arrowUpDown glyph with a plain, backgroundless style", () => {
+    const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
+    const icons = fs.readFileSync(path.join(process.cwd(), "ui/lib/icons.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    // arrowUpDown is the side-by-side pair: left arrow up, right arrow down.
+    const upDown =
+      icons.match(/arrowUpDown:\s*'([^']*)'/)?.[1] || "";
+    expect(upDown).toContain('<path d="m21 16-4 4-4-4"></path>');
+    expect(upDown).toContain('<path d="M17 20V4"></path>');
+    expect(upDown).toContain('<path d="m3 8 4-4 4 4"></path>');
+    expect(upDown).toContain('<path d="M7 4v16"></path>');
+    const sortId = html.indexOf('id="btnSubsSort"');
+    const btn = html.slice(html.lastIndexOf("<button", sortId), html.indexOf("</button>", sortId));
+    expect(btn).toContain('data-icon="arrowUpDown"');
+    expect(btn).toContain("icon-btn--plain");
+    expect(btn).not.toContain('data-icon="arrowDownWideNarrow"');
+    // The dedicated class removes the grey tile on default, hover and sort mode,
+    // while the base .icon-btn still supplies the 32px tap target.
+    const plainRule =
+      css.match(/\.icon-btn--plain,\s*\.icon-btn--plain:hover,\s*\.icon-btn--plain\.is-on\s*\{([^}]*)\}/)?.[1] || "";
+    expect(plainRule).toContain("background: transparent");
+    expect(css).toMatch(/\.icon-btn--plain\s*\{\s*color:\s*var\(--muted\);/);
+    expect(css).toMatch(/\.icon-btn--plain:hover\s*\{\s*color:\s*var\(--text\);/);
+    expect(css).toMatch(/\.icon-btn--plain\.is-on\s*\{\s*color:\s*var\(--brand\);/);
   });
 
   it("large layout paints a display-only bottom-left star badge on starred covers", () => {
@@ -206,13 +308,30 @@ describe("starred subscriptions", () => {
     expect(badgeRule).toContain("pointer-events: none");
     expect(badgeRule).toContain("left: 6px");
     expect(badgeRule).toContain("bottom: 6px");
-    expect(badgeRule).toContain("border-radius: var(--cover-radius)");
+    expect(badgeRule).toContain("border-radius: var(--badge-radius)");
     expect(badgeRule).toMatch(/display:\s*inline-flex/);
     const hiddenRule = css.match(/\.sub-card__star-badge\s*\{([^}]*)\}/)?.[1] || "";
     expect(hiddenRule).toContain("display: none");
     expect(css).toMatch(
       /\.sub-grid\.is-large \.sub-card__star-badge \.ico svg\s*\{[^}]*fill:\s*currentColor/
     );
+  });
+
+  it("compact list shows a star badge on the right, before 常听", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+    expect(js).toContain('class="sub-card__star"');
+    expect(js).toMatch(/starLabel \+\s*\n\s*frequentLabel \+\s*\n\s*more/);
+    const rule = css.match(/\.sub-card__star\s*\{([^}]*)\}/)?.[1] || "";
+    expect(rule).toContain("height: 20px");
+    expect(rule).toContain("width: 20px");
+    expect(rule).toContain("border-radius: var(--badge-radius)");
+    expect(css).toMatch(/\.sub-grid\.is-large \.sub-card__star\s*\{\s*display:\s*none/);
+  });
+
+  it("shows only one of star and 常听, and star wins", () => {
+    const js = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
+    expect(js).toContain("const isFrequent = s.frequent === true && !isStarred;");
   });
 
   it("syncSubsLayoutUi refreshes star rail / 所有订阅 when layout flips", () => {

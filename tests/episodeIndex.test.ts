@@ -27,15 +27,29 @@ function ep(id: number, extra: Partial<EpisodeSummary> = {}): EpisodeSummary {
 describe("mergeEpisodeIndex", () => {
   const incoming = [ep(5), ep(4), ep(3), ep(2), ep(1)];
 
-  it("keeps only the newest window and copies songIds during auto index", () => {
+  it("auto refresh keeps the whole feed and copies songIds, ignoring the old window size", () => {
     const prev = [ep(5, { songId: 99, title: "old title" }), ep(4)];
     const merged = mergeEpisodeIndex(prev, incoming, { mode: "window", windowSize: 3 });
     expect(merged.feedCount).toBe(5);
-    expect(merged.truncated).toBe(true);
-    expect(merged.episodes.map((e) => e.guid)).toEqual(["g-5", "g-4", "g-3"]);
+    expect(merged.truncated).toBe(false);
+    expect(merged.episodes.map((e) => e.guid)).toEqual(["g-5", "g-4", "g-3", "g-2", "g-1"]);
     expect(merged.episodes[0].songId).toBe(99);
     expect(merged.episodes[0].title).toBe("Ep 5");
     expect(merged.capped).toBe(false);
+  });
+
+  it("auto refresh keeps previously stored episodes that left the feed", () => {
+    const prev = [ep(9), ep(5), ep(0)];
+    const merged = mergeEpisodeIndex(prev, incoming, { mode: "window", windowSize: 2 });
+    expect(merged.episodes.map((e) => e.guid)).toEqual([
+      "g-9",
+      "g-5",
+      "g-4",
+      "g-3",
+      "g-2",
+      "g-1",
+      "g-0",
+    ]);
   });
 
   it("is idempotent and keeps older rows after a history index", () => {

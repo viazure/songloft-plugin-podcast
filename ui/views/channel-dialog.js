@@ -8,10 +8,16 @@
 
 import { escapeHtml } from "../lib/dom.js";
 import { absoluteCoverUrl, colorFromString, fmtTime } from "../lib/format.js";
-import { hydrateIconSlots } from "../lib/icons.js";
+import { hydrateIconSlots, replaceIcon } from "../lib/icons.js";
 import { api } from "../lib/api.js";
 import { openModal, closeModal } from "../lib/modal.js";
-import { mirrorPodcastAddsToHostQueue, notify, onQueueChange, reloadQueue } from "../lib/actions.js";
+import {
+  mirrorPodcastAddsToHostQueue,
+  notify,
+  onQueueChange,
+  reloadQueue,
+  rememberListProgress,
+} from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
 import { trimSecondsFor } from "../lib/playbackTrim.js";
 import {
@@ -38,15 +44,14 @@ import { getData } from "../lib/store.js";
 import { bindRowInteractions } from "./row-events.js";
 import { bindSkipEditor, renderSkipEditor, skipSummary } from "../lib/skipEditor.js";
 import {
+  BATCH_ADD_CHUNK,
   DEFAULT_HISTORY_INDEX_LIMIT,
   EPISODE_PAGE_SIZE,
-  HISTORY_INDEX_COMPLETE_TOAST,
   REFRESH_UP_TO_DATE_TOAST,
-  addAllConfirmCopy,
+  buildBatchRanges,
   historyIndexCopy,
   pageEpisodes,
   preservedRenderCount,
-  shouldConfirmAddAll,
 } from "../lib/episodePages.js";
 
 function emptyChannelState(subId = "") {
@@ -70,15 +75,25 @@ function emptyChannelState(subId = "") {
     /** True until the first episode payload arrives — avoid flashing「共 0 集」. */
     loading: false,
     done: false,
+    /** Server page cursor for GET /episodes?limit&offset */
+    nextOffset: 0,
+    hasMore: false,
+    /** Next batch is being fetched/appended — list tail shows「正在加载…」. */
+    loadingMore: false,
+    /** Next batch failed — keep shown rows, tail offers retry, no auto retry. */
+    loadFailed: false,
     total: 0,
     truncated: false,
-    historyIndexed: false,
-    historyIndexStatus: "idle",
-    historyIndexError: null,
     feedEpisodeCount: 0,
     capped: false,
     earliestConfirmed: false,
     historyIndexLimit: DEFAULT_HISTORY_INDEX_LIMIT,
+    /** "desc" = newest first (default on every open), "asc" = oldest first. */
+    order: "desc",
+    /** Bumps on every (re)load so a stale response from a previous order is dropped. */
+    loadSeq: 0,
+    /** Bottom batch sheet state while it is open. */
+    batch: null,
   };
 }
 
@@ -105,6 +120,24 @@ function prefillChannelFromSubs(subId) {
 }
 
 let state = emptyChannelState();
+/**
+ * Monotonic across channel opens/closes (state.loadSeq restarts at 0 on reset),
+ * so a page requested by a previous channel session can never look current.
+ */
+let loadSeqCounter = 0;
+
+function captureLoadToken() {
+  return { seq: state.loadSeq, subId: state.subId, order: currentOrder() };
+}
+
+function isStaleLoad(token) {
+  return (
+    !token ||
+    token.seq !== state.loadSeq ||
+    token.subId !== state.subId ||
+    token.order !== currentOrder()
+  );
+}
 
 function resetChannelState() {
   state = emptyChannelState();
@@ -115,50 +148,12 @@ function episodeFingerprint(ep) {
   return String(ep.guid || ep.enclosureUrl || ep.id || ep.title || "");
 }
 
-function askAddAllConfirm(body, count, cap = DEFAULT_HISTORY_INDEX_LIMIT) {
-  return new Promise((resolve) => {
-    const box = body.querySelector("#channelAddAllConfirm");
-    const addBtn = body.querySelector("#channelAddAll");
-    if (!box) {
-      resolve(false);
-      return;
-    }
-    const prevDisabled = addBtn ? addBtn.disabled : false;
-    if (addBtn) addBtn.disabled = true;
-    box.hidden = false;
-    box.innerHTML =
-      `<p>${escapeHtml(addAllConfirmCopy(count, cap))}</p>` +
-      `<div class="channel-addall-confirm__actions">` +
-      `<button type="button" class="btn btn--ghost btn--sm" data-addall="no">取消</button>` +
-      `<button type="button" class="btn btn--primary btn--sm" data-addall="yes">确定加入整表</button>` +
-      `</div>`;
-    const done = (value) => {
-      box.hidden = true;
-      box.innerHTML = "";
-      if (addBtn) addBtn.disabled = prevDisabled;
-      resolve(value);
-    };
-    box.querySelector('[data-addall="yes"]').addEventListener("click", () => done(true));
-    box.querySelector('[data-addall="no"]').addEventListener("click", () => done(false));
-  });
-}
-
-function pagerText() {
-  if (!state.total) return "";
-  if (state.done || state.rendered >= state.total) return "";
-  return `已显示 ${state.rendered} / ${state.total} 集`;
-}
-
 function paintIndexStatus(body) {
   const el = body.querySelector("#channelIndexStatus");
-  const btn = body.querySelector("#channelIndexHistory");
   if (!el) return;
   const copy = historyIndexCopy({
-    status: state.historyIndexStatus,
-    error: state.historyIndexError,
     indexedCount: state.total,
     feedAvailableCount: state.feedEpisodeCount,
-    truncated: state.truncated,
     capped: state.capped,
     cap: state.historyIndexLimit || DEFAULT_HISTORY_INDEX_LIMIT,
     earliestConfirmed: state.earliestConfirmed,
@@ -167,40 +162,88 @@ function paintIndexStatus(body) {
   el.hidden = !copy.text;
   el.className = "channel-index-status muted" + (copy.tone ? " is-" + copy.tone : "");
   el.textContent = copy.text;
-  paintFootVisibility(body);
-  if (btn) {
-    const running = state.historyIndexStatus === "running";
-    btn.disabled = running;
-    btn.setAttribute("aria-busy", running ? "true" : "false");
-    const label = btn.querySelector("[data-index-label]");
-    if (label) label.textContent = running ? "正在索引…" : state.historyIndexStatus === "error" ? "重试索引历史" : "索引历史";
+}
+
+/**
+ * Tail row inside the episode list (scrolls with the rows):
+ * - loading the next batch:「正在加载…」
+ * - next batch failed: clickable「加载失败，点此重试」
+ * - otherwise (normal scrolling, or everything loaded): nothing.
+ * No fixed footer count /「加载更多」button any more.
+ */
+function paintTail(body) {
+  const list = body.querySelector("#channelEpList");
+  if (!list) return;
+  const existing = list.querySelector("#channelEpTail");
+  let mode = "";
+  if (state.rendered > 0 && !state.done) {
+    if (state.loadingMore) mode = "loading";
+    else if (state.loadFailed) mode = "failed";
+  }
+  if (!mode) {
+    if (existing) existing.remove();
+    return;
+  }
+  const tail = existing || document.createElement("div");
+  if (!existing) {
+    tail.id = "channelEpTail";
+    tail.className = "channel-ep-tail muted";
+  }
+  if (tail.dataset.mode !== mode) {
+    tail.dataset.mode = mode;
+    if (mode === "loading") {
+      tail.setAttribute("role", "status");
+      tail.innerHTML = `<span class="channel-ep-tail__loading">正在加载…</span>`;
+    } else {
+      tail.removeAttribute("role");
+      tail.innerHTML =
+        `<button type="button" class="channel-ep-tail__retry" id="channelEpRetry">加载失败，重试</button>`;
+      const retry = tail.querySelector("#channelEpRetry");
+      if (retry) retry.addEventListener("click", () => retryNextBatch(body));
+    }
+  }
+  // Keep the tail as the last child even after rows were appended.
+  if (tail.parentNode !== list || list.lastElementChild !== tail) list.appendChild(tail);
+}
+
+/** User tapped the failed tail: clear the failure and try the next batch again. */
+async function retryNextBatch(body) {
+  if (state.busy || state.done || state.loadingMore) return;
+  const token = captureLoadToken();
+  state.loadFailed = false;
+  state.busy = true;
+  state.loadingMore = true;
+  paintTail(body);
+  try {
+    await renderNextBatch(body);
+    if (isStaleLoad(token)) return;
+    if (!state.loadFailed) await fillToScroll(body);
+  } catch (_) {
+    if (!isStaleLoad(token)) state.loadFailed = true;
+  } finally {
+    // A newer session (order / channel / reload) owns busy and the tail now.
+    if (!isStaleLoad(token)) {
+      state.loadingMore = false;
+      state.busy = false;
+      paintTail(body);
+    }
   }
 }
 
-function paintFootVisibility(body) {
-  const foot = body.querySelector(".channel-dialog__foot");
-  if (!foot) return;
-  const visible = Array.from(foot.children).some((el) => {
-    if (el.hidden) return false;
-    if (el.tagName === "BUTTON") return true;
-    return String(el.textContent || "").trim().length > 0;
-  });
-  foot.hidden = !visible;
-}
-
-function paintPager(body) {
-  const status = body.querySelector("#epBatchStatus");
-  const more = body.querySelector("#channelLoadMore");
-  const text = pagerText();
-  if (status) {
-    status.textContent = text;
-    status.hidden = !text;
-  }
-  if (more) {
-    more.hidden = !!state.done || !state.total;
-    more.disabled = !!state.busy;
-  }
-  paintFootVisibility(body);
+/** Load the next batch from scrolling. Skipped while the tail is in the failed state. */
+function loadNextBatchAuto(body) {
+  if (state.done || state.busy || state.loadFailed) return;
+  const token = captureLoadToken();
+  state.busy = true;
+  Promise.resolve(renderNextBatch(body))
+    .catch(() => {
+      if (!isStaleLoad(token)) state.loadFailed = true;
+    })
+    .finally(() => {
+      if (isStaleLoad(token)) return;
+      state.busy = false;
+      paintTail(body);
+    });
 }
 
 function channelCoverHtml() {
@@ -329,13 +372,58 @@ function setModalTitle(text) {
   titleEl.style.display = text ? "" : "none";
 }
 
-function renderNextBatch(body) {
+/**
+ * @returns {Promise<"ready"|"end"|"failed">} "failed" keeps hasMore so the
+ * batch can be retried; it is not treated as the end of the list.
+ */
+async function ensureLocalEpisodeBuffer(subId) {
+  if (state.rendered < state.episodes.length) return "ready";
+  if (!state.hasMore) return "end";
+  const token = captureLoadToken();
+  let more;
+  try {
+    more = await api.getEpisodes(subId, {
+      limit: EPISODE_PAGE_SIZE,
+      offset: state.nextOffset,
+      order: token.order,
+    });
+  } catch (_) {
+    return isStaleLoad(token) ? "stale" : "failed";
+  }
+  if (isStaleLoad(token)) return "stale";
+  if (!more || !more.ok) return "failed";
+  applyEpisodePayload(more, subId, { append: true });
+  if (state.episodes.length > state.rendered) return "ready";
+  // Server said ok but sent nothing new while promising more → treat as failure.
+  return state.hasMore ? "failed" : "end";
+}
+
+async function renderNextBatch(body) {
   const list = body.querySelector("#channelEpList");
   if (!list || state.done) return;
+  const token = captureLoadToken();
+  // Only batches after the first screen count as「下一批」for the tail status.
+  if (state.rendered > 0 && state.rendered >= state.episodes.length && state.hasMore) {
+    state.loadingMore = true;
+    paintTail(body);
+  }
+  if (state.rendered >= state.episodes.length) {
+    const result = await ensureLocalEpisodeBuffer(state.subId);
+    if (result === "stale" || isStaleLoad(token)) return;
+    if (result !== "ready") {
+      if (result === "failed") state.loadFailed = true;
+      else state.done = true;
+      state.loadingMore = false;
+      paintTail(body);
+      return;
+    }
+  }
   const page = pageEpisodes(state.episodes, state.rendered, EPISODE_PAGE_SIZE);
   if (!page.items.length) {
-    state.done = true;
-    paintPager(body);
+    state.done = !state.hasMore;
+    if (!state.done) state.loadFailed = true;
+    state.loadingMore = false;
+    paintTail(body);
     return;
   }
 
@@ -362,7 +450,7 @@ function renderNextBatch(body) {
           {
             act: "fav",
             iconName: "star",
-            title: "收藏",
+            title: ep.favorited ? "取消收藏" : "收藏",
             cls: "icon-btn--star",
             attrs: `aria-pressed="${ep.favorited ? "true" : "false"}"`,
           },
@@ -384,23 +472,33 @@ function renderNextBatch(body) {
   while (wrapper.firstChild) list.appendChild(wrapper.firstChild);
 
   state.rendered = page.nextOffset;
-  state.done = !page.hasMore;
-  paintPager(body);
+  state.done = state.rendered >= state.episodes.length && !state.hasMore;
+  state.loadFailed = false;
+  state.loadingMore = false;
+  paintTail(body);
 }
 
-function fillToScroll(body) {
+async function fillToScroll(body) {
   const list = body.querySelector("#channelEpList");
   if (!list) return;
+  const token = captureLoadToken();
   let guard = 0;
-  while (!state.done && list.scrollHeight <= list.clientHeight + 8 && guard < 50) {
+  while (
+    !isStaleLoad(token) &&
+    !state.done &&
+    !state.loadFailed &&
+    list.scrollHeight <= list.clientHeight + 8 &&
+    guard < 50
+  ) {
     const before = state.rendered;
-    renderNextBatch(body);
+    await renderNextBatch(body);
     guard += 1;
     if (state.rendered === before) break;
   }
 }
 
-function applyEpisodePayload(data, subId) {
+function applyEpisodePayload(data, subId, opts = {}) {
+  const append = !!opts.append;
   state.subId = subId;
   state.title = data.title || subId;
   state.author = typeof data.author === "string" ? data.author : "";
@@ -424,20 +522,224 @@ function applyEpisodePayload(data, subId) {
       : (getData().subs || []).find((s) => s && s.id === subId)?.skipOutroSec,
     0
   );
-  state.episodes = (data.episodes || []).map((ep) => ({
+  const batch = (data.episodes || []).map((ep) => ({
     ...ep,
     subscriptionId: ep.subscriptionId || subId,
     showTitle: ep.showTitle || state.title,
   }));
+  state.episodes = append ? state.episodes.concat(batch) : batch;
+  rememberListProgress(batch);
   state.total = Number(data.total != null ? data.total : state.episodes.length) || state.episodes.length;
+  state.hasMore = !!data.hasMore;
+  state.nextOffset =
+    data.nextOffset != null && Number.isFinite(Number(data.nextOffset))
+      ? Number(data.nextOffset)
+      : state.episodes.length;
   state.truncated = !!data.truncated;
-  state.historyIndexed = !!data.historyIndexed;
-  state.historyIndexStatus = data.historyIndexStatus || "idle";
-  state.historyIndexError = data.historyIndexError || null;
   state.feedEpisodeCount = Number(data.feedEpisodeCount) || state.total;
   state.capped = !!data.capped;
   state.earliestConfirmed = !!data.earliestConfirmed;
   state.historyIndexLimit = Number(data.historyIndexLimit || data.cap) || DEFAULT_HISTORY_INDEX_LIMIT;
+}
+
+function currentOrder() {
+  return state.order === "asc" ? "asc" : "desc";
+}
+
+function paintOrderButton(body) {
+  const btn = body.querySelector("#channelOrder");
+  if (!btn) return;
+  const asc = currentOrder() === "asc";
+  const label = asc ? "最早在前" : "最新在前";
+  const hint = asc
+    ? "当前最早在前，点击切换为最新在前"
+    : "当前最新在前，点击切换为最早在前";
+  btn.classList.toggle("is-on", asc);
+  btn.setAttribute("aria-pressed", asc ? "true" : "false");
+  btn.setAttribute("aria-label", hint);
+  btn.setAttribute("title", hint);
+  const slot = btn.querySelector("[data-icon]");
+  if (slot) slot.setAttribute("data-icon", asc ? "sortAsc" : "sortDesc");
+  replaceIcon(btn, asc ? "sortAsc" : "sortDesc", 16);
+  const text = btn.querySelector(".channel-order-btn__label");
+  if (text) text.textContent = label;
+}
+
+/** 「批量加入」is unavailable while the first page loads or when there is nothing to add. */
+function paintBatchButton(body) {
+  const btn = body.querySelector("#channelAddAll");
+  if (!btn || btn.dataset.busy === "1") return;
+  const count = Number(state.total) || 0;
+  btn.disabled = !!state.loading || count <= 0;
+}
+
+function batchResultToast(r, range) {
+  const added = Number(r && r.added) || 0;
+  const skipped = Number(r && r.skipped) || 0;
+  if (!range) {
+    if (added > 0) return { text: `已追加 ${added} 集到「播客」列表末尾`, kind: "ok" };
+    if (skipped > 0) return { text: `这 ${skipped} 集已经在「播客」列表里`, kind: "muted" };
+    return { text: "没有可加入的剧集", kind: "warn" };
+  }
+  const span = range.from === range.to ? `${range.from}` : `${range.from}–${range.to}`;
+  if (added > 0 && skipped > 0) return { text: `已加入 ${added} 集，${skipped} 集已在列表`, kind: "ok" };
+  if (added > 0) return { text: `已加入第 ${span} 集（共 ${added} 集）`, kind: "ok" };
+  if (skipped > 0) return { text: `第 ${span} 集已在「播客」列表里`, kind: "muted" };
+  return { text: "没有可加入的剧集", kind: "warn" };
+}
+
+async function afterBatchAdded(r) {
+  if ((Number(r && r.added) || 0) <= 0) return;
+  await reloadQueue().catch(() => {});
+  if (Array.isArray(r.songIds) && r.songIds.length) {
+    void mirrorPodcastAddsToHostQueue(r.songIds);
+  }
+}
+
+function onBatchKeydown(ev) {
+  if (!ev || ev.key !== "Escape") return;
+  if (!state.batch) return;
+  // Close only the sheet; the channel dialog underneath stays open.
+  if (typeof ev.preventDefault === "function") ev.preventDefault();
+  if (typeof ev.stopImmediatePropagation === "function") ev.stopImmediatePropagation();
+  else if (typeof ev.stopPropagation === "function") ev.stopPropagation();
+  if (state.batch.busy) return;
+  closeBatchSheet(state.batch.body);
+}
+
+function closeBatchSheet(body, opts = {}) {
+  const sheet = body && body.querySelector("#channelBatchSheet");
+  if (state.batch && state.batch.onKey) {
+    document.removeEventListener("keydown", state.batch.onKey, true);
+  }
+  state.batch = null;
+  if (sheet) {
+    sheet.hidden = true;
+    sheet.setAttribute("hidden", "");
+    const grid = sheet.querySelector("#channelBatchGrid");
+    if (grid) grid.innerHTML = "";
+  }
+  if (opts.focus !== false) {
+    const btn = body && body.querySelector("#channelAddAll");
+    if (btn && typeof btn.focus === "function") btn.focus();
+  }
+}
+
+function setBatchBusy(sheet, busy, activeBtn) {
+  sheet.querySelectorAll("[data-batch-range]").forEach((b) => {
+    b.disabled = busy;
+    if (b !== activeBtn && b.dataset.label) b.textContent = b.dataset.label;
+  });
+  const cancel = sheet.querySelector("#channelBatchCancel");
+  if (cancel) cancel.disabled = busy;
+  if (activeBtn && busy) {
+    activeBtn.classList.add("is-busy");
+    activeBtn.textContent = `正在加入 ${activeBtn.dataset.label}…`;
+  } else if (activeBtn) {
+    activeBtn.classList.remove("is-busy");
+    activeBtn.textContent = activeBtn.dataset.label || activeBtn.textContent;
+  }
+}
+
+function openBatchSheet(body, subId) {
+  const sheet = body.querySelector("#channelBatchSheet");
+  if (!sheet) return;
+  if (state.batch) closeBatchSheet(body, { focus: false });
+  const total = Number(state.total) || 0;
+  const order = currentOrder();
+  const ranges = buildBatchRanges(total, order, BATCH_ADD_CHUNK);
+  const sub = sheet.querySelector("#channelBatchSub");
+  if (sub) {
+    sub.textContent =
+      order === "asc"
+        ? `共 ${total} 集 · 当前最早在前（第 1 集为最早），追加到列表末尾`
+        : `共 ${total} 集 · 当前最新在前（第 ${total} 集为最新），追加到列表末尾`;
+  }
+  const grid = sheet.querySelector("#channelBatchGrid");
+  grid.innerHTML = ranges
+    .map(
+      (r, i) =>
+        `<button type="button" class="channel-batch-sheet__range${r.fullWidth ? " is-full" : ""}" data-batch-range="${i}" data-label="${escapeHtml(r.label)}">${escapeHtml(r.label)}</button>`
+    )
+    .join("");
+  const cancel = sheet.querySelector("#channelBatchCancel");
+  if (cancel) cancel.disabled = false;
+
+  const onKey = (ev) => onBatchKeydown(ev);
+  state.batch = { body, subId, ranges, busy: false, onKey };
+  document.addEventListener("keydown", onKey, true);
+
+  grid.querySelectorAll("[data-batch-range]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.getAttribute("data-batch-range"));
+      void runBatchRange(body, subId, idx, btn);
+    });
+  });
+
+  sheet.hidden = false;
+  sheet.removeAttribute("hidden");
+  const panel = sheet.querySelector(".channel-batch-sheet__panel");
+  const first = grid.querySelector("[data-batch-range]");
+  const focusTarget = first || panel;
+  if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+}
+
+async function runBatchRange(body, subId, idx, btn) {
+  const batch = state.batch;
+  if (!batch || batch.busy) return;
+  const range = batch.ranges[idx];
+  const sheet = body.querySelector("#channelBatchSheet");
+  if (!range || !sheet) return;
+  batch.busy = true;
+  setBatchBusy(sheet, true, btn);
+  let r;
+  try {
+    r = await api.queueAddShow(subId, {
+      order: currentOrder(),
+      offset: range.offset,
+      limit: range.limit,
+    });
+  } catch (e) {
+    r = { ok: false, error: String((e && e.message) || e) };
+  }
+  // The dialog may have closed, or the sheet been replaced, while waiting.
+  if (state.batch !== batch) return;
+  if (!r || r.ok === false) {
+    batch.busy = false;
+    setBatchBusy(sheet, false, btn);
+    const why = r && r.error ? `：${String(r.error)}` : "";
+    notify(`加入「播客」列表失败${why}`, "err");
+    return;
+  }
+  const result = batchResultToast(r, range);
+  closeBatchSheet(body);
+  notify(result.text, result.kind);
+  await afterBatchAdded(r);
+}
+
+/** ≤100 episodes: append the whole show in the current order, no sheet. */
+async function addWholeShow(btn, subId) {
+  if (btn.dataset.busy === "1") return;
+  const prevHtml = btn.innerHTML;
+  btn.dataset.busy = "1";
+  btn.disabled = true;
+  btn.textContent = "正在加入…";
+  try {
+    const r = await api.queueAddShow(subId, { order: currentOrder() });
+    if (!r || r.ok === false) {
+      notify((r && r.error) || "加入「播客」列表失败", "err");
+      return;
+    }
+    const result = batchResultToast(r, null);
+    notify(result.text, result.kind);
+    await afterBatchAdded(r);
+  } catch (e) {
+    notify(`加入「播客」列表失败：${String((e && e.message) || e)}`, "err");
+  } finally {
+    btn.dataset.busy = "";
+    btn.disabled = false;
+    btn.innerHTML = prevHtml;
+  }
 }
 
 /**
@@ -464,33 +766,44 @@ async function loadEpisodes(body, subId, opts = {}) {
     state.done = false;
     list.innerHTML = '<div class="empty">加载中…</div>';
   }
+  state.loadFailed = false;
+  state.loadingMore = false;
   state.busy = true;
-  paintPager(body);
+  paintTail(body);
+
+  state.loadSeq = ++loadSeqCounter;
+  const seq = state.loadSeq;
+  const order = state.order === "asc" ? "asc" : "desc";
 
   let data;
   try {
-    data = await api.getEpisodes(subId);
+    // First page only — do not follow hasMore here (that re-downloads the whole channel).
+    data = await api.getEpisodes(subId, { limit: EPISODE_PAGE_SIZE, offset: 0, order });
   } catch (e) {
+    if (seq !== state.loadSeq) return;
     list.innerHTML = `<div class="empty">加载剧集失败：${escapeHtml(String(e))}</div>`;
     state.loading = false;
     state.busy = false;
     state.done = true;
     paintHero(body);
-    paintPager(body);
+    paintBatchButton(body);
+    paintTail(body);
     return;
   }
 
+  if (seq !== state.loadSeq) return;
   if (!data || !data.ok) {
     list.innerHTML = `<div class="empty">${escapeHtml((data && data.error) || "加载剧集失败")}</div>`;
     state.loading = false;
     state.busy = false;
     state.done = true;
     paintHero(body);
-    paintPager(body);
+    paintBatchButton(body);
+    paintTail(body);
     return;
   }
 
-  applyEpisodePayload(data, subId);
+  applyEpisodePayload(data, subId, { append: false });
   state.loading = false;
   setModalTitle(state.title || "");
   paintHero(body);
@@ -505,24 +818,57 @@ async function loadEpisodes(body, subId, opts = {}) {
       })
     : 0;
 
+  // After refresh, pull enough server pages to restore the previously shown rows.
+  const want = Math.max(EPISODE_PAGE_SIZE, target);
+  let restoreFailed = false;
+  while (seq === state.loadSeq && state.episodes.length < want && state.hasMore) {
+    let more = null;
+    try {
+      more = await api.getEpisodes(subId, {
+        limit: EPISODE_PAGE_SIZE,
+        offset: state.nextOffset,
+        order,
+      });
+    } catch (_) {
+      more = null;
+    }
+    if (seq !== state.loadSeq) return;
+    if (!more || !more.ok) {
+      restoreFailed = true;
+      break;
+    }
+    applyEpisodePayload(more, subId, { append: true });
+  }
+
+  if (seq !== state.loadSeq) return;
   state.rendered = 0;
   state.done = false;
   list.innerHTML = "";
+  paintBatchButton(body);
   if (!state.episodes.length) {
-    list.innerHTML = '<div class="empty">该订阅还没有剧集索引。点「刷新」或「索引历史」重新拉取。</div>';
+    list.innerHTML = '<div class="empty">这个频道还没有剧集。点「刷新」重新拉取。</div>';
     state.busy = false;
     state.done = true;
-    paintPager(body);
+    paintTail(body);
     return;
   }
 
-  const want = Math.max(EPISODE_PAGE_SIZE, target);
-  while (state.rendered < want && !state.done) renderNextBatch(body);
+  while (seq === state.loadSeq && state.rendered < want && state.rendered < state.episodes.length) {
+    await renderNextBatch(body);
+  }
+  if (seq !== state.loadSeq) return;
+  // done only when local buffer is exhausted and the server has no more pages
+  if (state.rendered >= state.episodes.length && !state.hasMore) state.done = true;
+  // A failed restore page is a failed next batch, not the end of the list.
+  if (restoreFailed && !state.done) state.loadFailed = true;
   state.busy = false;
-  paintPager(body);
+  paintBatchButton(body);
+  paintTail(body);
   requestAnimationFrame(() => {
-    fillToScroll(body);
-    if (preserve) list.scrollTop = scrollTop;
+    void fillToScroll(body).then(() => {
+      if (seq !== state.loadSeq) return;
+      list.scrollTop = preserve ? scrollTop : 0;
+    });
   });
 }
 
@@ -572,21 +918,29 @@ export async function openChannelDialog(subId) {
     `<div class="channel-dialog__skip-mount" id="channelSkipMount"></div>` +
     `</details>` +
     `<div class="channel-dialog__actions">` +
-    `<button type="button" class="chip-btn" id="channelRefresh" title="刷新该频道最近节目的自动索引">` +
+    `<button type="button" class="chip-btn" id="channelRefresh" title="刷新该频道的节目">` +
     `<span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>刷新</span></button>` +
-    `<button type="button" class="chip-btn" id="channelIndexHistory" title="根据该频道源中现有条目补建历史索引，不会找回源里没有的节目">` +
-    `<span data-icon="history" data-size="14"></span><span data-index-label>索引历史</span></button>` +
-    `<button type="button" class="chip-btn" id="channelAddAll" title="将当前已索引剧集全部追加到「播客」列表末尾">` +
-    `<span data-icon="listPlus" data-size="14"></span><span>全部加入</span></button>` +
+    `<button type="button" class="chip-btn" id="channelAddAll" title="把剧集追加到「播客」列表末尾" disabled>` +
+    `<span data-icon="listPlus" data-size="14"></span><span>批量加入</span></button>` +
+    `<button type="button" class="chip-btn channel-order-btn" id="channelOrder" aria-pressed="false" aria-label="当前最新在前，点击切换为最早在前" title="当前最新在前，点击切换为最早在前">` +
+    `<span data-icon="sortDesc" data-size="16"></span><span class="channel-order-btn__label">最新在前</span></button>` +
     `</div>` +
     `</div>` +
-    `<div class="channel-addall-confirm" id="channelAddAllConfirm" hidden></div>` +
-    `<div class="ep-list channel-dialog__list" id="channelEpList"></div>` +
-    `<div class="channel-dialog__foot" hidden>` +
-    `<div class="ep-batch-status muted" id="epBatchStatus" hidden></div>` +
+    `<div class="channel-batch-sheet" id="channelBatchSheet" hidden>` +
+    `<div class="channel-batch-sheet__mask" data-batch-mask></div>` +
+    `<div class="channel-batch-sheet__panel" role="dialog" aria-modal="true" aria-labelledby="channelBatchTitle" tabindex="-1">` +
+    `<div class="channel-batch-sheet__grab" aria-hidden="true"></div>` +
+    `<div class="channel-batch-sheet__head">` +
+    `<span class="channel-batch-sheet__icon" data-icon="listPlus" data-size="16"></span>` +
+    `<div class="channel-batch-sheet__titles">` +
+    `<div class="channel-batch-sheet__title" id="channelBatchTitle">批量加入「播客」列表</div>` +
+    `<div class="channel-batch-sheet__sub muted" id="channelBatchSub"></div>` +
+    `</div></div>` +
+    `<div class="channel-batch-sheet__grid" id="channelBatchGrid"></div>` +
+    `<button type="button" class="btn btn--ghost channel-batch-sheet__cancel" id="channelBatchCancel">取消</button>` +
+    `</div></div>` +
     `<div class="channel-index-status muted" id="channelIndexStatus" hidden></div>` +
-    `<button type="button" class="btn btn--ghost btn--sm" id="channelLoadMore" hidden>加载更多</button>` +
-    `</div>`;
+    `<div class="ep-list channel-dialog__list" id="channelEpList"></div>`;
 
   const list = body.querySelector("#channelEpList");
   list.innerHTML = '<div class="empty">加载中…</div>';
@@ -629,59 +983,49 @@ export async function openChannelDialog(subId) {
       try {
         stopQueueUi();
       } catch (_) {}
+      closeBatchSheet(body, { focus: false });
       resetChannelState();
     },
   });
 
-  body.querySelector("#channelAddAll").addEventListener("click", async (ev) => {
-    const btn = ev.currentTarget;
-    const count = state.episodes.length;
+  body.querySelector("#channelAddAll").addEventListener("click", () => {
+    const btn = body.querySelector("#channelAddAll");
+    if (!btn || btn.disabled || btn.dataset.busy === "1" || state.loading) return;
+    const count = Number(state.total) || state.episodes.length;
     if (!count) {
       notify("没有可加入的剧集", "warn");
       return;
     }
-    if (shouldConfirmAddAll(count)) {
-      const accepted = await askAddAllConfirm(body, count, state.historyIndexLimit || DEFAULT_HISTORY_INDEX_LIMIT);
-      if (!accepted) {
-        notify("已取消，未加入「播客」列表", "muted");
-        return;
-      }
+    if (count > BATCH_ADD_CHUNK) {
+      openBatchSheet(body, subId);
+      return;
     }
-    // Snapshot the markup, not just the text: the chip has an icon span, and
-    // `textContent = prev` used to strip it permanently after the first click.
-    const prevHtml = btn.innerHTML;
-    if (btn.dataset.busy === "1") return;
-    btn.dataset.busy = "1";
-    btn.disabled = true;
-    btn.textContent = "正在加入…";
-    try {
-      const r = await api.queueAddShow(subId);
-      if (!r || r.ok === false) {
-        notify((r && r.error) || "加入「播客」列表失败", "err");
-        return;
-      }
-      const added = Number(r.added) || 0;
-      const skipped = Number(r.skipped) || 0;
-      if (added > 0) {
-        notify(`已追加 ${added} 集到「播客」列表末尾`, "ok");
-        await reloadQueue().catch(() => {});
-        if (Array.isArray(r.songIds) && r.songIds.length) {
-          void mirrorPodcastAddsToHostQueue(r.songIds);
-        }
-      } else if (skipped > 0) {
-        notify(`这 ${skipped} 集已经在「播客」列表里`, "muted");
-      } else {
-        notify("没有可加入的剧集", "warn");
-      }
-    } catch (e) {
-      // Without this the chip silently did nothing on a thrown request.
-      notify(`加入「播客」列表失败：${String((e && e.message) || e)}`, "err");
-    } finally {
-      btn.dataset.busy = "";
-      btn.disabled = false;
-      btn.innerHTML = prevHtml;
-    }
+    void addWholeShow(btn, subId);
   });
+
+  body.querySelector("#channelOrder").addEventListener("click", async () => {
+    if (state.batch && state.batch.busy) return;
+    if (state.batch) closeBatchSheet(body, { focus: false });
+    state.order = currentOrder() === "asc" ? "desc" : "asc";
+    paintOrderButton(body);
+    notify(state.order === "asc" ? "已切换为最早在前" : "已切换为最新在前", "muted");
+    const listEl = body.querySelector("#channelEpList");
+    if (listEl) listEl.scrollTop = 0;
+    await loadEpisodes(body, subId);
+    if (listEl) listEl.scrollTop = 0;
+  });
+
+  const batchSheet = body.querySelector("#channelBatchSheet");
+  batchSheet.querySelector("[data-batch-mask]").addEventListener("click", () => {
+    if (state.batch && state.batch.busy) return;
+    closeBatchSheet(body);
+  });
+  batchSheet.querySelector("#channelBatchCancel").addEventListener("click", () => {
+    if (state.batch && state.batch.busy) return;
+    closeBatchSheet(body);
+  });
+  paintOrderButton(body);
+  paintBatchButton(body);
 
   channelRefreshBtn.addEventListener("click", async () => {
     if (isChannelRefreshBusy(subId)) return;
@@ -729,62 +1073,11 @@ export async function openChannelDialog(subId) {
     }
   });
 
-  body.querySelector("#channelIndexHistory").addEventListener("click", async () => {
-    state.historyIndexStatus = "running";
-    state.historyIndexError = null;
-    paintIndexStatus(body);
-    notify("正在索引该频道的历史节目…", "muted");
-    try {
-      const r = await api.indexHistory(subId);
-      if (r && r.alreadyRunning) {
-        state.historyIndexStatus = "running";
-        notify("该频道正在索引，请稍候", "warn");
-        paintIndexStatus(body);
-        return;
-      }
-      if (!r || !r.ok) {
-        state.historyIndexStatus = "error";
-        state.historyIndexError = (r && (r.error || r.historyIndexError)) || "索引失败";
-        paintIndexStatus(body);
-        notify(state.historyIndexError, "err");
-        return;
-      }
-      state.historyIndexStatus = "success";
-      state.feedEpisodeCount = Number(r.feedAvailableCount) || 0;
-      state.capped = !!r.capped;
-      state.truncated = !!r.truncated;
-      state.earliestConfirmed = !!r.earliestConfirmed;
-      state.historyIndexLimit = Number(r.cap || r.historyIndexLimit) || DEFAULT_HISTORY_INDEX_LIMIT;
-      const copy = historyIndexCopy({
-        status: "success",
-        indexedCount: r.indexedCount,
-        feedAvailableCount: r.feedAvailableCount,
-        capped: r.capped,
-        cap: state.historyIndexLimit,
-        earliestConfirmed: state.earliestConfirmed,
-        earliestKept: state.earliestConfirmed,
-      });
-      notify(copy.text || HISTORY_INDEX_COMPLETE_TOAST, copy.text ? "ok" : "muted");
-      await loadEpisodes(body, subId, { preserve: true });
-    } catch (e) {
-      state.historyIndexStatus = "error";
-      state.historyIndexError = String(e);
-      paintIndexStatus(body);
-      notify(String(e), "err");
-    }
-  });
-
-  body.querySelector("#channelLoadMore").addEventListener("click", () => {
-    if (state.busy || state.done) return;
-    renderNextBatch(body);
-  });
-
   list.addEventListener(
     "scroll",
     () => {
-      if (state.done || state.busy) return;
       if (list.scrollTop + list.clientHeight >= list.scrollHeight - 120) {
-        renderNextBatch(body);
+        loadNextBatchAuto(body);
       }
     },
     { passive: true }

@@ -16,6 +16,17 @@ import {
 
 let selectedDeviceId = "";
 
+/** Store the badge switch and repaint the subscription cards in place. */
+async function applyBadges(on) {
+  patch({ settings: { ...(getData().settings || {}), showBadges: on !== false } });
+  try {
+    const { renderSubs } = await import("./subs.js");
+    renderSubs();
+  } catch (_) {
+    /* repaint is best-effort; the next subscription render reads the setting */
+  }
+}
+
 /**
  * Open an external URL from inside the host WebView.
  *
@@ -90,19 +101,8 @@ export async function loadSettings() {
     patch({ settings: r });
     const enabled = $("scheduleEnabled");
     const interval = $("scheduleInterval");
-    const max = $("maxEpisodes");
-    const limit = Number(r.maxEpisodesLimit) || 200;
     if (enabled) enabled.checked = !!r.scheduleEnabled;
     if (interval) interval.value = String(r.scheduleIntervalHours || 6);
-    if (max) {
-      // The input can never advertise more than the hard cap.
-      max.max = String(limit);
-      max.value = String(r.maxEpisodes || 50);
-    }
-    const hint = $("maxEpisodesHint");
-    if (hint) {
-      hint.textContent = `可填 1–${limit}，默认 50。更早的节目请到频道页用「索引历史」。`;
-    }
     const meta = $("scheduleMeta");
     if (meta) {
       const last = r.scheduleLastSuccessAt ? fmtTime(r.scheduleLastSuccessAt) : "—";
@@ -136,10 +136,18 @@ export async function loadSettings() {
       showChapters.checked = on;
       showChapters.setAttribute("aria-checked", on ? "true" : "false");
     }
+    const showBadges = $("showBadges");
+    if (showBadges) {
+      // Absent field = older plugin build; the server default is on.
+      const on = r.showBadges !== false;
+      showBadges.checked = on;
+      showBadges.setAttribute("aria-checked", on ? "true" : "false");
+    }
     // Lazy import avoids a cycle: settings ↔ subs both touch boot wiring.
     try {
-      const { applySubsLayoutSetting } = await import("./subs.js");
+      const { applySubsLayoutSetting, applySubsSortSetting } = await import("./subs.js");
       applySubsLayoutSetting(r.subsLayout);
+      applySubsSortSetting(r.subsSort);
     } catch (_) {
       /* layout sync is best-effort */
     }
@@ -350,29 +358,30 @@ export function bindSettings() {
     });
   }
 
-  const saveIndex = $("btnSaveIndex");
-  if (saveIndex) {
-    saveIndex.addEventListener("click", async () => {
-      const input = $("maxEpisodes");
-      const limit = Number(input && input.max) || 200;
-      const raw = Number(input && input.value);
-      if (!Number.isFinite(raw) || raw < 1) {
-        notify("索引深度需为 1 以上的整数", "warn");
-        return;
-      }
-      // Clamp locally too: the server clamps, but the field should show the
-      // value that was actually stored.
-      const value = Math.min(Math.round(raw), limit);
-      if (value !== raw) notify(`已收敛到上限 ${limit}`, "warn");
+  const showBadges = $("showBadges");
+  if (showBadges && showBadges.dataset.bound !== "1") {
+    showBadges.dataset.bound = "1";
+    showBadges.addEventListener("change", async () => {
+      const next = !!showBadges.checked;
+      showBadges.setAttribute("aria-checked", next ? "true" : "false");
+      // Apply right away so the subscription list follows the switch;
+      // a rejected save puts both the switch and the badges back.
+      await applyBadges(next);
       try {
-        const r = await api.saveSettings({ maxEpisodes: value });
-        if (r && r.ok !== false && r.maxEpisodes != null && input) {
-          input.value = String(r.maxEpisodes);
+        const r = await api.saveSettings({ showBadges: next });
+        if (!r || r.ok === false) {
+          throw new Error((r && r.error) || "保存失败");
         }
-        notify("索引深度已保存；下次刷新按新深度保留", "ok");
-        await loadSettings();
+        const saved = typeof r.showBadges === "boolean" ? r.showBadges === true : next;
+        showBadges.checked = saved;
+        showBadges.setAttribute("aria-checked", saved ? "true" : "false");
+        await applyBadges(saved);
+        notify(saved ? "订阅徽章已显示" : "订阅徽章已隐藏", "ok");
       } catch (e) {
-        notify(String(e), "err");
+        showBadges.checked = !next;
+        showBadges.setAttribute("aria-checked", !next ? "true" : "false");
+        await applyBadges(!next);
+        notify(`保存失败：${String((e && e.message) || e)}`, "err");
       }
     });
   }

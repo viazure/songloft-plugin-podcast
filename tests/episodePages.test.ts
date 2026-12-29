@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  ADD_ALL_CONFIRM_THRESHOLD,
   DEFAULT_HISTORY_INDEX_LIMIT,
   EPISODE_PAGE_SIZE,
-  HISTORY_INDEX_COMPLETE_TOAST,
   MAX_EPISODE_PAGE,
   REFRESH_UP_TO_DATE_TOAST,
-  addAllConfirmCopy,
   historyIndexCopy,
   pageEpisodes,
   preservedRenderCount,
-  shouldConfirmAddAll,
+  buildBatchRanges,
 } from "../ui/lib/episodePages.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -50,12 +47,8 @@ describe("episodePages", () => {
 
   it("keeps success quiet in the status strip and reserves urgent copy for capped/running/error", () => {
     const limited = historyIndexCopy({ status: "success", indexedCount: 12, feedAvailableCount: 12 });
-    expect(limited.tone).toBe("ok");
+    expect(limited.tone).toBe("muted");
     expect(limited.text).toBe("");
-    expect(HISTORY_INDEX_COMPLETE_TOAST).toMatch(/已按源里现有节目收录/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).toMatch(/更早的无法找回/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).not.toMatch(/源当前露出/);
-    expect(HISTORY_INDEX_COMPLETE_TOAST).not.toMatch(/该 RSS/);
     expect(REFRESH_UP_TO_DATE_TOAST).toBe("已是最新");
     const capped = historyIndexCopy({
       status: "success",
@@ -81,23 +74,24 @@ describe("episodePages", () => {
     });
     expect(unconfirmed.text).toMatch(/未能确认第一期/);
     expect(unconfirmed.text).toMatch(/Ep 2300/);
-    expect(historyIndexCopy({ status: "error", error: "网络错误" }).text).toMatch(/网络错误/);
-    expect(historyIndexCopy({ status: "running" }).text).toMatch(/正在索引该频道的历史节目/);
-    expect(historyIndexCopy({ status: "running" }).text).not.toMatch(/露出/);
-    expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe(
-      "当前保留最近 20 集，更早的可点索引历史。"
-    );
+    // Running / error states belonged to the removed history-index action.
+    expect(historyIndexCopy({ status: "error", error: "网络错误" }).text).toBe("");
+    expect(historyIndexCopy({ status: "running" }).text).toBe("");
+    expect(historyIndexCopy({ truncated: true, indexedCount: 20 }).text).toBe("");
+    // A capped channel shows the cap notice even if it never ran a manual index.
+    expect(
+      historyIndexCopy({
+        status: "idle",
+        indexedCount: 2000,
+        feedAvailableCount: 2300,
+        capped: true,
+        cap: 2000,
+        earliestConfirmed: true,
+      }).text
+    ).toMatch(/本地安全上限 2000/);
     expect(historyIndexCopy({ indexedCount: 20 }).text).toBe("");
   });
 
-  it("asks for confirmation before adding a large show to the waitlist", () => {
-    expect(ADD_ALL_CONFIRM_THRESHOLD).toBe(50);
-    expect(shouldConfirmAddAll(50)).toBe(false);
-    expect(shouldConfirmAddAll(51)).toBe(true);
-    expect(shouldConfirmAddAll(2000)).toBe(true);
-    expect(addAllConfirmCopy(2000, 2000)).toMatch(/2000 集全部加入/);
-    expect(addAllConfirmCopy(2000, 2000)).toMatch(/取消则不会加入/);
-  });
 });
 
 describe("waitlist toggle markup", () => {
@@ -114,10 +108,69 @@ describe("waitlist toggle markup", () => {
     expect(html).not.toMatch(/待听列表/);
   });
 
-  it("keeps the settings slider at the auto window, not the history cap", () => {
-    expect(html).toMatch(/id="maxEpisodes"[^>]*max="200"/);
-    expect(html).not.toMatch(/id="maxEpisodes"[^>]*max="2000"/);
-    expect(html).toMatch(/索引历史/);
-    expect(html).toMatch(/可填 1–200/);
+  it("no longer offers the removed keep-newest-N setting", () => {
+    expect(html).not.toMatch(/id="maxEpisodes"/);
+    expect(html).not.toMatch(/btnSaveIndex/);
+    expect(html).not.toMatch(/保留最近多少集/);
+  });
+});
+describe("buildBatchRanges", () => {
+  const brief = (total: number, order: "desc" | "asc") =>
+    buildBatchRanges(total, order).map((r) => [r.label, r.offset, r.limit, r.fullWidth]);
+
+  it("matches the 255-episode example in both orders", () => {
+    expect(buildBatchRanges(255, "desc")).toEqual([
+      { label: "255 - 201", from: 255, to: 201, offset: 0, limit: 55, count: 55, fullWidth: true },
+      { label: "200 - 101", from: 200, to: 101, offset: 55, limit: 100, count: 100, fullWidth: false },
+      { label: "100 - 1", from: 100, to: 1, offset: 155, limit: 100, count: 100, fullWidth: false },
+    ]);
+    expect(buildBatchRanges(255, "asc")).toEqual([
+      { label: "1 - 100", from: 1, to: 100, offset: 0, limit: 100, count: 100, fullWidth: false },
+      { label: "101 - 200", from: 101, to: 200, offset: 100, limit: 100, count: 100, fullWidth: false },
+      { label: "201 - 255", from: 201, to: 255, offset: 200, limit: 55, count: 55, fullWidth: true },
+    ]);
+  });
+
+  it.each([50, 100, 101, 200, 255, 300, 1050])("covers every episode exactly once for %i episodes", (total) => {
+    for (const order of ["desc", "asc"] as const) {
+      const ranges = buildBatchRanges(total, order);
+      expect(ranges.length).toBe(Math.ceil(total / 100));
+      expect(ranges.reduce((sum, r) => sum + r.count, 0)).toBe(total);
+      // Offsets tile the ordered list without gaps.
+      let cursor = 0;
+      for (const r of ranges) {
+        expect(r.offset).toBe(cursor);
+        expect(r.limit).toBe(r.count);
+        expect(r.count).toBeLessThanOrEqual(100);
+        cursor += r.limit;
+      }
+      const odd = ranges.length % 2 === 1;
+      ranges.forEach((r, i) => {
+        const partialIndex = order === "desc" ? 0 : ranges.length - 1;
+        expect(r.fullWidth).toBe(odd && i === partialIndex);
+      });
+      if (order === "desc") {
+        expect(ranges[0].from).toBe(total);
+        expect(ranges[ranges.length - 1].to).toBe(1);
+      } else {
+        expect(ranges[0].from).toBe(1);
+        expect(ranges[ranges.length - 1].to).toBe(total);
+      }
+    }
+  });
+
+  it("lays out even and odd segment counts", () => {
+    expect(brief(200, "desc")).toEqual([
+      ["200 - 101", 0, 100, false],
+      ["100 - 1", 100, 100, false],
+    ]);
+    expect(brief(101, "asc")).toEqual([
+      ["1 - 100", 0, 100, false],
+      ["101", 100, 1, false],
+    ]);
+    expect(brief(300, "desc")[0]).toEqual(["300 - 201", 0, 100, true]);
+    expect(brief(1050, "asc").at(-1)).toEqual(["1001 - 1050", 1000, 50, true]);
+    expect(brief(50, "desc")).toEqual([["50 - 1", 0, 50, true]]);
+    expect(buildBatchRanges(0)).toEqual([]);
   });
 });

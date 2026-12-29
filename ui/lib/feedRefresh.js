@@ -17,7 +17,7 @@ const remoteOneIds = new Set();
 const listeners = new Set();
 
 export const REFRESH_BUSY_TOAST = "正在刷新，请稍候。";
-export const REFRESH_STILL_RUNNING_TOAST = "刷新仍在进行，稍后下拉查看。";
+export const REFRESH_STILL_RUNNING_TOAST = "刷新仍在进行，稍后回来查看。";
 export const REFRESH_HINT_TEXT = "正在刷新…";
 export const REFRESH_MENU_BUSY_LABEL = "正在刷新…";
 export const REFRESH_MENU_IDLE_LABEL = "刷新";

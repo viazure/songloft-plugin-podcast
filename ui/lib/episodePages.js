@@ -8,13 +8,7 @@ export const EPISODE_PAGE_SIZE = 20;
 /** Single rendered/request page ceiling. Decoupled from the history safety cap. */
 export const MAX_EPISODE_PAGE = 100;
 
-/** Confirm before dumping a large indexed list into the waitlist. */
-export const ADD_ALL_CONFIRM_THRESHOLD = 50;
-
 export const DEFAULT_HISTORY_INDEX_LIMIT = 2000;
-
-/** Toast after history index finishes with nothing more to pull. */
-export const HISTORY_INDEX_COMPLETE_TOAST = "已按源里现有节目收录，更早的无法找回。";
 
 /** Toast when a channel refresh finds no newer episodes. */
 export const REFRESH_UP_TO_DATE_TOAST = "已是最新";
@@ -48,14 +42,53 @@ export function preservedRenderCount({ previousShown, previousSubId, nextSubId, 
   return Math.min(shown, total);
 }
 
-export function shouldConfirmAddAll(count) {
-  return (Number(count) || 0) > ADD_ALL_CONFIRM_THRESHOLD;
-}
+/** Episodes per segment in the channel「批量加入」sheet. */
+export const BATCH_ADD_CHUNK = 100;
 
-export function addAllConfirmCopy(count, cap = DEFAULT_HISTORY_INDEX_LIMIT) {
-  const n = Number(count) || 0;
-  const limit = Number(cap) || DEFAULT_HISTORY_INDEX_LIMIT;
-  return `将把 ${n} 集全部加入「播客」列表（追加到末尾，不会改动正在播放的顺序）。数量较多（本地最多可索引 ${limit} 集），确定要一次加入整表吗？取消则不会加入。`;
+/**
+ * Segments for「批量加入」. Episode numbers: 1 = oldest, `total` = newest.
+ * Blocks align to hundreds (1..100, 101..200, ...).
+ * - desc (newest first): newest block first; `offset` counts from the newest end.
+ * - asc (oldest first): oldest block first; `offset` counts from the oldest end.
+ * When the segment count is odd, the partial block spans the full row:
+ * the first segment in desc, the last segment in asc.
+ */
+export function buildBatchRanges(total, order = "desc", chunkSize = BATCH_ADD_CHUNK) {
+  const n = Math.max(0, Math.floor(Number(total) || 0));
+  const size = Math.max(1, Math.floor(Number(chunkSize) || BATCH_ADD_CHUNK));
+  if (!n) return [];
+  const asc = [];
+  for (let start = 1; start <= n; start += size) {
+    const end = Math.min(n, start + size - 1);
+    asc.push({
+      label: start === end ? `${start}` : `${start} - ${end}`,
+      from: start,
+      to: end,
+      offset: start - 1,
+      limit: end - start + 1,
+      count: end - start + 1,
+      fullWidth: false,
+    });
+  }
+  const odd = asc.length % 2 === 1;
+  if (order === "asc") {
+    if (odd) asc[asc.length - 1].fullWidth = true;
+    return asc;
+  }
+  const desc = asc
+    .slice()
+    .reverse()
+    .map((r) => ({
+      label: r.from === r.to ? `${r.to}` : `${r.to} - ${r.from}`,
+      from: r.to,
+      to: r.from,
+      offset: n - r.to,
+      limit: r.count,
+      count: r.count,
+      fullWidth: false,
+    }));
+  if (odd) desc[0].fullWidth = true;
+  return desc;
 }
 
 function episodeLabel(ep) {
@@ -74,21 +107,15 @@ export function retainedRangeCopy(range) {
 }
 
 /**
- * Inline status under the channel actions.
- * Successful uncapped index stays blank here (the completion toast carries the tip).
+ * Cap notice shown between the channel actions and the episode list.
+ * Only a channel that reached the local cap gets text; everything else stays blank.
+ * It depends on the capped flag alone, not on any earlier manual index run.
  */
 export function historyIndexCopy(info = {}) {
-  const status = info.status || "idle";
   const indexed = Number(info.indexedCount) || 0;
   const feed = Number(info.feedAvailableCount) || 0;
   const cap = Number(info.cap) || DEFAULT_HISTORY_INDEX_LIMIT;
-  if (status === "running") {
-    return { tone: "busy", text: "正在索引该频道的历史节目…" };
-  }
-  if (status === "error") {
-    return { tone: "err", text: info.error ? `索引失败：${info.error}` : "索引失败，可以重试" };
-  }
-  if (status === "success" && info.capped) {
+  if (info.capped) {
     if (info.earliestKept === true || info.earliestConfirmed === true) {
       return {
         tone: "ok",
@@ -98,16 +125,6 @@ export function historyIndexCopy(info = {}) {
     return {
       tone: "ok",
       text: `源中共 ${feed} 集，本地安全上限 ${cap}，未能确认第一期，已保留最近 ${indexed} 集${retainedRangeCopy(info.retainedRange)}`,
-    };
-  }
-  if (status === "success") {
-    // Persistable success must not paint a long banner between actions and the list.
-    return { tone: "ok", text: "" };
-  }
-  if (info.truncated) {
-    return {
-      tone: "muted",
-      text: `当前保留最近 ${indexed} 集，更早的可点索引历史。`,
     };
   }
   return { tone: "muted", text: "" };

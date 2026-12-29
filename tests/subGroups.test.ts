@@ -42,41 +42,38 @@ describe("filterSubsByGroup", () => {
     expect(countUngrouped(subs)).toBe(2);
   });
 
-  it("renders chips when groups exist", () => {
+  it("renders chips when groups exist, without an ungrouped entry", () => {
     const html = groupFilterChipsHtml(subs, "科技", (s) => s);
     expect(html).toContain("data-group-filter=\"\"");
-    expect(html).toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(html).not.toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(html).not.toContain("未分组");
     expect(html).toContain('data-group-filter="科技"');
     expect(html).toContain('aria-pressed="true"');
   });
 
-  it("hides the whole chip row and manage entry when no named group exists", () => {
+  it("hides the whole chip row when no named group exists", () => {
     const html = groupFilterChipsHtml(
       [{ id: "1", group: null }, { id: "2", group: "  " }],
       "",
-      (s) => s,
-      { manageIconHtml: '<span data-test-icon="manage"></span>' }
+      (s) => s
     );
     expect(html).toBe("");
   });
 
-  it("keeps all chips visible for one group and adds an icon-only manage button", () => {
+  it("keeps all chips visible for one group without a manage button", () => {
     const html = groupFilterChipsHtml(
       [{ id: "1", group: "商业" }, { id: "2", group: null }],
       "商业",
-      (s) => s,
-      { manageIconHtml: '<span data-test-icon="list"></span>' }
+      (s) => s
     );
     expect(html).not.toContain("<details");
     expect(html).toContain('data-group-filter="商业"');
-    expect(html).toContain('data-group-manage');
-    expect(html).toContain('title="管理分组"');
-    expect(html).toContain('aria-label="管理分组"');
-    expect(html).toContain('<span data-test-icon="list"></span>');
-    expect(html).not.toMatch(/>管理</);
+    expect(html).toContain("sub-group-chip");
+    expect(html).not.toContain("data-group-manage");
+    expect(html).not.toContain("管理分组");
   });
 
-  it("collapses non-current groups into 更多分组 when there are many groups", () => {
+  it("lists every group directly when there are many groups", () => {
     const html = groupFilterChipsHtml(
       [
         { id: "1", group: "甲" },
@@ -88,15 +85,18 @@ describe("filterSubsByGroup", () => {
       "丙",
       (s) => s
     );
-    const [visible, overflow] = html.split("<details");
-    expect(visible).toContain('data-group-filter=""');
-    expect(visible).toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
-    expect(visible).toContain('data-group-filter="丙"');
-    expect(visible).not.toContain('data-group-filter="甲"');
-    expect(overflow).toContain("更多分组");
-    expect(overflow).toContain('data-group-filter="甲"');
-    expect(overflow).toContain('data-group-filter="乙"');
-    expect(overflow).toContain('data-group-filter="丁"');
-    expect(overflow).not.toContain('data-group-filter="丙"');
+    expect(html).not.toContain("<details");
+    expect(html).not.toContain("更多分组");
+    expect(html).toContain('role="toolbar"');
+    expect(html).toContain('data-group-filter=""');
+    expect(html).not.toContain(`data-group-filter="${UNGROUPED_FILTER}"`);
+    expect(html).not.toContain("未分组");
+    for (const g of ["甲", "乙", "丙", "丁"]) {
+      expect(html).toContain(`data-group-filter="${g}"`);
+    }
+    // The decorative right-edge scroll hint is part of the row.
+    expect(html).toContain("sub-group-chips__more");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toMatch(/<svg[\s\S]*<path d="m9 18 6-6-6-6"/);
   });
 });

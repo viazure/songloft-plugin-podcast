@@ -1,7 +1,7 @@
 import type { HTTPRequest, HTTPResponse } from "@songloft/plugin-sdk";
 import { handleHTTP } from "./router";
 import { refreshScheduler } from "./schedule";
-import { loadRefreshSchedule, loadSubscriptions, saveRefreshSchedule } from "./store";
+import { ensureSubscriptionsSplit, loadRefreshSchedule, loadSubscriptions, saveRefreshSchedule } from "./store";
 import { runScheduledRefreshAll } from "./refresh";
 import { subscribePlayEvents, unsubscribePlayEvents } from "./playEvents";
 import {
@@ -11,6 +11,7 @@ import {
 import { ensureHostKeepAlive } from "./keepalive";
 
 async function onInit(): Promise<void> {
+  await ensureSubscriptionsSplit();
   refreshScheduler.setPersist(async (st) => {
     await saveRefreshSchedule(st);
   });

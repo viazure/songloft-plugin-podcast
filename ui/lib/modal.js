@@ -82,6 +82,32 @@ export function closeModal(result) {
  */
 export function openModal(opts = {}) {
   const dialog = ensureModalRoot();
+  const wasOpen =
+    dialog.open === true ||
+    (typeof dialog.hasAttribute === "function" && dialog.hasAttribute("open"));
+  if (wasOpen) {
+    // Replacing a live dialog skips closeModal, so the previous caller's
+    // onClose would never run and any external "is open" flag would stay stuck.
+    // Settle the old state first; a throwing old cleanup must not block this one.
+    const previousOnClose = modalOnClose;
+    const previousResolve = modalResolve;
+    modalOnClose = null;
+    modalResolve = null;
+    if (typeof previousOnClose === "function") {
+      try {
+        previousOnClose(undefined);
+      } catch (_) {
+        /* ignore: the replacement dialog still needs to open */
+      }
+    }
+    if (typeof previousResolve === "function") {
+      try {
+        previousResolve(undefined);
+      } catch (_) {
+        /* ignore a bad old resolver */
+      }
+    }
+  }
   const headEl = dialog.querySelector(".modal__head");
   const titleEl = dialog.querySelector("#appModalTitle");
   const closeBtn = dialog.querySelector("#appModalClose");
@@ -244,6 +270,8 @@ function clearMenuPosition(wrap) {
   menu.style.left = "";
   menu.style.right = "";
   menu.style.bottom = "";
+  menu.style.maxHeight = "";
+  menu.style.overflowY = "";
 }
 
 /** Close any open popover. */
@@ -384,14 +412,42 @@ function positionPopover(wrap) {
 
   // Fixed coordinates: viewport position of the trigger, minus the origin of
   // the nearest fixed containing block (0,0 when the viewport is the block).
-  const up = menu.classList.contains("more-menu--up");
+  // The fixed menu is not clipped by .scroll-body, but it is clipped by the
+  // viewport. On the mobile「播客」sheet the sheet bottom sits on the viewport
+  // bottom, so a downward menu can lose its last item even when the list-based
+  // check above decided there was more room below than above. If the chosen
+  // side crosses the viewport and the other side fits, use the other side.
+  const viewTop = 0;
+  const viewBottom = window.innerHeight;
+  const gutter = 0;
+  let up = menu.classList.contains("more-menu--up");
+  const downTop = rect.bottom + 6;
+  const upTop = rect.top - 6 - menuHeight;
+  if (!up && downTop + menuHeight > viewBottom - gutter && upTop >= viewTop + gutter) {
+    up = true;
+    menu.classList.add("more-menu--up");
+  } else if (up && upTop < viewTop + gutter && downTop + menuHeight <= viewBottom - gutter) {
+    up = false;
+    menu.classList.remove("more-menu--up");
+  }
+  let top = up ? upTop : downTop;
+  let maxHeight = 0;
+  if (menuHeight > viewBottom - viewTop - gutter * 2) {
+    // Taller than the viewport: keep the top edge visible and scroll inside.
+    top = viewTop + gutter;
+    maxHeight = Math.max(0, viewBottom - viewTop - gutter * 2);
+  } else {
+    if (top + menuHeight > viewBottom - gutter) top = viewBottom - gutter - menuHeight;
+    if (top < viewTop + gutter) top = viewTop + gutter;
+  }
   const start = menu.classList.contains("more-menu--start");
-  const top = up ? rect.top - 6 - menuHeight : rect.bottom + 6;
   const left = start ? rect.left : rect.right - menuWidth;
   if (menu.style) {
     const origin = fixedContainingOrigin(menu);
     menu.style.right = "auto";
     menu.style.bottom = "auto";
+    menu.style.maxHeight = maxHeight ? `${Math.round(maxHeight)}px` : "";
+    menu.style.overflowY = maxHeight ? "auto" : "";
     menu.style.top = `${Math.round(top - origin.top)}px`;
     menu.style.left = `${Math.round(left - origin.left)}px`;
   }

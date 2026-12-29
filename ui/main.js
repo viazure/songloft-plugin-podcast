@@ -71,6 +71,7 @@ function applyScrolls(scrolls) {
     const top = Number(scrolls[id]);
     if (el && Number.isFinite(top)) el.scrollTop = top;
   }
+  refreshBackToTopTargets();
 }
 
 function persistUiCache(extra = {}) {
@@ -167,12 +168,11 @@ async function refreshFromHost() {
     queueSongs: (getData().queueSongs || []).slice(),
     queueMeta: getData().queueMeta || null,
   };
-  await Promise.allSettled([
-    actions.reloadQueue(),
-    actions.reloadRecent(),
-    actions.reloadFavorites(),
-    actions.reloadHistory(),
-  ]);
+  const jobs = [actions.reloadQueue()];
+  if (activeTab === "recent") jobs.push(actions.reloadRecent());
+  else if (activeTab === "favorites") jobs.push(actions.reloadFavorites());
+  else if (activeTab === "history") jobs.push(actions.reloadHistory());
+  await Promise.allSettled(jobs);
   const retained = retainNonEmptyLists(getData(), snapshotBeforeReload);
   if (retained.changed) patch(retained.patch);
   renderAll();
@@ -340,11 +340,12 @@ async function init() {
   // Visible first paint cares about 更新 +「播客」列表; the rest can trail.
   const priorityLoads = [
     ["订阅更新", actions.reloadRecent],
-    ["播放列表", actions.reloadQueue],
+    ["「播客」列表", actions.reloadQueue],
   ];
+  // History is loaded when the history tab opens (switchTab -> loadHistoryView),
+  // including a restored history tab and ?tab=history. Do not fetch it on boot.
   const deferredLoads = [
     ["收藏", actions.reloadFavorites],
-    ["收听历史", actions.reloadHistory],
     ["订阅列表", actions.reloadSubs],
   ];
   const loads = priorityLoads.concat(deferredLoads);

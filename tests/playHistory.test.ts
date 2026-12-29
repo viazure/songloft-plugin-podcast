@@ -342,11 +342,11 @@ describe("history sticky completed (P1-2 / P2)", () => {
     expect(h.completed).toBe(false);
   });
 
-  it("seek mode without a flag clears completed unless the new position is near the end", async () => {
+  it("seek mode without a flag keeps completed mid-track and near the end", async () => {
     await recordHistory({ ...entry(1), positionSec: 600, durationSec: 600, completed: true });
     await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 120, mode: "seek" });
     let [h] = await loadHistory();
-    expect(h.completed).toBe(false);
+    expect(h.completed).toBe(true);
 
     await touchHistoryProgress(feedUrl, "guid-1", { positionSec: 599, mode: "seek" });
     [h] = await loadHistory();

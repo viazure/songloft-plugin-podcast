@@ -31,7 +31,7 @@
   </header>
 
   <nav class="nav" aria-label="主导航">
-    <button type="button" data-tab="recent" aria-current="page" title="Updates · 订阅频道新上架">
+    <button type="button" data-tab="recent" aria-current="page" title="订阅频道的新节目">
       <span data-icon="clock" data-size="14"></span><span>更新</span>
     </button>
     <button type="button" data-tab="favorites">
@@ -58,7 +58,7 @@
               <h2>最近更新</h2>
             </div>
             <div class="toolbar">
-              <button type="button" class="icon-btn" id="btnRecentRefresh" title="刷新订阅">
+              <button type="button" class="icon-btn" id="btnRecentRefresh" title="刷新全部订阅">
                 <span data-icon="rotateCcw" data-size="16"></span>
               </button>
             </div>
@@ -79,6 +79,22 @@
               <button type="button" class="icon-btn" id="btnHistorySelect" title="多选" aria-pressed="false">
                 <span data-icon="listChecks" data-size="16"></span>
               </button>
+              <button type="button" class="icon-btn" id="btnHistoryStats" title="收听统计" aria-haspopup="dialog">
+                <span data-icon="barChart" data-size="16"></span>
+              </button>
+              <div class="more-wrap" data-more-wrap="history-export">
+                <button type="button" class="icon-btn" id="btnHistoryExport" title="导出收听流水" aria-haspopup="menu" aria-expanded="false">
+                  <span data-icon="download" data-size="16"></span>
+                </button>
+                <div class="more-menu more-menu--down" id="historyExportMenu" role="menu">
+                  <button type="button" role="menuitem" data-history-export="json">
+                    <span data-icon="fileText" data-size="14"></span><span>导出收听流水 JSON</span>
+                  </button>
+                  <button type="button" role="menuitem" data-history-export="csv">
+                    <span data-icon="fileText" data-size="14"></span><span>导出收听流水 CSV</span>
+                  </button>
+                </div>
+              </div>
               <button type="button" class="icon-btn" id="btnClearHistory" title="清空历史">
                 <span data-icon="trash" data-size="16"></span>
               </button>
@@ -87,7 +103,7 @@
           <div class="history-tools">
             <div class="search">
               <span data-icon="search" data-size="16"></span>
-              <input id="historySearch" type="search" placeholder="搜索标题或节目" aria-label="搜索历史" />
+              <input id="historySearch" type="search" placeholder="搜索标题或频道" aria-label="搜索历史" />
               <button type="button" class="search__clear hidden" id="historySearchClear" title="清除">
                 <span data-icon="x" data-size="14"></span>
               </button>
@@ -115,11 +131,16 @@
             <div class="card__head-main">
               <h2>收藏 · 单集</h2>
             </div>
-            <div class="search">
-              <span data-icon="search" data-size="16"></span>
-              <input id="favSearch" type="search" placeholder="搜索标题或节目" aria-label="搜索收藏" />
-              <button type="button" class="search__clear hidden" id="favSearchClear" title="清除">
-                <span data-icon="x" data-size="14"></span>
+            <div class="toolbar fav-tools">
+              <div class="search">
+                <span data-icon="search" data-size="16"></span>
+                <input id="favSearch" type="search" placeholder="搜索标题或频道" aria-label="搜索收藏" />
+                <button type="button" class="search__clear hidden" id="favSearchClear" title="清除">
+                  <span data-icon="x" data-size="14"></span>
+                </button>
+              </div>
+              <button type="button" class="icon-btn" id="btnFavoritesExport" title="导出全部收藏">
+                <span data-icon="download" data-size="16"></span>
               </button>
             </div>
           </div>
@@ -159,7 +180,20 @@
             </div>
           </div>
           <div id="subsStarStrip" class="subs-star-strip" hidden></div>
-          <div id="subsAllTitle" class="subs-section-title" hidden>所有订阅</div>
+          <div id="subsAllBar" class="subs-all-bar" hidden>
+            <div id="subsAllTitle" class="subs-section-title">所有订阅</div>
+            <div class="subs-all-bar__actions">
+              <button type="button" class="icon-btn icon-btn--plain" id="btnSubsManageGroups" title="管理分组" aria-label="管理分组" hidden>
+                <span data-icon="folder" data-size="16"></span>
+              </button>
+              <div class="more-wrap" data-more-wrap="subs-sort">
+                <button type="button" class="icon-btn icon-btn--plain" id="btnSubsSort" title="排序：自定义顺序" aria-haspopup="menu" aria-expanded="false">
+                  <span data-icon="arrowUpDown" data-size="16"></span>
+                </button>
+                <div class="more-menu more-menu--down" id="subsSortMenu"></div>
+              </div>
+            </div>
+          </div>
           <div id="subsGroupChips" class="sub-group-chips-mount" hidden></div>
           <div id="subsSelectBar" class="row row--tight history-select-bar hidden">
             <button type="button" class="btn btn--danger btn--sm" id="btnSubsDeleteSelected" disabled>删除所选</button>
@@ -176,9 +210,21 @@
         <div class="card" id="addSubCard" hidden>
           <div class="card__head">
             <div class="card__head-main"><h2>添加订阅</h2></div>
-            <button type="button" class="icon-btn" id="btnCloseAddSub" title="取消" aria-label="取消">
+            <button type="button" class="icon-btn" id="btnCloseAddSub" title="关闭" aria-label="关闭">
               <span data-icon="x" data-size="16"></span>
             </button>
+          </div>
+          <div class="podcast-search">
+            <label for="podcastSearch">搜索节目</label>
+            <div class="search">
+              <span data-icon="search" data-size="16"></span>
+              <input id="podcastSearch" type="search" placeholder="搜索节目名称" aria-label="搜索节目名称" autocomplete="off" />
+              <button type="button" class="search__clear hidden" id="podcastSearchClear" title="清除">
+                <span data-icon="x" data-size="14"></span>
+              </button>
+            </div>
+            <div id="podcastSearchStatus" class="muted podcast-search__status" hidden></div>
+            <div id="podcastSearchResults" class="podcast-search__results" hidden></div>
           </div>
           <label for="feedUrl">RSS URL</label>
           <input id="feedUrl" type="url" placeholder="https://example.com/podcast.xml" />
@@ -207,23 +253,6 @@
 
       <!-- 设置 -->
       <section id="tab-settings" class="hidden">
-        <div class="card settings-card">
-          <div class="card__head">
-            <div class="card__head-main"><h2>订阅索引</h2></div>
-          </div>
-          <p class="muted">
-            每个订阅自动保留最近多少集。要听更早的节目，请到该频道页用「索引历史」。
-          </p>
-          <div class="field">
-            <label for="maxEpisodes">索引深度（每订阅保留最近集数）</label>
-            <input id="maxEpisodes" type="number" min="1" max="200" value="50" />
-            <div class="field-hint muted" id="maxEpisodesHint">可填 1–200，默认 50。</div>
-          </div>
-          <div class="row">
-            <button type="button" class="btn btn--primary" id="btnSaveIndex">保存索引深度</button>
-          </div>
-        </div>
-
         <div class="card settings-card">
           <div class="card__head">
             <div class="card__head-main"><h2>定时刷新</h2></div>
@@ -267,14 +296,21 @@
             <input id="listCardBorders" class="switch" type="checkbox" role="switch" aria-checked="false" />
             <span class="switch-card__text">
               <span class="switch-card__label">卡片边框</span>
-              <span class="switch-card__hint muted">给单集、队列和收藏的每张卡片加一圈淡边框，不加分隔线。默认关闭。</span>
+              <span class="switch-card__hint muted">给单集、「播客」列表和收藏的每张卡片加一圈淡边框，不加分隔线。默认关闭。</span>
             </span>
           </label>
           <label class="switch-card" for="showChapters">
             <input id="showChapters" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
             <span class="switch-card__text">
               <span class="switch-card__label">显示章节列表</span>
-              <span class="switch-card__hint muted">在单集详情里显示可折叠的章节列表；关闭后隐藏这个列表。</span>
+              <span class="switch-card__hint muted">在单集详情里显示可折叠的章节列表。</span>
+            </span>
+          </label>
+          <label class="switch-card" for="showBadges">
+            <input id="showBadges" class="switch" type="checkbox" role="switch" aria-checked="true" checked />
+            <span class="switch-card__text">
+              <span class="switch-card__label">显示徽章</span>
+              <span class="switch-card__hint muted">在订阅上显示星标和「常听」徽章。关闭后只是不显示，星标和「按常听」排序照常可用。</span>
             </span>
           </label>
         </div>
@@ -351,7 +387,7 @@
               <button type="button" data-queue-act="cast-all"><span data-icon="speaker" data-size="14"></span><span>投放到音箱</span></button>
               <button type="button" data-queue-act="adopt-host-order" title="把正在播的队列顺序写回「播客」列表"><span data-icon="listMusic" data-size="14"></span><span>写入正在播的顺序</span></button>
               <button type="button" data-queue-act="select"><span data-icon="listChecks" data-size="14"></span><span>多选</span></button>
-              <button type="button" data-queue-act="refresh"><span data-icon="rotateCcw" data-size="14"></span><span>刷新</span></button>
+              <button type="button" data-queue-act="refresh"><span data-icon="rotateCcw" data-size="14"></span><span>刷新列表</span></button>
               <div class="sep"></div>
               <button type="button" data-queue-act="remove-played"><span data-icon="checkCircle" data-size="14"></span><span>移除已听完</span></button>
               <button type="button" class="danger-text" data-queue-act="clear"><span data-icon="trash" data-size="14"></span><span>清空「播客」列表</span></button>
@@ -360,6 +396,7 @@
         </div>
 
         <div id="queueSelectBar" class="row row--tight hidden" style="margin-bottom:8px">
+          <button type="button" class="btn btn--ghost btn--sm" id="btnQueueSelectAll" disabled>全选</button>
           <button type="button" class="btn btn--danger btn--sm" id="btnQueueDeleteSelected" disabled>删除所选</button>
           <button type="button" class="btn btn--ghost btn--sm" id="btnQueueSelectCancel">取消</button>
         </div>

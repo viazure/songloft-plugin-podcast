@@ -2,21 +2,35 @@ import type { RefreshScheduleState } from "./schedule";
 import { DEFAULT_REFRESH_SCHEDULE, normalizeIntervalHours } from "./schedule";
 import { feedIdFromUrl, normalizeFeedUrl } from "./hash";
 import { usableCoverUrl } from "./coverUrl";
-import { applyHistorySafetyCap, episodeKey } from "./historyCap";
+import { applyHistorySafetyCap, episodeAliasKeys, episodeKey } from "./historyCap";
 import { dedupeSubscriptionList } from "./subscriptionDedupe";
+import {
+  SUBS_KEY,
+  SUBS_LAYOUT_KEY,
+  SUBS_PRE_SPLIT_KEY,
+  countEpisodesInBlob,
+  episodeCountForMeta,
+  isSubscriptionsLayoutReady,
+  parseSubscriptionsLayout,
+  sameEpisodeCounts,
+  subEpisodesKey,
+  subscriptionMetaForStorage,
+  subscriptionsBlobHasEmbeddedEpisodes,
+  type SubscriptionsLayout,
+} from "./subscriptionSplit";
 
 /**
- * Automatic refresh window: settings only adjust this, never the history cap.
- * Default stays below the auto-window ceiling.
+ * Legacy default of the removed "keep newest N" setting. Stored but no longer
+ * read by refresh or storage; kept so the settings shape does not change.
  */
 export const DEFAULT_MAX_EPISODES = 50;
 
-/** Ceiling for the automatic newest-window (settings slider / clamp). */
+/** Legacy ceiling of the removed "keep newest N" setting (clamp only). */
 export const MAX_AUTO_WINDOW = 200;
 
 /**
- * Safety ceiling for an explicit per-channel history index.
- * Not a settings item; the slider must not follow this value.
+ * Safety ceiling for the stored episode index of every channel.
+ * Not a settings item.
  */
 export const MAX_HISTORY_INDEX = 2000;
 
@@ -174,7 +188,14 @@ export interface Subscription {
    * null / absent = not starred; number = when it was last starred (ms).
    */
   starredAt: number | null;
-  /** Episode index (window channels <= MAX_AUTO_WINDOW; deep index <= MAX_HISTORY_INDEX). */
+  /**
+   * True once this channel has merged a full feed under the keep-previous rule.
+   * Absent / false (channels stored before the rule changed) = the next refresh
+   * fetches the feed without conditional headers, then sets this after a
+   * successful merge. A 304 or a failed fetch leaves it unchanged.
+   */
+  retainMerged?: boolean;
+  /** Episode index (<= MAX_HISTORY_INDEX for every channel). */
   episodes: EpisodeSummary[];
 }
 
@@ -214,6 +235,8 @@ export function defaultHistoryIndexFields(): {
 }
 
 export type SubsLayout = "compact" | "large";
+/** Subscription list order: user-dragged custom order vs display-only auto sort. */
+export type SubsSort = "custom" | "name" | "added" | "frequent";
 
 export interface PluginSettings {
   maxEpisodes: number;
@@ -239,14 +262,28 @@ export interface PluginSettings {
   speakerResumeFromProgress: boolean;
   /** Subscription directory layout: compact rows vs large covers. */
   subsLayout: SubsLayout;
+  /** Display-only subscription sort. Absent/upgraded installs stay custom. */
+  subsSort: SubsSort;
   /** Optional subtle border around each row card; default off. */
   listCardBorders: boolean;
   /** Show the collapsible chapters panel in the episode detail view. */
   showChapters: boolean;
+  /**
+   * Show the star and「常听」badges on subscription cards (list and large
+   * layouts). Display-only: starring and「按常听」sorting keep working when
+   * hidden. Opt-out: absent (older installs) keeps the badges visible.
+   */
+  showBadges: boolean;
 }
 
 export function normalizeSubsLayout(raw: unknown, fallback: SubsLayout = "compact"): SubsLayout {
   return raw === "large" ? "large" : raw === "compact" ? "compact" : fallback;
+}
+
+export function normalizeSubsSort(raw: unknown, fallback: SubsSort = "custom"): SubsSort {
+  return raw === "name" || raw === "added" || raw === "custom" || raw === "frequent"
+    ? raw
+    : fallback;
 }
 
 export interface EpisodeProgress {
@@ -296,13 +333,24 @@ export interface HistoryEntry {
   manualUncompleted?: boolean;
 }
 
-const SUBS_KEY = "subscriptions";
+/* SUBS_KEY imported from ./subscriptionSplit */
 const SETTINGS_KEY = "settings";
 const SCHEDULE_KEY = "refresh_schedule";
 const LOG_KEY = "recent_log";
 const PROGRESS_KEY = "progress";
 const FAVORITES_KEY = "favorites";
 const HISTORY_KEY = "play_history";
+/**
+ * Append-only listening ledger (start/finish/leave). Independent from the
+ * deduped, 200-row `play_history`; see src/listeningLog.ts.
+ */
+export const LISTENING_LOG_KEY = "listening_log";
+/**
+ * Per-session cumulative listening state (listenedSec + last position).
+ * Kept separate from the append-only log so a plugin reload can resume the
+ * session without writing progress rows into the ledger.
+ */
+export const LISTENING_SESSIONS_KEY = "listening_sessions";
 /** songId → { feedUrl, guid }. Short-lived bridge; SoT keys stay feedUrl+guid. */
 const SONG_MAPPING_KEY = "song_mapping";
 const MAX_LOG = 40;
@@ -355,6 +403,14 @@ export interface SongEpisodeRef {
  * writers cannot clobber each other.
  */
 const storageChains = new Map<string, Promise<unknown>>();
+/** In-memory episode map for full-scan paths; invalidated on channel writes. */
+let episodesMemoryCache: Map<string, EpisodeSummary[]> | null = null;
+/**
+ * Per-channel guid -> episode index, same lifetime as episodesMemoryCache.
+ * Key is episodeIdentityKey(...).guid; the first episode for a key wins,
+ * matching findEpisodeMeta's scan order.
+ */
+let episodesIndexMemoryCache: Map<string, Map<string, EpisodeSummary>> | null = null;
 
 export function withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = storageChains.get(key) ?? Promise.resolve();
@@ -372,6 +428,8 @@ export function withStorageLock<T>(key: string, fn: () => Promise<T>): Promise<T
 /** Test-only: drop in-flight lock chains so cases do not share stale queues. */
 export function __resetStorageLocksForTests(): void {
   storageChains.clear();
+  episodesMemoryCache = null;
+  episodesIndexMemoryCache = null;
 }
 
 /** Canonical progress / history / mapping key: normalize(feedUrl)::guid */
@@ -405,28 +463,156 @@ export function findEpisodeMeta(
   feedUrl: string,
   guid: string
 ): EpisodeDisplayMeta | null {
+  const targetGuid = String(guid || "").trim();
   const key = episodeStorageKey(feedUrl, guid);
-  if (!key.endsWith("::" + String(guid || "").trim()) || key.startsWith("::")) return null;
+  if (!key.endsWith("::" + targetGuid) || key.startsWith("::")) return null;
+  const targetNormUrl = normalizeFeedUrl(feedUrl);
   for (const sub of Array.isArray(subs) ? subs : []) {
     if (!sub) continue;
+    // Channel match stays normalizeFeedUrl(feed) — skip other channels entirely.
+    if (normalizeFeedUrl(sub.url) !== targetNormUrl) continue;
     for (const ep of sub.episodes || []) {
       if (!ep) continue;
       const id = episodeIdentityKey(sub.url, ep.guid, ep.enclosureUrl);
       if (!id.guid) continue;
-      if (episodeStorageKey(sub.url, id.guid) !== key) continue;
-      const title = !isPlaceholderTitle(ep.title) ? ep.title.trim() : undefined;
-      return {
-        title,
-        showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
-        author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
-        coverUrl: typeof ep.coverUrl === "string" && ep.coverUrl ? ep.coverUrl : null,
-        durationSec: ep.durationSec ?? null,
-        subscriptionId: sub.id,
-        dedupKey: ep.dedupKey,
-      };
+      if (id.guid !== targetGuid) continue;
+      return episodeDisplayMeta(sub, ep);
     }
   }
   return null;
+}
+
+function episodeDisplayMeta(sub: Subscription, ep: EpisodeSummary): EpisodeDisplayMeta {
+  const title = !isPlaceholderTitle(ep.title) ? ep.title.trim() : undefined;
+  return {
+    title,
+    showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
+    author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
+    coverUrl: typeof ep.coverUrl === "string" && ep.coverUrl ? ep.coverUrl : null,
+    durationSec: ep.durationSec ?? null,
+    subscriptionId: sub.id,
+    dedupKey: ep.dedupKey,
+  };
+}
+
+function channelDisplayMeta(sub: Subscription): EpisodeDisplayMeta {
+  return {
+    showTitle: sub.title && sub.title.trim() ? sub.title.trim() : undefined,
+    author: sub.author && String(sub.author).trim() ? String(sub.author).trim() : undefined,
+    subscriptionId: sub.id,
+  };
+}
+
+/** First subscription whose normalized URL equals the feed. Does not read episodes. */
+function findChannelByNormUrl(subs: Subscription[], feedUrl: string): Subscription | null {
+  const targetNormUrl = normalizeFeedUrl(feedUrl);
+  if (!targetNormUrl) return null;
+  for (const sub of Array.isArray(subs) ? subs : []) {
+    if (!sub) continue;
+    if (normalizeFeedUrl(sub.url) === targetNormUrl) return sub;
+  }
+  return null;
+}
+
+function matchingChannelsByNormUrl(subs: Subscription[], feedUrl: string): Subscription[] {
+  const targetNormUrl = normalizeFeedUrl(feedUrl);
+  if (!targetNormUrl) return [];
+  const out: Subscription[] = [];
+  for (const sub of Array.isArray(subs) ? subs : []) {
+    if (!sub) continue;
+    if (normalizeFeedUrl(sub.url) === targetNormUrl) out.push(sub);
+  }
+  return out;
+}
+
+function episodeIndexForChannel(
+  id: string,
+  subUrl: string,
+  episodes: EpisodeSummary[]
+): Map<string, EpisodeSummary> {
+  const cached = episodesIndexMemoryCache?.get(id);
+  if (cached) return cached;
+  const index = new Map<string, EpisodeSummary>();
+  for (const ep of episodes || []) {
+    if (!ep) continue;
+    const ident = episodeIdentityKey(subUrl, ep.guid, ep.enclosureUrl);
+    if (!ident.guid) continue;
+    if (!index.has(ident.guid)) index.set(ident.guid, ep);
+  }
+  if (!episodesIndexMemoryCache) episodesIndexMemoryCache = new Map();
+  episodesIndexMemoryCache.set(id, index);
+  return index;
+}
+
+function lookupIndexedEpisode(
+  sub: Subscription,
+  episodes: EpisodeSummary[],
+  feedUrl: string,
+  guid: string
+): EpisodeSummary | null {
+  const targetGuid = String(guid || "").trim();
+  const key = episodeStorageKey(feedUrl, guid);
+  if (!key.endsWith("::" + targetGuid) || key.startsWith("::")) return null;
+  const index = episodeIndexForChannel(sub.id, sub.url, episodes);
+  return index.get(targetGuid) || null;
+}
+
+export type ChannelDisplayMeta = {
+  showTitle?: string;
+  author?: string;
+  subscriptionId?: string;
+};
+
+/**
+ * Channel title / author / id for a feed URL. Reads subscription metadata only.
+ * Match is normalizeFeedUrl(feedUrl), same as findEpisodeMeta.
+ */
+export async function findChannelMetaByFeed(feedUrl: string): Promise<ChannelDisplayMeta | null> {
+  const subs = await loadSubscriptions();
+  const sub = findChannelByNormUrl(subs, feedUrl);
+  if (!sub) return null;
+  return channelDisplayMeta(sub);
+}
+
+/**
+ * Episode display fields for one feed + guid.
+ * Locates the channel by normalizeFeedUrl, then reads only that channel's episodes.
+ */
+export async function findEpisodeMetaByFeed(
+  feedUrl: string,
+  guid: string
+): Promise<EpisodeDisplayMeta | null> {
+  const targetGuid = String(guid || "").trim();
+  const key = episodeStorageKey(feedUrl, guid);
+  if (!key.endsWith("::" + targetGuid) || key.startsWith("::")) return null;
+  return withStorageLock(SUBS_KEY, async () => {
+    const metas = await readSubscriptionsUnlocked();
+    const matches = matchingChannelsByNormUrl(metas, feedUrl);
+    if (!matches.length) return null;
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    for (const sub of matches) {
+      const episodes = await readEpisodesFromKeyUnlocked(sub.id);
+      const ep = lookupIndexedEpisode(sub, episodes, feedUrl, guid);
+      if (ep) return episodeDisplayMeta(sub, ep);
+    }
+    return null;
+  });
+}
+
+/** Read episode lists for specific channels only. Caller decides which ids. */
+export async function loadEpisodesForChannelIds(
+  ids: string[]
+): Promise<Map<string, EpisodeSummary[]>> {
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    const out = new Map<string, EpisodeSummary[]>();
+    for (const id of ids) {
+      if (!id || out.has(id)) continue;
+      out.set(id, await readEpisodesFromKeyUnlocked(id));
+    }
+    return out;
+  });
 }
 
 function preferRealTitle(incoming?: string | null, existing?: string | null): string {
@@ -450,8 +636,10 @@ const DEFAULT_SETTINGS: PluginSettings = {
   removeFinishedFromQueue: true,
   speakerResumeFromProgress: true,
   subsLayout: "compact",
+  subsSort: "custom",
   listCardBorders: false,
   showChapters: true,
+  showBadges: true,
 };
 
 function asObject(raw: unknown): Record<string, unknown> {
@@ -716,20 +904,100 @@ function applyMetaToHistory(entry: HistoryEntry, meta: EpisodeDisplayMeta | null
   return changed ? next : entry;
 }
 
+function historyNeedsEpisodeFields(entry: HistoryEntry): boolean {
+  return (
+    isPlaceholderTitle(entry.title) ||
+    !entry.coverUrl ||
+    !(entry.durationSec != null && entry.durationSec > 0) ||
+    !entry.dedupKey
+  );
+}
+
+/**
+ * Fill history display fields without scanning every channel's episodes.
+ *
+ * Channel match is normalizeFeedUrl only (not subscriptionId).
+ * Channel title / author heal / subscriptionId come from subscription metadata.
+ * Episode fields are read only for channels that still miss title, cover,
+ * duration, or dedupKey.
+ *
+ * Caller holds HISTORY_KEY. This takes SUBS_KEY, keeping HISTORY -> SUBS.
+ */
 async function enrichHistoryFromSubscriptions(list: HistoryEntry[]): Promise<{
   list: HistoryEntry[];
   changed: boolean;
 }> {
   if (!list.length) return { list, changed: false };
-  const subs = await loadSubscriptions();
-  if (!subs.length) return { list, changed: false };
-  let changed = false;
-  const next = list.map((h) => {
-    const enriched = applyMetaToHistory(h, findEpisodeMeta(subs, h.feedUrl, h.guid));
-    if (enriched !== h) changed = true;
-    return enriched;
+  return withStorageLock(SUBS_KEY, async () => {
+    const subs = await readSubscriptionsUnlocked();
+    if (!subs.length) return { list, changed: false };
+
+    const channelsByNorm = new Map<string, Subscription[]>();
+    for (const sub of subs) {
+      if (!sub) continue;
+      const norm = normalizeFeedUrl(sub.url);
+      if (!norm) continue;
+      const group = channelsByNorm.get(norm);
+      if (group) group.push(sub);
+      else channelsByNorm.set(norm, [sub]);
+    }
+
+    let changed = false;
+    const next = list.slice();
+    // History indexes that still need episode fields, grouped by matched channels.
+    const pending: { channels: Subscription[]; indexes: number[] }[] = [];
+    const pendingByFirstId = new Map<string, { channels: Subscription[]; indexes: number[] }>();
+
+    for (let i = 0; i < next.length; i++) {
+      const h = next[i];
+      const norm = normalizeFeedUrl(h.feedUrl);
+      const channels = norm ? channelsByNorm.get(norm) : undefined;
+      if (!channels || !channels.length) continue;
+      if (historyNeedsEpisodeFields(h)) {
+        const firstId = channels[0].id;
+        let group = pendingByFirstId.get(firstId);
+        if (!group) {
+          group = { channels, indexes: [] };
+          pendingByFirstId.set(firstId, group);
+          pending.push(group);
+        }
+        group.indexes.push(i);
+        continue;
+      }
+      // Episode fields already complete: still heal showTitle / subscriptionId
+      // from channel metadata, without reading episodes.
+      const enriched = applyMetaToHistory(h, channelDisplayMeta(channels[0]));
+      if (enriched !== h) {
+        changed = true;
+        next[i] = enriched;
+      }
+    }
+
+    if (!pending.length) return { list: changed ? next : list, changed };
+
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    for (const group of pending) {
+      for (const i of group.indexes) {
+        const h = next[i];
+        let found: EpisodeDisplayMeta | null = null;
+        for (const sub of group.channels) {
+          const episodes = await readEpisodesFromKeyUnlocked(sub.id);
+          const ep = lookupIndexedEpisode(sub, episodes, h.feedUrl, h.guid);
+          if (ep) {
+            found = episodeDisplayMeta(sub, ep);
+            break;
+          }
+        }
+        const meta = found || channelDisplayMeta(group.channels[0]);
+        const enriched = applyMetaToHistory(h, meta);
+        if (enriched !== h) {
+          changed = true;
+          next[i] = enriched;
+        }
+      }
+    }
+    return { list: changed ? next : list, changed };
   });
-  return { list: next, changed };
 }
 
 export async function loadHistory(): Promise<HistoryEntry[]> {
@@ -782,10 +1050,23 @@ export async function recordHistory(
       input.durationSec !== undefined
         ? input.durationSec
         : (existing && existing.durationSec) || null;
+    // Completed is sticky until the playhead genuinely returns to the intro.
+    // A mid-track position write (including `latest` / `seek`) must not drop a
+    // natural finish or a manual「已听完」mark.
+    const atIntro = incomingPos != null && incomingPos <= RESUME_MIN_SEC;
+    const rewindToHead =
+      // No "previous position > 5s" requirement: a completed episode whose saved
+      // position is already at the intro (e.g. 0) must still clear when a write
+      // lands within the first 5s.
+      input.completed !== true && atIntro;
+    const clearCompletedAtIntro =
+      input.completed !== true &&
+      rewindToHead &&
+      (existing?.completed === true || existing?.manualCompleted === true);
     const completedFlag =
       input.completed !== undefined
         ? !!input.completed
-        : incomingPos != null
+        : clearCompletedAtIntro
           ? false
           : (existing && existing.completed) || false;
     const metadataOnly =
@@ -803,7 +1084,7 @@ export async function recordHistory(
     let dedupKey = input.dedupKey || (existing && existing.dedupKey) || "";
     if (isPlaceholderTitle(title) || !showTitle || !coverUrl) {
       try {
-        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        const meta = await findEpisodeMetaByFeed(feedUrl, guid);
         if (meta) {
           if (isPlaceholderTitle(title) && meta.title) title = meta.title;
           const channel = meta.showTitle && String(meta.showTitle).trim();
@@ -824,7 +1105,7 @@ export async function recordHistory(
       }
     } else if (showTitle) {
       try {
-        const meta = findEpisodeMeta(await loadSubscriptions(), feedUrl, guid);
+        const meta = await findChannelMetaByFeed(feedUrl);
         if (meta && meta.showTitle) {
           const channel = String(meta.showTitle).trim();
           const author = meta.author && String(meta.author).trim();
@@ -836,13 +1117,12 @@ export async function recordHistory(
       }
     }
 
-    // P2: only an explicit head-seek / real rewind to the head clears the
-    // manual mark — an ordinary forward tick near 3s must keep it.
+    // Only a genuine return to the intro clears the manual mark; an ordinary
+    // mid-track position write keeps it.
     const explicitHeadSeek =
       input.completed !== true &&
       incomingPos != null &&
-      incomingPos < RESUME_MIN_SEC &&
-      existingPos >= RESUME_MIN_SEC;
+      incomingPos <= RESUME_MIN_SEC;
     let manualCompleted =
       input.manualCompleted !== undefined
         ? input.manualCompleted === true
@@ -940,39 +1220,37 @@ export async function touchHistoryProgress(
         }
       }
       const durationSec = patch.durationSec !== undefined ? patch.durationSec : h.durationSec;
-      // Same rule as upsertProgress: latest/seek let completed follow the new
-      // position (plus explicit completed:true); only legacy max keeps stickiness.
+      // A metadata-only write must not change completion.
       const metadataOnly =
         mode !== "max" &&
         patch.positionSec === undefined &&
         patch.completed === undefined &&
         patch.manualCompleted === undefined &&
         patch.manualUncompleted === undefined;
-      let completedFlag = h.completed === true;
-      if (patch.completed === true) {
-        completedFlag = true;
-      } else if (
-        mode !== "max" &&
-        (patch.positionSec !== undefined || patch.completed === false)
-      ) {
-        completedFlag = false;
-      }
-      // P2: only an explicit head-seek / real rewind to the head clears the
-      // manual mark — an ordinary forward tick near 3s must keep it.
+      // Unified completion rule: natural finish and manual「已听完」both stay
+      // sticky until the playhead genuinely returns to the intro.
+      const atIntro =
+        patch.positionSec !== undefined && positionSec <= RESUME_MIN_SEC;
       const explicitHeadSeek =
-        mode === "seek" &&
-        patch.completed !== true &&
-        patch.positionSec !== undefined &&
-        positionSec < RESUME_MIN_SEC;
+        mode === "seek" && patch.completed !== true && atIntro;
       const rewindToHead =
         patch.completed !== true &&
         patch.positionSec !== undefined &&
-        prevPositionSec >= RESUME_MIN_SEC &&
-        positionSec < RESUME_MIN_SEC;
+        atIntro;
+      const clearCompletedAtIntro =
+        patch.completed !== true &&
+        (h.completed === true || h.manualCompleted === true) &&
+        (explicitHeadSeek || rewindToHead);
+      let completedFlag = h.completed === true;
+      if (patch.completed === true) {
+        completedFlag = true;
+      } else if (clearCompletedAtIntro) {
+        completedFlag = false;
+      }
       let manualCompleted = h.manualCompleted === true;
       if (patch.manualCompleted !== undefined) {
         manualCompleted = patch.manualCompleted === true;
-      } else if (explicitHeadSeek || rewindToHead) {
+      } else if (clearCompletedAtIntro) {
         manualCompleted = false;
       }
 
@@ -1078,22 +1356,21 @@ function normalizeSub(raw: unknown): Subscription | null {
   let historyIndexCapped = o.historyIndexCapped === true;
   let historyEarliestDedupKey = pinKey;
   let historyEarliestConfirmed = pinConfirmed;
-  let episodes: EpisodeSummary[];
+  // Every channel may now hold up to MAX_HISTORY_INDEX rows; only the shared
+  // safety cap applies on read. Never trims back to the old auto window.
+  const capped = applyHistorySafetyCap(rawEpisodes, MAX_HISTORY_INDEX, {
+    key: pinKey,
+    confirmed: pinConfirmed,
+  });
+  const episodes: EpisodeSummary[] = capped.episodes;
+  if (capped.capped) historyIndexCapped = true;
   if (historyIndexed) {
-    const capped = applyHistorySafetyCap(rawEpisodes, MAX_HISTORY_INDEX, {
-      key: pinKey,
-      confirmed: pinConfirmed,
-    });
-    episodes = capped.episodes;
-    if (capped.capped) historyIndexCapped = true;
     if (capped.earliest) {
       historyEarliestDedupKey = episodeKey(capped.earliest);
       historyEarliestConfirmed = capped.earliestKept;
     } else if (capped.capped) {
       historyEarliestConfirmed = false;
     }
-  } else {
-    episodes = rawEpisodes.slice(0, MAX_AUTO_WINDOW);
   }
   return {
     id,
@@ -1121,7 +1398,10 @@ function normalizeSub(raw: unknown): Subscription | null {
         : null,
     lastError: typeof o.lastError === "string" && o.lastError ? sanitizeReason(o.lastError) : null,
     lastSkippedNonAudio: numOr(o.lastSkippedNonAudio, 0),
-    episodeCount: episodes.length,
+    episodeCount:
+      Array.isArray(o.episodes) && o.episodes.length > 0
+        ? episodes.length
+        : Math.max(episodes.length, Math.floor(numOr(o.episodeCount, 0))),
     truncated: o.truncated === true || (historyIndexed && historyIndexCapped),
     historyIndexed,
     historyIndexStatus:
@@ -1149,62 +1429,591 @@ function normalizeSub(raw: unknown): Subscription | null {
       typeof o.starredAt === "number" && Number.isFinite(o.starredAt) && o.starredAt > 0
         ? o.starredAt
         : null,
+    retainMerged: o.retainMerged === true,
     episodes,
   };
 }
 
-export async function loadSubscriptions(): Promise<Subscription[]> {
-  try {
-    const raw = await songloft.storage.get(SUBS_KEY);
-    const data = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(data)) return [];
-    return data.map(normalizeSub).filter((x): x is Subscription => !!x);
-  } catch {
+/**
+ * Read the subscriptions blob while the caller already holds SUBS_KEY's lock.
+ *
+ * The host persists regular storage values with a non-atomic WriteFile. Never
+ * turn a failed/partial read into an empty list here: writers would then save
+ * only their own change and silently wipe every other subscription. A missing
+ * key is the only legitimate empty state.
+ *
+ * Layout v2 keeps channel metadata in SUBS_KEY and episodes in sub_episodes_<id>.
+ * Until subscriptions_layout.state === "ready", callers keep using the legacy
+ * embedded-episodes blob (or restore from subscriptions_pre_split).
+ */
+
+function invalidateEpisodesMemoryCache(id?: string): void {
+  if (id) {
+    if (episodesMemoryCache) episodesMemoryCache.delete(id);
+    if (episodesIndexMemoryCache) episodesIndexMemoryCache.delete(id);
+    return;
+  }
+  episodesMemoryCache = null;
+  episodesIndexMemoryCache = null;
+}
+
+async function storageDelete(key: string): Promise<void> {
+  const storage = songloft.storage as {
+    delete?: (key: string) => Promise<void>;
+    set: (key: string, value: unknown) => Promise<void>;
+  };
+  if (typeof storage.delete === "function") {
+    await storage.delete(key);
+    return;
+  }
+  await storage.set(key, null);
+}
+
+async function readLayoutUnlocked(): Promise<SubscriptionsLayout | null> {
+  const raw = await songloft.storage.get(SUBS_LAYOUT_KEY);
+  if (raw == null || raw === "") return null;
+  const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+  return parseSubscriptionsLayout(data);
+}
+
+async function writeLayoutUnlocked(layout: SubscriptionsLayout): Promise<void> {
+  await songloft.storage.set(SUBS_LAYOUT_KEY, layout);
+}
+
+async function readRawSubscriptionsValue(): Promise<unknown> {
+  const raw = await songloft.storage.get(SUBS_KEY);
+  if (raw == null || raw === "") return null;
+  return typeof raw === "string" ? JSON.parse(raw) : raw;
+}
+
+function normalizeSubscriptionList(data: unknown): Subscription[] {
+  if (!Array.isArray(data)) throw new Error("订阅数据格式异常（期望数组）");
+  return data.map(normalizeSub).filter((x): x is Subscription => !!x);
+}
+
+async function readEpisodesFromKeyUnlocked(id: string): Promise<EpisodeSummary[]> {
+  if (episodesMemoryCache?.has(id)) {
+    return episodesMemoryCache.get(id) || [];
+  }
+  const raw = await songloft.storage.get(subEpisodesKey(id));
+  if (raw == null || raw === "") {
+    if (episodesMemoryCache) episodesMemoryCache.set(id, []);
     return [];
   }
+  const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!Array.isArray(data)) throw new Error(`剧集数据格式异常（${id}）`);
+  const pin = { key: null as string | null, confirmed: false };
+  const capped = applyHistorySafetyCap(
+    data.map(normalizeEpisode).filter(Boolean) as EpisodeSummary[],
+    MAX_HISTORY_INDEX,
+    pin
+  );
+  if (episodesMemoryCache) episodesMemoryCache.set(id, capped.episodes);
+  return capped.episodes;
+}
+
+async function writeEpisodesVerifiedUnlocked(
+  id: string,
+  episodes: EpisodeSummary[]
+): Promise<void> {
+  const key = subEpisodesKey(id);
+  const list = Array.isArray(episodes) ? episodes : [];
+  await songloft.storage.set(key, list);
+  const raw = await songloft.storage.get(key);
+  const data = typeof raw === "string" ? JSON.parse(raw as string) : raw;
+  if (!Array.isArray(data)) throw new Error(`剧集写入校验失败（${id}）`);
+  if (data.length !== list.length) {
+    throw new Error(`剧集写入校验失败（${id}）：数量 ${data.length} != ${list.length}`);
+  }
+  invalidateEpisodesMemoryCache(id);
+  if (episodesMemoryCache) episodesMemoryCache.set(id, list);
+}
+
+async function deleteEpisodesKeyUnlocked(id: string): Promise<void> {
+  await storageDelete(subEpisodesKey(id));
+  invalidateEpisodesMemoryCache(id);
+}
+
+function attachEpisodes(meta: Subscription, episodes: EpisodeSummary[]): Subscription {
+  return {
+    ...meta,
+    episodes,
+    episodeCount: episodes.length > 0 ? episodes.length : meta.episodeCount,
+  };
+}
+
+/**
+ * Migrate legacy embedded-episode subscriptions into per-channel keys.
+ * Caller must hold SUBS_KEY. Failures leave state !== ready.
+ */
+async function ensureSubscriptionsLayoutUnlocked(): Promise<"legacy" | "ready"> {
+  const existing = await readLayoutUnlocked();
+  if (isSubscriptionsLayoutReady(existing)) return "ready";
+
+  await writeLayoutUnlocked({ version: 2, state: "migrating" });
+
+  let rawBlob: unknown = null;
+  try {
+    rawBlob = await readRawSubscriptionsValue();
+  } catch (e) {
+    // Parse failure: do not write an empty list; stay migrating.
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+
+  // Partial migration: metas already stripped but not marked ready → restore.
+  if (
+    rawBlob != null &&
+    Array.isArray(rawBlob) &&
+    !subscriptionsBlobHasEmbeddedEpisodes(rawBlob)
+  ) {
+    const preRaw = await songloft.storage.get(SUBS_PRE_SPLIT_KEY);
+    if (preRaw != null && preRaw !== "") {
+      const preData = typeof preRaw === "string" ? JSON.parse(preRaw as string) : preRaw;
+      if (!Array.isArray(preData)) {
+        throw new Error("subscriptions_pre_split 格式异常，无法恢复迁移");
+      }
+      await songloft.storage.set(SUBS_KEY, preData);
+      rawBlob = preData;
+    } else if (rawBlob.length === 0) {
+      // Empty install: nothing to split.
+      await writeLayoutUnlocked({ version: 2, state: "ready" });
+      invalidateEpisodesMemoryCache();
+      return "ready";
+    } else {
+      // Stripped metas without backup — refuse to invent empty episode lists.
+      const anyCount = rawBlob.some(
+        (row) =>
+          row &&
+          typeof row === "object" &&
+          Number((row as { episodeCount?: number }).episodeCount) > 0
+      );
+      if (anyCount) {
+        throw new Error("订阅已拆分但缺少 subscriptions_pre_split，拒绝继续");
+      }
+      await writeLayoutUnlocked({ version: 2, state: "ready" });
+      invalidateEpisodesMemoryCache();
+      return "ready";
+    }
+  }
+
+  if (rawBlob == null) {
+    await songloft.storage.set(SUBS_KEY, []);
+    await writeLayoutUnlocked({ version: 2, state: "ready" });
+    invalidateEpisodesMemoryCache();
+    return "ready";
+  }
+
+  if (!Array.isArray(rawBlob)) {
+    throw new Error("订阅数据格式异常（期望数组）");
+  }
+
+  const expectedCounts = countEpisodesInBlob(rawBlob);
+  // Backup full blob; verify round-trip before rewriting anything else.
+  await songloft.storage.set(SUBS_PRE_SPLIT_KEY, rawBlob);
+  {
+    const preRaw = await songloft.storage.get(SUBS_PRE_SPLIT_KEY);
+    const preData = typeof preRaw === "string" ? JSON.parse(preRaw as string) : preRaw;
+    if (!Array.isArray(preData)) throw new Error("subscriptions_pre_split 写入校验失败");
+    if (preData.length !== rawBlob.length) {
+      throw new Error("subscriptions_pre_split 写入校验失败：订阅数量不一致");
+    }
+    if (!sameEpisodeCounts(expectedCounts, countEpisodesInBlob(preData))) {
+      throw new Error("subscriptions_pre_split 写入校验失败：剧集数量不一致");
+    }
+  }
+
+  const normalized = normalizeSubscriptionList(rawBlob);
+  if (normalized.length !== rawBlob.length && rawBlob.length > 0) {
+    // Some rows failed normalizeSub; still proceed with valid ones but keep counts
+    // aligned to what we persist.
+  }
+
+  for (const sub of normalized) {
+    await writeEpisodesVerifiedUnlocked(sub.id, Array.isArray(sub.episodes) ? sub.episodes : []);
+  }
+
+  // Verify every channel episode key before stripping the blob.
+  for (const sub of normalized) {
+    const eps = await readEpisodesFromKeyUnlocked(sub.id);
+    const expect = expectedCounts.get(sub.id) ?? sub.episodes.length;
+    // expectedCounts keys may be url fallback; prefer normalized id length.
+    if (eps.length !== (Array.isArray(sub.episodes) ? sub.episodes.length : 0)) {
+      throw new Error(`剧集键校验失败（${sub.id}）`);
+    }
+    void expect;
+  }
+
+  const metas = normalized.map((sub) => subscriptionMetaForStorage(sub as unknown as Record<string, unknown>));
+  await songloft.storage.set(SUBS_KEY, metas);
+  {
+    const check = await readRawSubscriptionsValue();
+    if (!Array.isArray(check) || check.length !== metas.length) {
+      // Restore legacy blob before leaving.
+      await songloft.storage.set(SUBS_KEY, rawBlob);
+      throw new Error("订阅元数据写入校验失败，已恢复拆分前副本");
+    }
+    if (subscriptionsBlobHasEmbeddedEpisodes(check)) {
+      await songloft.storage.set(SUBS_KEY, rawBlob);
+      throw new Error("订阅元数据仍含剧集，已恢复拆分前副本");
+    }
+  }
+
+  await writeLayoutUnlocked({ version: 2, state: "ready" });
+  invalidateEpisodesMemoryCache();
+  return "ready";
+}
+
+async function readSubscriptionMetasUnlocked(): Promise<Subscription[]> {
+  const layout = await ensureSubscriptionsLayoutUnlocked();
+  const raw = await readRawSubscriptionsValue();
+  if (raw == null) return [];
+  const list = normalizeSubscriptionList(raw);
+  if (layout === "ready") {
+    // Metas must not carry embedded episodes after split.
+    return list.map((sub) => ({
+      ...sub,
+      episodes: [],
+      episodeCount: Math.max(sub.episodeCount, 0),
+    }));
+  }
+  return list;
+}
+
+async function writeSubscriptionMetasUnlocked(list: Subscription[]): Promise<Subscription[]> {
+  const metas = list.map((sub) => subscriptionMetaForStorage(sub as unknown as Record<string, unknown>));
+  await songloft.storage.set(SUBS_KEY, metas);
+  return list.map((sub) => ({
+    ...stripEpisodesLocal(sub),
+  }));
+}
+
+function stripEpisodesLocal(sub: Subscription): Subscription {
+  return {
+    ...sub,
+    episodeCount: episodeCountForMeta(sub),
+    episodes: [],
+  };
+}
+
+async function readSubscriptionsUnlocked(): Promise<Subscription[]> {
+  // Legacy name: metadata only once layout is ready (episodes loaded per channel).
+  return readSubscriptionMetasUnlocked();
+}
+
+async function writeSubscriptionsUnlocked(list: Subscription[]): Promise<Subscription[]> {
+  await ensureSubscriptionsLayoutUnlocked();
+  // Persist each channel's episodes when the caller still passes them.
+  for (const sub of list) {
+    if (Array.isArray(sub.episodes)) {
+      await writeEpisodesVerifiedUnlocked(sub.id, sub.episodes);
+    }
+  }
+  return writeSubscriptionMetasUnlocked(list);
+}
+
+/** Load channel metadata (episodes arrays empty when layout v2 is ready). */
+export async function loadSubscriptions(): Promise<Subscription[]> {
+  return withStorageLock(SUBS_KEY, readSubscriptionsUnlocked);
+}
+
+/**
+ * Load every channel with its episodes. Uses an in-memory cache between writes.
+ * For list/OPML/status prefer {@link loadSubscriptions}.
+ */
+export async function loadSubscriptionsWithEpisodes(): Promise<Subscription[]> {
+  return withStorageLock(SUBS_KEY, async () => {
+    const metas = await readSubscriptionMetasUnlocked();
+    if (!episodesMemoryCache) episodesMemoryCache = new Map();
+    const out: Subscription[] = [];
+    for (const meta of metas) {
+      const episodes = await readEpisodesFromKeyUnlocked(meta.id);
+      out.push(attachEpisodes(meta, episodes));
+    }
+    return out;
+  });
+}
+
+/** Run migration (or no-op when already ready). Safe to call from onInit. */
+export async function ensureSubscriptionsSplit(): Promise<void> {
+  await withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+  });
 }
 
 /** Load and persist-collapse duplicate feeds (www / mirror paths / same title). */
 export async function loadSubscriptionsDeduped(): Promise<Subscription[]> {
-  const list = await loadSubscriptions();
-  const { list: kept, removedIds } = dedupeSubscriptionList(list);
-  if (!removedIds.length) return kept;
-  // Persist off the request path so GET /api/subscriptions stays snappy on open.
-  void saveSubscriptions(kept).catch(() => {
-    /* best-effort collapse; next open retries */
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionMetasUnlocked();
+    // Prefer richer episode counts when choosing the keeper; attach counts only.
+    const withCounts = list;
+    const { list: kept, removedIds } = dedupeSubscriptionList(withCounts);
+    if (removedIds.length) {
+      await writeSubscriptionMetasUnlocked(kept);
+      for (const id of removedIds) {
+        await deleteEpisodesKeyUnlocked(id);
+      }
+    }
+    return kept;
   });
-  return kept;
 }
 
 export async function saveSubscriptions(list: Subscription[]): Promise<Subscription[]> {
-  await songloft.storage.set(SUBS_KEY, list);
-  return list;
+  return withStorageLock(SUBS_KEY, () => writeSubscriptionsUnlocked(list));
 }
 
 export async function getSubscription(id: string): Promise<Subscription | null> {
-  const list = await loadSubscriptions();
-  return list.find((s) => s.id === id) || null;
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionMetasUnlocked();
+    const meta = list.find((s) => s.id === id) || null;
+    if (!meta) return null;
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    return attachEpisodes(meta, episodes);
+  });
 }
 
-export async function upsertSubscription(sub: Subscription): Promise<Subscription[]> {
-  const list = await loadSubscriptions();
-  const i = list.findIndex((s) => s.id === sub.id);
-  if (i >= 0) list[i] = sub;
-  else list.push(sub);
-  return saveSubscriptions(list);
+export type UpsertSubscriptionOptions = {
+  /**
+   * When true (default), starredAt / group / skipIntroSec / skipOutroSec are
+   * taken from the locked latest meta so a background refresh cannot clobber
+   * user edits. Pass false for star/group/skip writers that intentionally
+   * change those fields.
+   */
+  preserveUserFields?: boolean;
+  /** Keep the locked latest star even when preserveUserFields is false. */
+  preserveStar?: boolean;
+  /** Keep the locked latest group even when preserveUserFields is false. */
+  preserveGroup?: boolean;
+  /** Keep the locked latest skip settings even when preserveUserFields is false. */
+  preserveSkip?: boolean;
+  /**
+   * This write does not own the episode list. Keep the episodes stored now,
+   * instead of writing back a snapshot read before the lock.
+   */
+  keepStoredEpisodes?: boolean;
+  /**
+   * Episodes read before this write was computed. If the stored list changed
+   * since then, carry later songId values and episodes added after the snapshot.
+   */
+  episodeSnapshot?: EpisodeSummary[];
+  /** Apply only this episode's songId onto the locked latest episode list. */
+  songIdPatch?: {
+    guid?: string;
+    dedupKey?: string;
+    songId: number;
+    nextDedupKey?: string;
+  };
+};
+
+function indexEpisodesByAlias(list: EpisodeSummary[]): Map<string, EpisodeSummary> {
+  const map = new Map<string, EpisodeSummary>();
+  for (const ep of list) {
+    for (const key of episodeAliasKeys(ep)) {
+      if (!map.has(key)) map.set(key, ep);
+    }
+  }
+  return map;
+}
+
+function findEpisodeByAlias(
+  index: Map<string, EpisodeSummary>,
+  ep: EpisodeSummary
+): EpisodeSummary | undefined {
+  for (const key of episodeAliasKeys(ep)) {
+    const hit = index.get(key);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function carrySongIdsFromLatest(
+  latest: EpisodeSummary[],
+  written: EpisodeSummary[]
+): EpisodeSummary[] {
+  const index = indexEpisodesByAlias(latest);
+  return written.map((ep) => {
+    const prev = findEpisodeByAlias(index, ep);
+    if (!prev) return ep;
+    if (typeof ep.songId === "number" && Number.isFinite(ep.songId)) return ep;
+    if (typeof prev.songId === "number" && Number.isFinite(prev.songId)) {
+      return { ...ep, songId: prev.songId };
+    }
+    return ep;
+  });
+}
+
+function rebaseWrittenEpisodes(
+  snapshot: EpisodeSummary[],
+  latest: EpisodeSummary[],
+  written: EpisodeSummary[]
+): EpisodeSummary[] {
+  const carried = carrySongIdsFromLatest(latest, written);
+  const snapshotIndex = indexEpisodesByAlias(snapshot);
+  const carriedIndex = indexEpisodesByAlias(carried);
+  const extras = latest.filter(
+    (ep) => !findEpisodeByAlias(snapshotIndex, ep) && !findEpisodeByAlias(carriedIndex, ep)
+  );
+  if (!extras.length) return carried;
+  return carried.concat(extras).sort((a, b) => {
+    const am = typeof a.pubDateMs === "number" ? a.pubDateMs : 0;
+    const bm = typeof b.pubDateMs === "number" ? b.pubDateMs : 0;
+    return bm - am;
+  });
+}
+
+export async function upsertSubscription(
+  sub: Subscription,
+  opts: UpsertSubscriptionOptions = {}
+): Promise<Subscription[]> {
+  const preserveUserFields = opts.preserveUserFields !== false;
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const i = list.findIndex((s) => s.id === sub.id);
+    const current = i >= 0 ? list[i] : null;
+    const latestEpisodes = current ? await readEpisodesFromKeyUnlocked(sub.id) : [];
+    let episodes = Array.isArray(sub.episodes) ? sub.episodes : latestEpisodes;
+    if (opts.keepStoredEpisodes && current) {
+      episodes = latestEpisodes;
+    } else if (opts.songIdPatch && current) {
+      const patch = opts.songIdPatch;
+      episodes = latestEpisodes.map((row) => {
+        const guidHit = !!patch.guid && row.guid === patch.guid;
+        const dedupHit = !!patch.dedupKey && row.dedupKey === patch.dedupKey;
+        if (!guidHit && !dedupHit) return row;
+        return {
+          ...row,
+          songId: patch.songId,
+          dedupKey: patch.nextDedupKey || row.dedupKey,
+        };
+      });
+    } else if (opts.episodeSnapshot && current) {
+      episodes = rebaseWrittenEpisodes(opts.episodeSnapshot, latestEpisodes, episodes);
+    }
+
+    let next: Subscription = {
+      ...sub,
+      episodes,
+      episodeCount: episodes.length,
+    };
+    if (current) {
+      const keepStar = opts.preserveStar ?? preserveUserFields;
+      const keepGroup = opts.preserveGroup ?? preserveUserFields;
+      const keepSkip = opts.preserveSkip ?? preserveUserFields;
+      next = {
+        ...next,
+        starredAt: keepStar ? current.starredAt : next.starredAt,
+        group: keepGroup ? current.group : next.group,
+        skipIntroSec: keepSkip ? current.skipIntroSec : next.skipIntroSec,
+        skipOutroSec: keepSkip ? current.skipOutroSec : next.skipOutroSec,
+      };
+    }
+
+    await writeEpisodesVerifiedUnlocked(next.id, next.episodes);
+    const meta = stripEpisodesLocal(next);
+    if (i >= 0) list[i] = meta;
+    else list.push(meta);
+    await writeSubscriptionMetasUnlocked(list);
+    return list;
+  });
+}
+
+/**
+ * Replace a subscription while keeping its custom-order slot. Used when a URL
+ * change remints the feed id: the rebuilt channel must not jump to the end.
+ */
+export async function replaceSubscription(
+  oldId: string,
+  sub: Subscription
+): Promise<Subscription[]> {
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const sameIdIndex = list.findIndex((s) => s.id === sub.id && s.id !== oldId);
+    if (sameIdIndex >= 0) {
+      const dupId = list[sameIdIndex].id;
+      list.splice(sameIdIndex, 1);
+      await deleteEpisodesKeyUnlocked(dupId);
+    }
+
+    const episodes = Array.isArray(sub.episodes) ? sub.episodes : [];
+    const meta = stripEpisodesLocal({ ...sub, episodes, episodeCount: episodes.length });
+
+    const oldIndex = list.findIndex((s) => s.id === oldId);
+    if (oldIndex >= 0) list[oldIndex] = meta;
+    else {
+      const i = list.findIndex((s) => s.id === sub.id);
+      if (i >= 0) list[i] = meta;
+      else list.push(meta);
+    }
+
+    await writeEpisodesVerifiedUnlocked(sub.id, episodes);
+    // Write the new metadata first: if that fails, the table still points at
+    // oldId, whose episode key must still exist.
+    await writeSubscriptionMetasUnlocked(list);
+    if (oldId && oldId !== sub.id) {
+      await deleteEpisodesKeyUnlocked(oldId);
+    }
+    return list;
+  });
+}
+
+/**
+ * Apply a display order to the ids that were dragged, writing each id into the
+ * original slot of the affected group. Untouched rows (other groups) keep both
+ * position and relative order.
+ */
+export async function reorderSubscriptions(ids: string[]): Promise<Subscription[]> {
+  const wanted = (Array.isArray(ids) ? ids : [])
+    .map((x) => String(x == null ? "" : x).trim())
+    .filter(Boolean);
+  return withStorageLock(SUBS_KEY, async () => {
+    const list = await readSubscriptionMetasUnlocked();
+    if (!wanted.length) return list;
+    const wantedSet = new Set(wanted);
+    const slots: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      if (wantedSet.has(list[i].id)) slots.push(i);
+    }
+    if (!slots.length) return list;
+    const byId = new Map(list.map((s) => [s.id, s]));
+    const seen = new Set<string>();
+    const ordered: Subscription[] = [];
+    for (const id of wanted) {
+      const sub = byId.get(id);
+      if (!sub || seen.has(id)) continue;
+      seen.add(id);
+      ordered.push(sub);
+    }
+    // Any dragged id missing from the request keeps its old slot; append unknown
+    // requested ids is impossible (all came from the same list).
+    for (const idx of slots) {
+      if (!seen.has(list[idx].id)) ordered.push(list[idx]);
+    }
+    const next = list.slice();
+    slots.forEach((slot, i) => {
+      if (ordered[i]) next[slot] = ordered[i];
+    });
+    return writeSubscriptionMetasUnlocked(next);
+  });
 }
 
 export async function removeSubscription(id: string): Promise<{
   removed: Subscription | null;
   list: Subscription[];
 }> {
-  const list = await loadSubscriptions();
-  const i = list.findIndex((s) => s.id === id);
-  if (i < 0) return { removed: null, list };
-  const removed = list[i];
-  list.splice(i, 1);
-  await saveSubscriptions(list);
-  return { removed, list };
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const i = list.findIndex((s) => s.id === id);
+    if (i < 0) return { removed: null, list };
+    const removedMeta = list[i];
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    const removed = attachEpisodes(removedMeta, episodes);
+    list.splice(i, 1);
+    await writeSubscriptionMetasUnlocked(list);
+    await deleteEpisodesKeyUnlocked(id);
+    return { removed, list };
+  });
 }
 
 export async function removeSubscriptions(ids: string[]): Promise<{
@@ -1212,17 +2021,25 @@ export async function removeSubscriptions(ids: string[]): Promise<{
   list: Subscription[];
 }> {
   const idSet = new Set((ids || []).map((x) => String(x || "").trim()).filter(Boolean));
-  const list = await loadSubscriptions();
-  if (!idSet.size) return { removed: [], list };
-  const removed: Subscription[] = [];
-  const next: Subscription[] = [];
-  for (const sub of list) {
-    if (idSet.has(sub.id)) removed.push(sub);
-    else next.push(sub);
-  }
-  if (!removed.length) return { removed: [], list };
-  await saveSubscriptions(next);
-  return { removed, list: next };
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    if (!idSet.size) return { removed: [], list };
+    const removed: Subscription[] = [];
+    const next: Subscription[] = [];
+    for (const sub of list) {
+      if (idSet.has(sub.id)) {
+        const episodes = await readEpisodesFromKeyUnlocked(sub.id);
+        removed.push(attachEpisodes(sub, episodes));
+      } else next.push(sub);
+    }
+    if (!removed.length) return { removed: [], list };
+    await writeSubscriptionMetasUnlocked(next);
+    for (const sub of removed) {
+      await deleteEpisodesKeyUnlocked(sub.id);
+    }
+    return { removed, list: next };
+  });
 }
 
 export function findByUrl(list: Subscription[], url: string): Subscription | null {
@@ -1242,16 +2059,20 @@ export async function setSubscriptionStar(
   id: string,
   starred: boolean
 ): Promise<{ ok: true; subscription: Subscription } | { ok: false; reason: string }> {
-  const list = await loadSubscriptions();
-  const sub = list.find((s) => s.id === id);
-  if (!sub) return { ok: false, reason: "订阅不存在" };
-  if (starred === true) {
-    if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) sub.starredAt = Date.now();
-  } else {
-    sub.starredAt = null;
-  }
-  await saveSubscriptions(list);
-  return { ok: true, subscription: sub };
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const sub = list.find((s) => s.id === id);
+    if (!sub) return { ok: false, reason: "订阅不存在" };
+    if (starred === true) {
+      if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) sub.starredAt = Date.now();
+    } else {
+      sub.starredAt = null;
+    }
+    await writeSubscriptionMetasUnlocked(list);
+    const episodes = await readEpisodesFromKeyUnlocked(id);
+    return { ok: true, subscription: attachEpisodes(sub, episodes) };
+  });
 }
 
 /**
@@ -1269,23 +2090,26 @@ export async function setSubscriptionsStar(
     (Array.isArray(ids) ? ids : []).map((x) => String(x ?? "").trim()).filter(Boolean)
   );
   if (!idSet.size) return { ok: false, reason: "需要 ids" };
-  const list = await loadSubscriptions();
-  const now = Date.now();
-  let updated = 0;
-  for (const sub of list) {
-    if (!idSet.has(sub.id)) continue;
-    if (starred === true) {
-      if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) {
-        sub.starredAt = now;
+  return withStorageLock(SUBS_KEY, async () => {
+    await ensureSubscriptionsLayoutUnlocked();
+    const list = await readSubscriptionMetasUnlocked();
+    const now = Date.now();
+    let updated = 0;
+    for (const sub of list) {
+      if (!idSet.has(sub.id)) continue;
+      if (starred === true) {
+        if (!(typeof sub.starredAt === "number" && sub.starredAt > 0)) {
+          sub.starredAt = now;
+          updated += 1;
+        }
+      } else if (sub.starredAt != null) {
+        sub.starredAt = null;
         updated += 1;
       }
-    } else if (sub.starredAt != null) {
-      sub.starredAt = null;
-      updated += 1;
     }
-  }
-  if (updated > 0) await saveSubscriptions(list);
-  return { ok: true, updated };
+    if (updated > 0) await writeSubscriptionMetasUnlocked(list);
+    return { ok: true, updated };
+  });
 }
 
 export async function loadSettings(): Promise<PluginSettings> {
@@ -1317,12 +2141,15 @@ export async function loadSettings(): Promise<PluginSettings> {
       // Absent (older installs) keeps the speaker relay on.
       speakerResumeFromProgress: data.speakerResumeFromProgress !== false,
       subsLayout: normalizeSubsLayout(data.subsLayout, DEFAULT_SETTINGS.subsLayout),
+      subsSort: normalizeSubsSort(data.subsSort, DEFAULT_SETTINGS.subsSort),
       // Migrate the short-lived listDividers field without losing a user's choice.
       listCardBorders:
         typeof data.listCardBorders === "boolean"
           ? data.listCardBorders === true
           : data.listDividers === true,
       showChapters: data.showChapters !== false,
+      // Absent (older installs) keeps the subscription badges visible.
+      showBadges: data.showBadges !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -1359,12 +2186,18 @@ export async function saveSettings(partial: Partial<PluginSettings>): Promise<Pl
       partial.subsLayout !== undefined
         ? normalizeSubsLayout(partial.subsLayout, cur.subsLayout)
         : cur.subsLayout,
+    subsSort:
+      partial.subsSort !== undefined
+        ? normalizeSubsSort(partial.subsSort, cur.subsSort)
+        : cur.subsSort,
     listCardBorders:
       partial.listCardBorders !== undefined
         ? partial.listCardBorders === true
         : cur.listCardBorders,
     showChapters:
       partial.showChapters !== undefined ? partial.showChapters === true : cur.showChapters,
+    showBadges:
+      partial.showBadges !== undefined ? partial.showBadges === true : cur.showBadges,
   };
   await songloft.storage.set(SETTINGS_KEY, next);
   return next;
@@ -1579,42 +2412,40 @@ export async function upsertProgress(
       }
     }
 
-    // A metadata-only write must not clear an existing completed flag. latest/seek
-    // change completion only when a position or explicit completed flag is supplied;
-    // legacy max keeps its previous sticky behavior.
+    // A metadata-only write must not clear an existing completed flag. Completion
+    // (natural or manual) is sticky until the playhead genuinely returns to the
+    // intro; mid-track position writes keep it.
     const metadataOnly =
       mode !== "max" &&
       partial.positionSec === undefined &&
       partial.completed === undefined &&
       partial.manualCompleted === undefined &&
       partial.manualUncompleted === undefined;
+    const atIntro =
+      partial.positionSec !== undefined && positionSec <= RESUME_MIN_SEC;
+    const explicitHeadSeek =
+      mode === "seek" && partial.completed !== true && atIntro;
+    const rewindToHead =
+      partial.completed !== true &&
+      partial.positionSec !== undefined &&
+      atIntro;
+    const clearCompletedAtIntro =
+      partial.completed !== true &&
+      (cur?.completed === true || cur?.manualCompleted === true) &&
+      (explicitHeadSeek || rewindToHead);
     let completedFlag = cur?.completed === true;
     if (partial.completed === true) {
       completedFlag = true;
-    } else if (
-      mode !== "max" &&
-      (partial.positionSec !== undefined || partial.completed === false)
-    ) {
+    } else if (clearCompletedAtIntro) {
       completedFlag = false;
     }
 
     // The explicit user mark is independent from the sticky `completed` flag.
-    // P2: ordinary forward ticks keep it; only an explicit head-seek or a real
-    // rewind from >= RESUME_MIN_SEC down to the head clears it.
-    const explicitHeadSeek =
-      mode === "seek" &&
-      partial.completed !== true &&
-      partial.positionSec !== undefined &&
-      positionSec < RESUME_MIN_SEC;
-    const rewindToHead =
-      partial.completed !== true &&
-      partial.positionSec !== undefined &&
-      prevPositionSec >= RESUME_MIN_SEC &&
-      positionSec < RESUME_MIN_SEC;
+    // A genuine return to the intro clears both; ordinary mid-track writes don't.
     let manualCompleted = cur?.manualCompleted === true;
     if (partial.manualCompleted !== undefined) {
       manualCompleted = partial.manualCompleted === true;
-    } else if (explicitHeadSeek || rewindToHead) {
+    } else if (clearCompletedAtIntro) {
       manualCompleted = false;
     }
 

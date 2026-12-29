@@ -87,8 +87,8 @@ describe("add subscription cancel/close", () => {
     const src = fs.readFileSync(path.join(process.cwd(), "ui/views/subs.js"), "utf8");
     const html = fs.readFileSync(path.join(process.cwd(), "static/index.html"), "utf8");
     expect(html).toMatch(/id="btnCancelAddSub"/);
-    expect(html).toMatch(/id="btnCloseAddSub"[^>]*title="取消"/);
-    expect(html).toMatch(/aria-label="取消"/);
+    expect(html).toMatch(/id="btnCloseAddSub"[^>]*title="关闭" aria-label="关闭"/);
+    expect(html).toMatch(/id="btnCloseAddSub"[^>]*aria-label="关闭"/);
     expect(src).toMatch(/btnCancelAddSub/);
     expect(src).toMatch(/btnCloseAddSub/);
     expect(src).toMatch(/btnOpmlCancel/);

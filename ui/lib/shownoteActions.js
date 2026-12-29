@@ -91,7 +91,7 @@ export function shownoteFootActions(ep, opts = {}) {
     {
       key: "favorite",
       label: favorited ? "取消收藏" : "收藏",
-      shortLabel: favorited ? "已收藏" : "收藏",
+      shortLabel: favorited ? "取消收藏" : "收藏",
       ariaLabel: favorited ? "取消收藏" : "收藏",
       title: favorited ? "取消收藏" : "收藏",
       ariaPressed: favorited,

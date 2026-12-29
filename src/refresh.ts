@@ -20,27 +20,24 @@ import {
 } from "./rss";
 import {
   appendLog,
-  clampMaxEpisodes,
   clampSkipSec,
   defaultHistoryIndexFields,
   episodeIdentityKey,
   findByUrl,
   getSubscription,
-  loadSettings,
   loadSubscriptions,
-  MAX_AUTO_WINDOW,
   MAX_HISTORY_INDEX,
   normalizeGroupName,
   removeSubscription,
   removeSubscriptions,
   sanitizeReason,
   upsertSubscription,
+  replaceSubscription,
+  reorderSubscriptions as reorderSubscriptionsStore,
   type EpisodeSummary,
   type Subscription,
 } from "./store";
 import { refreshScheduler } from "./schedule";
-
-const historyIndexLocks = new Set<string>();
 
 /* ---------- refresh jobs: full coalesce + per-channel + mutation queue ---------- */
 
@@ -123,7 +120,6 @@ export function getRefreshJobSnapshot(): {
 }
 
 export function __resetHistoryIndexLocksForTests(): void {
-  historyIndexLocks.clear();
   fullJob = null;
   oneJobs.clear();
   oneArmIds.clear();
@@ -327,23 +323,15 @@ async function withProbedDurations(
   });
 }
 
-function refreshIndexNote(
-  historyIndexed: boolean,
-  merged: {
-    truncated: boolean;
-    capped?: boolean;
-    retainedRange?: Parameters<typeof retainedRangeText>[0];
-  },
-  maxEpisodes: number
-): string {
-  if (historyIndexed) {
-    const range = retainedRangeText(merged.retainedRange);
-    if (merged.capped) {
-      return range ? `（深索引已封顶${range}）` : "（深索引已达上限）";
-    }
-    return range || "";
+function refreshIndexNote(merged: {
+  capped?: boolean;
+  retainedRange?: Parameters<typeof retainedRangeText>[0];
+}): string {
+  const range = retainedRangeText(merged.retainedRange);
+  if (merged.capped) {
+    return range ? `（已达本地上限 ${MAX_HISTORY_INDEX} 集${range}）` : `（已达本地上限 ${MAX_HISTORY_INDEX} 集）`;
   }
-  return merged.truncated ? `（已达索引上限，仅保留最近 ${maxEpisodes} 集）` : "";
+  return "";
 }
 
 export async function validateFeedUrl(
@@ -401,7 +389,7 @@ export async function ensureChannelDescription(
       description: description || sub.description || null,
       updatedAt: now,
     };
-    await upsertSubscription(next);
+    await upsertSubscription(next, { keepStoredEpisodes: true });
     return next;
   });
 }
@@ -529,20 +517,27 @@ export async function refreshSubscription(
   deps: RefreshDeps = {}
 ): Promise<RefreshResult> {
   const now = (deps.now || Date.now)();
-  const settings = await loadSettings();
-  // Same clamp as settings storage: auto window can never exceed MAX_AUTO_WINDOW.
-  const maxEpisodes = clampMaxEpisodes(deps.maxEpisodes ?? settings.maxEpisodes);
   const sub = await getSubscription(subId);
   if (!sub) return { ok: false, reason: "订阅不存在" };
+
+  // Channels stored before the keep-previous rule have no retainMerged mark.
+  // Their next refresh asks for the full feed (no If-None-Match /
+  // If-Modified-Since) so old episodes still in the source come back even when
+  // the source would otherwise answer 304. Other channels refresh as before.
+  const needsFullFeed = sub.retainMerged !== true;
 
   // fetchRss deadline settles this await (success or timeout). Per-channel
   // oneJobs / full-job slots MUST be released in the caller's finally when this
   // returns — even though the host HTTP may still occupy a connection.
   const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, {
     ...rssFetchOpts(deps),
-    etag: sub.rssEtag,
-    lastModified: sub.rssLastModified,
-    lastSuccessAt: sub.lastSuccessAt,
+    ...(needsFullFeed
+      ? {}
+      : {
+          etag: sub.rssEtag,
+          lastModified: sub.rssLastModified,
+          lastSuccessAt: sub.lastSuccessAt,
+        }),
   });
   if (!parsed.ok) {
     const next: Subscription = {
@@ -550,7 +545,7 @@ export async function refreshSubscription(
       updatedAt: now,
       lastError: sanitizeReason(parsed.reason),
     };
-    await upsertSubscription(next);
+    await upsertSubscription(next, { keepStoredEpisodes: true });
     await appendLog("error", `刷新失败 ${sub.title}: ${parsed.reason}`);
     return { ok: false, reason: parsed.reason, subscription: next };
   }
@@ -570,7 +565,12 @@ export async function refreshSubscription(
       rssEtag: parsed.etag || sub.rssEtag || null,
       rssLastModified: parsed.lastModified || sub.rssLastModified || null,
     };
-    await upsertSubscription(next);
+    await upsertSubscription(
+      next,
+      backfilled
+        ? { episodeSnapshot: sub.episodes }
+        : { keepStoredEpisodes: true }
+    );
     await appendLog(
       "info",
       backfilled
@@ -588,11 +588,12 @@ export async function refreshSubscription(
 
   const channel = parsed.channel;
   const incoming = toSummaries(sub.id, sub.url, channel.episodes);
+  // Merge: new episodes are added, known ones updated, and previously stored
+  // episodes stay even when they fell out of the newest batch or left the feed.
   const merged = mergeEpisodeIndex(sub.episodes, incoming, {
-    mode: "window",
-    windowSize: maxEpisodes,
-    cap: sub.historyIndexed ? MAX_HISTORY_INDEX : MAX_AUTO_WINDOW,
-    keepPrevious: !!sub.historyIndexed,
+    mode: "history",
+    cap: MAX_HISTORY_INDEX,
+    keepPrevious: true,
     pinnedEarliestKey: sub.historyEarliestDedupKey,
     pinnedEarliestConfirmed: sub.historyEarliestConfirmed,
   });
@@ -618,20 +619,20 @@ export async function refreshSubscription(
     historyIndexStatus: sub.historyIndexStatus || "idle",
     historyIndexError: sub.historyIndexError || null,
     historyIndexAt: sub.historyIndexAt || null,
-    historyIndexCapped: sub.historyIndexed ? merged.capped : false,
-    historyEarliestDedupKey: sub.historyIndexed
-      ? merged.earliestDedupKey || sub.historyEarliestDedupKey
-      : sub.historyEarliestDedupKey,
-    historyEarliestConfirmed: sub.historyIndexed
+    historyIndexCapped: merged.capped,
+    historyEarliestDedupKey: merged.earliestDedupKey || sub.historyEarliestDedupKey,
+    historyEarliestConfirmed: merged.earliestDedupKey
       ? merged.earliestConfirmed
       : sub.historyEarliestConfirmed,
+    // Full body merged under the keep-previous rule: conditional refresh is fine again.
+    retainMerged: true,
     episodes,
   };
-  await upsertSubscription(next);
+  await upsertSubscription(next, { episodeSnapshot: sub.episodes });
   await appendLog(
     "info",
     `已刷新「${channel.title}」：${episodes.length} 集` +
-      refreshIndexNote(sub.historyIndexed, merged, maxEpisodes) +
+      refreshIndexNote(merged) +
       (channel.skippedNonAudio ? `；跳过非音频 ${channel.skippedNonAudio}` : "")
   );
   return {
@@ -640,151 +641,6 @@ export async function refreshSubscription(
     skippedNonAudio: channel.skippedNonAudio,
     truncated: merged.truncated,
   };
-}
-
-export async function indexSubscriptionHistory(
-  id: string,
-  deps: RefreshDeps = {}
-): Promise<
-  | {
-      ok: true;
-      subscription: Subscription;
-      indexedCount: number;
-      feedAvailableCount: number;
-      truncated: boolean;
-      capped: boolean;
-      sourceLimited: boolean;
-      skippedNonAudio: number;
-      earliestConfirmed: boolean;
-      cap: number;
-    }
-  | {
-      ok: false;
-      reason: string;
-      alreadyRunning?: boolean;
-      subscription?: Subscription;
-    }
-> {
-  if (!id) return { ok: false, reason: "订阅不存在" };
-  if (historyIndexLocks.has(id)) {
-    const existing = await getSubscription(id);
-    return {
-      ok: false,
-      reason: "already_running",
-      alreadyRunning: true,
-      subscription: existing,
-    };
-  }
-
-  historyIndexLocks.add(id);
-  try {
-    const sub = await getSubscription(id);
-    if (!sub) return { ok: false, reason: "订阅不存在" };
-
-    const now0 = (deps.now || Date.now)();
-    const running: Subscription = {
-      ...sub,
-      historyIndexStatus: "running",
-      historyIndexError: null,
-      historyIndexAt: now0,
-      updatedAt: now0,
-    };
-    await upsertSubscription(running);
-
-    const parsed = await fetchRss(sub.url, deps.fetchImpl || fetch, rssFetchOpts(deps));
-    if (!parsed.ok) {
-      const failed: Subscription = {
-        ...running,
-        historyIndexStatus: "error",
-        historyIndexError: sanitizeReason(parsed.reason),
-        updatedAt: (deps.now || Date.now)(),
-      };
-      await upsertSubscription(failed);
-      await appendLog("error", `深索引失败「${sub.title}」: ${parsed.reason}`);
-      return { ok: false, reason: parsed.reason, subscription: failed };
-    }
-    if (parsed.notModified || !parsed.channel) {
-      const next: Subscription = {
-        ...running,
-        historyIndexStatus: "success",
-        historyIndexError: null,
-        historyIndexAt: (deps.now || Date.now)(),
-        updatedAt: (deps.now || Date.now)(),
-      };
-      await upsertSubscription(next);
-      return {
-        ok: true,
-        subscription: next,
-        indexedCount: next.episodes.length,
-        feedAvailableCount: next.feedEpisodeCount || next.episodes.length,
-        truncated: !!next.truncated,
-        capped: !!next.historyIndexCapped,
-        sourceLimited: false,
-        skippedNonAudio: next.lastSkippedNonAudio || 0,
-        earliestConfirmed: !!next.historyEarliestConfirmed,
-        cap: MAX_HISTORY_INDEX,
-      };
-    }
-
-    const channel = parsed.channel;
-    const incoming = toSummaries(sub.id, sub.url, channel.episodes);
-    const merged = mergeEpisodeIndex(sub.episodes, incoming, {
-      mode: "history",
-      windowSize: MAX_HISTORY_INDEX,
-      cap: MAX_HISTORY_INDEX,
-      keepPrevious: true,
-      pinnedEarliestKey: sub.historyEarliestDedupKey,
-      pinnedEarliestConfirmed: sub.historyEarliestConfirmed,
-    });
-    const episodes = await withProbedDurations(merged.episodes, sub.episodes, deps);
-
-    const now = (deps.now || Date.now)();
-    const next: Subscription = {
-      ...defaultHistoryIndexFields(),
-      ...sub,
-      title: channel.title,
-      author: channel.author,
-      description: channel.description || null,
-      coverUrl: channel.coverUrl,
-      updatedAt: now,
-      lastSuccessAt: now,
-      lastError: null,
-      lastSkippedNonAudio: channel.skippedNonAudio,
-      episodeCount: episodes.length,
-      truncated: merged.truncated,
-      feedEpisodeCount: merged.feedCount,
-      historyIndexed: true,
-      historyIndexStatus: "success",
-      historyIndexError: null,
-      historyIndexAt: now,
-      historyIndexCapped: merged.capped,
-      historyEarliestDedupKey: merged.earliestDedupKey || sub.historyEarliestDedupKey,
-      historyEarliestConfirmed: merged.earliestConfirmed,
-      episodes,
-    };
-    await upsertSubscription(next);
-    await appendLog(
-      "info",
-      `深索引「${channel.title}」：${episodes.length} 集` +
-        refreshIndexNote(true, merged, MAX_HISTORY_INDEX) +
-        (channel.skippedNonAudio ? `；跳过非音频 ${channel.skippedNonAudio}` : "")
-    );
-
-    return {
-      ok: true,
-      subscription: next,
-      indexedCount: episodes.length,
-      feedAvailableCount: merged.feedCount,
-      truncated: merged.truncated,
-      capped: merged.capped,
-      sourceLimited: !merged.capped,
-      skippedNonAudio: channel.skippedNonAudio,
-      earliestConfirmed: merged.earliestConfirmed,
-      cap: MAX_HISTORY_INDEX,
-    };
-  } finally {
-    historyIndexLocks.delete(id);
-  }
 }
 
 async function addSubscriptionUnlocked(
@@ -892,7 +748,6 @@ async function updateSubscriptionUrlUnlocked(
   const newId = feedIdFromUrl(url);
   const now = (deps.now || Date.now)();
   if (newId !== sub.id) {
-    await removeSubscription(sub.id);
     const migrated: Subscription = {
       ...sub,
       id: newId,
@@ -906,8 +761,15 @@ async function updateSubscriptionUrlUnlocked(
       episodes: [],
       episodeCount: 0,
       ...defaultHistoryIndexFields(),
+      // The list was emptied and the source changed: drop the old source's
+      // validators and the keep-previous mark, so the next refresh fetches the
+      // full feed instead of accepting a 304 and leaving the list empty.
+      retainMerged: false,
+      rssEtag: null,
+      rssLastModified: null,
+      lastSuccessAt: null,
     };
-    await upsertSubscription(migrated);
+    await replaceSubscription(sub.id, migrated);
     await appendLog("info", `已改订阅 URL「${sub.title}」→「${migrated.title}」`);
     return refreshSubscription(newId, deps);
   }
@@ -922,7 +784,7 @@ async function updateSubscriptionUrlUnlocked(
     updatedAt: now,
     lastError: null,
   };
-  await upsertSubscription(patched);
+  await upsertSubscription(patched, { keepStoredEpisodes: true });
   return refreshSubscription(id, deps);
 }
 
@@ -953,7 +815,12 @@ async function updateSubscriptionSkipUnlocked(
       patch.skipOutroSec !== undefined ? clampSkipSec(patch.skipOutroSec, 0) : sub.skipOutroSec,
     updatedAt: Date.now(),
   };
-  await upsertSubscription(next);
+  await upsertSubscription(next, {
+    preserveUserFields: false,
+    preserveStar: true,
+    preserveGroup: true,
+    keepStoredEpisodes: true,
+  });
   await appendLog(
     "info",
     `已更新「${next.title}」跳过头尾：片头 ${next.skipIntroSec}s / 片尾 ${next.skipOutroSec}s`
@@ -983,7 +850,12 @@ export async function updateSubscriptionGroup(
       group: nextGroup,
       updatedAt: Date.now(),
     };
-    await upsertSubscription(next);
+    await upsertSubscription(next, {
+      preserveUserFields: false,
+      preserveStar: true,
+      preserveSkip: true,
+      keepStoredEpisodes: true,
+    });
     await appendLog(
       "info",
       nextGroup
@@ -991,6 +863,17 @@ export async function updateSubscriptionGroup(
         : `已清除「${next.title}」的分组`
     );
     return { ok: true, subscription: next };
+  });
+}
+
+/** Persist a custom display order for the ids provided (group-scoped drags). */
+export async function reorderSubscriptions(
+  ids: string[]
+): Promise<{ ok: true; subscriptions: Subscription[] } | { ok: false; reason: string }> {
+  return runStoreMutation(async () => {
+    if (!Array.isArray(ids) || !ids.length) return { ok: false, reason: "需要频道" };
+    const next = await reorderSubscriptionsStore(ids);
+    return { ok: true, subscriptions: next };
   });
 }
 
@@ -1024,6 +907,11 @@ export async function updateSubscriptionGroups(
         ...sub,
         group: nextGroup,
         updatedAt: Date.now(),
+      }, {
+        preserveUserFields: false,
+        preserveStar: true,
+        preserveSkip: true,
+        keepStoredEpisodes: true,
       });
       updated += 1;
     }
@@ -1047,7 +935,7 @@ async function deleteSubscriptionUnlocked(id: string): Promise<{
   await appendLog("info", `已删除订阅「${removed.title}」`);
   return {
     ok: true,
-    tip: "已移除订阅；播放列表与收听进度未自动清除。",
+    tip: "已移除订阅；「播客」列表与收听进度未自动清除。",
     removed,
   };
 }
@@ -1074,7 +962,7 @@ async function deleteSubscriptionsUnlocked(ids: string[]): Promise<{
   await appendLog("info", `已批量删除 ${removed.length} 条订阅`);
   return {
     ok: true,
-    tip: `已删除 ${removed.length} 条订阅；播放列表与收听进度未自动清除。`,
+    tip: `已删除 ${removed.length} 个订阅；「播客」列表与收听进度未自动清除。`,
     removed,
     removedCount: removed.length,
   };
@@ -1222,14 +1110,20 @@ export async function refreshAll(deps: RefreshDeps = {}): Promise<
 
 export async function runScheduledRefreshAll(): Promise<void> {
   const result = await refreshAll({});
-  await refreshScheduler.noteAttemptFinished(!!result.ok);
+  // Joining an in-flight full pass: that pass records its own completion.
+  if (result.joined) return;
+  // A resolved full pass finished every subscription in this round.
+  // Per-channel failures stay on that channel and do not hold back「上次刷新」.
+  await refreshScheduler.noteAttemptFinished(true);
 }
 
 export async function runManualRefreshAll(): Promise<
   | { skipped: false; ok: boolean; results: FullRefreshResult["results"]; joined?: boolean; started?: boolean }
 > {
   const result = await refreshAll({});
-  if (result.ok && !result.joined) await refreshScheduler.noteSuccess();
+  // Completed pass updates the clock even when some channels failed.
+  // A joined caller must not record completion a second time.
+  if (!result.joined) await refreshScheduler.noteSuccess();
   return { skipped: false, ok: result.ok, results: result.results, joined: result.joined, started: result.started };
 }
 
@@ -1251,8 +1145,9 @@ export function startManualRefreshAll(): { skipped: false; started: true; joined
       // HTTP returns before RSS settles — still advance the schedule clock when
       // this pass finishes, otherwise「上次刷新」stays stuck on an older auto run.
       void job.promise
-        .then(async (result) => {
-          await refreshScheduler.noteAttemptFinished(!!result.ok);
+        .then(async () => {
+          // Resolved means this round processed every subscription, including failed channels.
+          await refreshScheduler.noteAttemptFinished(true);
         })
         .catch(async () => {
           await refreshScheduler.noteAttemptFinished(false);

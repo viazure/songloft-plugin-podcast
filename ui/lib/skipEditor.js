@@ -218,7 +218,7 @@ export function bindSkipEditor(root, opts = {}) {
     const parsedOutro = parseClockInput(outroEl ? outroEl.value : "");
     if (parsedIntro == null || parsedOutro == null) {
       setStatus("格式不对，填 90 或 1:30");
-      notify("跳过头尾的时间格式不对", "warn");
+      notify("跳过片头片尾的时间格式不对", "warn");
       return;
     }
     saving = true;
@@ -281,7 +281,7 @@ export function bindSkipEditor(root, opts = {}) {
 export function openSkipEditorModal(opts = {}) {
   const subId = String(opts.subscriptionId || "");
   if (!subId) {
-    notify("找不到这个频道，无法设置跳过头尾", "warn");
+    notify("找不到这个频道，无法设置跳过片头片尾", "warn");
     return;
   }
   const sub = currentSub(subId);
@@ -296,7 +296,7 @@ export function openSkipEditorModal(opts = {}) {
     },
   });
   openModal({
-    title: `跳过头尾${opts.showTitle ? " · " + opts.showTitle : ""}`,
+    title: `跳过片头片尾${opts.showTitle ? " · " + opts.showTitle : ""}`,
     body,
     size: "compact",
     actions: [],

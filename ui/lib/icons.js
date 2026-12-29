@@ -45,6 +45,18 @@ export const ICONS = {
   podcast:
     '<path d="M4.9 19.1a10 10 0 1 1 14.2 0"></path><path d="M7.8 16.2a6 6 0 1 1 8.4 0"></path><circle cx="12" cy="12" r="2"></circle><path d="M12 14v7"></path>',
   chevronDown: '<path d="m6 9 6 6 6-6"></path>',
+  arrowUpDown: '<path d="m21 16-4 4-4-4"></path><path d="M17 20V4"></path><path d="m3 8 4-4 4 4"></path><path d="M7 4v16"></path>',
+  arrowDownWideNarrow:
+    '<path d="m3 16 4 4 4-4"></path><path d="M7 20V4"></path><path d="M11 4h10"></path><path d="M11 8h7"></path><path d="M11 12h4"></path>',
+  arrowUpNarrowWide:
+    '<path d="m3 8 4-4 4 4"></path><path d="M7 4v16"></path><path d="M11 12h4"></path><path d="M11 16h7"></path><path d="M11 20h10"></path>',
+  // Channel order: three lines on the left, a hooked arrow on the right.
+  sortDesc:
+    '<path d="M3 6h10"></path><path d="M3 12h10"></path><path d="M3 18h10"></path><path d="M17 5v14l3.5-3.5"></path>',
+  sortAsc:
+    '<path d="M3 6h10"></path><path d="M3 12h10"></path><path d="M3 18h10"></path><path d="M17 19V5l3.5 3.5"></path>',
+  barChart:
+    '<path d="M3 3v18h18"></path><path d="M18 17V9"></path><path d="M13 17V5"></path><path d="M8 17v-3"></path>',
   messageSquare:
     '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>',
   github:

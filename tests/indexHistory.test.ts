@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   __resetHistoryIndexLocksForTests,
   addSubscription,
-  indexSubscriptionHistory,
   refreshSubscription,
 } from "../src/refresh";
 import {
   loadAllProgress,
   loadSubscriptions,
+  loadSubscriptionsWithEpisodes,
   MAX_HISTORY_INDEX,
   saveSettings,
   upsertProgress,
@@ -59,7 +59,7 @@ function fetchOf(count: number, title?: string) {
     new Response(body, { status: 200, headers: { "Content-Type": "application/rss+xml" } });
 }
 
-describe("indexSubscriptionHistory", () => {
+describe("refresh keeps the stored episode index", () => {
   afterEach(() => {
     __resetHistoryIndexLocksForTests();
   });
@@ -70,7 +70,8 @@ describe("indexSubscriptionHistory", () => {
     const added = await addSubscription("https://example.com/deep.xml", { fetchImpl: fetchOf(8) });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes).toHaveLength(2);
+    // First subscribe stores every episode the feed lists.
+    expect(added.subscription.episodes).toHaveLength(8);
 
     await upsertProgress({
       feedUrl: added.subscription.url,
@@ -81,21 +82,18 @@ describe("indexSubscriptionHistory", () => {
       lastSongId: null,
     });
 
-    const first = await indexSubscriptionHistory(added.subscription.id, { fetchImpl: fetchOf(8) });
+    const first = await refreshSubscription(added.subscription.id, { fetchImpl: fetchOf(8) });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(first.indexedCount).toBe(8);
-    expect(first.feedAvailableCount).toBe(8);
-    expect(first.sourceLimited).toBe(true);
-    expect(first.capped).toBe(false);
-    expect(first.subscription.historyIndexed).toBe(true);
-    expect(first.subscription.historyIndexStatus).toBe("success");
+    expect(first.subscription.episodes).toHaveLength(8);
+    expect(first.subscription.feedEpisodeCount).toBe(8);
+    expect(first.subscription.historyIndexCapped).toBe(false);
     expect(first.subscription.episodes.map((e) => e.guid)).toContain("g-1");
 
-    const again = await indexSubscriptionHistory(added.subscription.id, { fetchImpl: fetchOf(8) });
+    const again = await refreshSubscription(added.subscription.id, { fetchImpl: fetchOf(8) });
     expect(again.ok).toBe(true);
     if (!again.ok) return;
-    expect(again.indexedCount).toBe(8);
+    expect(again.subscription.episodes).toHaveLength(8);
 
     const refresh = await refreshSubscription(added.subscription.id, { fetchImpl: fetchOf(8) });
     expect(refresh.ok).toBe(true);
@@ -106,7 +104,7 @@ describe("indexSubscriptionHistory", () => {
     expect(progress.some((p) => p.guid === "g-8" && p.positionSec === 15)).toBe(true);
   });
 
-  it("does not start a second job or touch another channel", async () => {
+  it("refreshing one channel does not change another", async () => {
     installStorage();
     await saveSettings({ maxEpisodes: 2 });
     const a = await addSubscription("https://example.com/a.xml", {
@@ -118,33 +116,14 @@ describe("indexSubscriptionHistory", () => {
     expect(a.ok && b.ok).toBe(true);
     if (!a.ok || !b.ok) return;
 
-    let release!: (value: Response) => void;
-    const held = new Promise<Response>((resolve) => {
-      release = resolve;
-    });
-    const fetchImpl = async () => held;
-    const pending = indexSubscriptionHistory(a.subscription.id, { fetchImpl });
-    const conflict = await indexSubscriptionHistory(a.subscription.id, { fetchImpl: fetchOf(6, "Show A") });
-    expect(conflict.ok).toBe(false);
-    if (conflict.ok) return;
-    expect(conflict.alreadyRunning).toBe(true);
-    expect(conflict.reason).toBe("already_running");
-
-    release(
-      new Response(rssWith(6, "Show A"), {
-        status: 200,
-        headers: { "Content-Type": "application/rss+xml" },
-      })
-    );
-    const done = await pending;
+    const done = await refreshSubscription(a.subscription.id, { fetchImpl: fetchOf(6, "Show A") });
     expect(done.ok).toBe(true);
     if (!done.ok) return;
-    expect(done.indexedCount).toBe(6);
+    expect(done.subscription.episodes).toHaveLength(6);
 
-    const list = await loadSubscriptions();
+    const list = await loadSubscriptionsWithEpisodes();
     const other = list.find((s) => s.id === b.subscription.id);
-    expect(other?.episodes).toHaveLength(2);
-    expect(other?.historyIndexed).toBeFalsy();
+    expect(other?.episodes).toHaveLength(6);
   });
 });
 
@@ -192,17 +171,16 @@ describe("history index contract", () => {
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    expect(added.subscription.episodes).toHaveLength(50);
-    expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(false);
+    expect(added.subscription.episodes).toHaveLength(230);
+    expect(added.subscription.episodes.some((e) => e.guid === "g-1")).toBe(true);
 
-    const first = await indexSubscriptionHistory(added.subscription.id, {
+    const first = await refreshSubscription(added.subscription.id, {
       fetchImpl: fetchChrono(230, "半拿铁"),
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(first.indexedCount).toBe(230);
-    expect(first.capped).toBe(false);
-    expect(first.sourceLimited).toBe(true);
+    expect(first.subscription.episodes).toHaveLength(230);
+    expect(first.subscription.historyIndexCapped).toBe(false);
     expect(first.subscription.episodes.some((e) => e.guid === "g-1")).toBe(true);
     expect(first.subscription.historyEarliestConfirmed).toBe(true);
     expect(first.subscription.episodes[first.subscription.episodes.length - 1].guid).toBe("g-1");
@@ -227,17 +205,16 @@ describe("history index contract", () => {
     expect(added.ok).toBe(true);
     if (!added.ok) return;
 
-    const indexed = await indexSubscriptionHistory(added.subscription.id, {
+    const indexed = await refreshSubscription(added.subscription.id, {
       fetchImpl: fetchChrono(MAX_HISTORY_INDEX + 5),
     });
     expect(indexed.ok).toBe(true);
     if (!indexed.ok) return;
     const guids = new Set(indexed.subscription.episodes.map((e) => e.guid));
-    expect(indexed.capped).toBe(true);
-    expect(indexed.sourceLimited).toBe(false);
-    expect(indexed.indexedCount).toBe(MAX_HISTORY_INDEX);
-    expect(indexed.feedAvailableCount).toBe(MAX_HISTORY_INDEX + 5);
-    expect(indexed.earliestConfirmed).toBe(true);
+    expect(indexed.subscription.historyIndexCapped).toBe(true);
+    expect(indexed.subscription.episodes).toHaveLength(MAX_HISTORY_INDEX);
+    expect(indexed.subscription.feedEpisodeCount).toBe(MAX_HISTORY_INDEX + 5);
+    expect(indexed.subscription.historyEarliestConfirmed).toBe(true);
     expect(guids.has("g-1")).toBe(true);
     expect(guids.has(`g-${MAX_HISTORY_INDEX + 5}`)).toBe(true);
     expect(guids.has("g-2")).toBe(false);
@@ -251,7 +228,7 @@ describe("history index contract", () => {
     });
     expect(added.ok).toBe(true);
     if (!added.ok) return;
-    const indexed = await indexSubscriptionHistory(added.subscription.id, {
+    const indexed = await refreshSubscription(added.subscription.id, {
       fetchImpl: fetchChrono(8, "No Date", false),
     });
     expect(indexed.ok).toBe(true);

@@ -25,6 +25,8 @@ const state = {
   hostClockTrusted: true,
   /** UI-only loading state: show a spinner until host progress confirms playback. */
   buffering: false,
+  /** When positionSec was last written from a host sample or local phase change. */
+  positionObservedAt: 0,
 };
 
 /**
@@ -115,8 +117,39 @@ function emit() {
 }
 
 function set(patch) {
+  if (patch && Object.prototype.hasOwnProperty.call(patch, "positionSec")) {
+    state.positionObservedAt = Date.now();
+  }
   Object.assign(state, patch);
   emit();
+}
+
+/**
+ * Leave-position estimate for a track that kept playing while this page was
+ * hidden and its position polls were frozen or skipped.
+ *
+ * livePositionSec stays the last accepted host clock. This only adds wall time
+ * since that sample, and only while the snapshot is still playing and not
+ * buffering. If the gap is longer than the remaining audio plus a small slack,
+ * the playhead may have been paused, so the stored position is kept.
+ */
+export const BACKGROUND_ESTIMATE_SLACK_SEC = 45;
+
+export function estimatedPlayingPositionSec(snap, now = Date.now()) {
+  const s = snap || get();
+  const pos = livePositionSec(s);
+  if (!s || s.phase !== "playing" || s.buffering === true) return pos;
+  const at = Number(s.positionObservedAt);
+  if (!Number.isFinite(at) || at <= 0) return pos;
+  const elapsed = (now - at) / 1000;
+  if (!(elapsed > 2)) return pos;
+  const dur = typeof s.durationSec === "number" && s.durationSec > 0 ? s.durationSec : null;
+  if (dur != null) {
+    const remaining = Math.max(0, dur - pos);
+    if (elapsed > remaining + BACKGROUND_ESTIMATE_SLACK_SEC) return pos;
+    return Math.min(dur, pos + elapsed);
+  }
+  return pos + elapsed;
 }
 
 export function onChange(fn) {

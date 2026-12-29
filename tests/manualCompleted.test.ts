@@ -197,11 +197,11 @@ describe("manual「已听完」", () => {
     ).toBe(false);
   });
 
-  it("regression: sticky completed mid-track without a manual mark stays incomplete", () => {
+  it("sticky completed mid-track stays completed without a manual mark", () => {
     expect(effectiveProgress({ positionSec: 120, durationSec: 600, completed: true }, 600)?.completed).toBe(
-      false
+      true
     );
-    expect(isEpisodeCompleted(120, 600, true, false)).toBe(false);
+    expect(isEpisodeCompleted(120, 600, true, false)).toBe(true);
   });
 });
 
@@ -357,16 +357,16 @@ describe("explicit「取消已听完」(manualUncompleted)", () => {
       true
     );
     expect(effectiveProgress({ positionSec: 120, durationSec: 600, completed: true }, 600)?.completed).toBe(
-      false
+      true
     );
     expect(isEpisodeCompleted(600, 600, true, false, undefined)).toBe(true);
   });
 });
 
-describe("P2: near-head manual mark survives ordinary heartbeat", () => {
+describe("P2: near-head manual mark is cleared by an ordinary intro write", () => {
   beforeEach(() => installStorage());
 
-  it("3s mark stays completed on a 3.5s forward tick (progress + history)", async () => {
+  it("3s mark is cleared by a 3.5s forward tick (progress + history)", async () => {
     await upsertProgress({ feedUrl: FEED, guid: GUID, positionSec: 3, durationSec: 600 });
     await recordHistory({
       feedUrl: FEED,
@@ -382,10 +382,12 @@ describe("P2: near-head manual mark survives ordinary heartbeat", () => {
     await touchHistoryProgress(FEED, GUID, { positionSec: 3.5, durationSec: 600 });
 
     const stored = await getProgress(FEED, GUID);
-    expect(stored?.manualCompleted).toBe(true);
+    expect(stored?.manualCompleted).toBe(false);
+    expect(stored?.completed).toBe(false);
     expect(stored?.positionSec).toBe(3.5);
     const history = await loadHistory();
-    expect(history[0].manualCompleted).toBe(true);
+    expect(history[0].manualCompleted).toBe(false);
+    expect(history[0].completed).toBe(false);
     expect(history[0].positionSec).toBe(3.5);
   });
 
