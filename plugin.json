@@ -20,6 +20,6 @@
   "updateUrl": "https://raw.githubusercontent.com/viazure/songloft-plugin-podcast/main/plugin.json",
   "download_url": "https://github.com/viazure/songloft-plugin-podcast/releases/download/v1.0.0/podcast.jsplugin.zip",
   "icon": "icon.png",
-  "entryHash": "0e25cb9547b832522e592c00db4168de48df0cdb274dd3dc6b9d846f6e8a9c9b",
-  "zipHash": "f6e08e3aa8663482a2312b778b58fa3aef7f38552730429c9b40c1b8fa820901"
+  "entryHash": "fe2a0e0b5c895fc56903febda30c1ad4b81ad1df0748904863daa30dc2696506",
+  "zipHash": "8ed4b9fb47e77e23c8e35781ab71df0acf89ec8ccbdc98aa777ff0ea7ec06355"
 }
