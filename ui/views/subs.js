@@ -682,7 +682,7 @@ export function renderSubs() {
   paintStarStrip(all);
   paintSubsGroupChips(all);
   if (!all.length) {
-    box.innerHTML = '<div class="empty">还没有订阅。点右上角「+」粘贴 RSS URL 或导入 OPML。</div>';
+    box.innerHTML = '<div class="empty">还没有订阅。用右上角的「添加订阅」，可以搜索节目、粘贴 RSS URL 或导入 OPML。</div>';
     syncSubClear();
     syncSubsSelectUi();
     return;
@@ -905,7 +905,7 @@ export function renderSubs() {
                   return;
                 }
                 if (result.ok || result.started) {
-                  notify("已刷新（未改播放列表）", "ok");
+                  notify("已刷新该频道", "ok");
                 } else {
                   notify(humanizeRefreshFailure(result), "err");
                 }
@@ -943,7 +943,7 @@ export function renderSubs() {
         } else if (act === "delete") {
           const ok = await uiConfirm({
             title: "取消订阅",
-            message: "取消后该频道将从订阅列表移除。播放列表与进度不会自动清除。",
+            message: "取消后该频道将从订阅列表移除。「播客」列表与进度不会自动清除。",
             okText: "取消订阅",
             danger: true,
           });
@@ -1257,7 +1257,7 @@ export function bindSubsToolbar() {
       if (!ids.length) return;
       const ok = await uiConfirm({
         title: "删除所选订阅",
-        message: `删除选中的 ${ids.length} 个订阅管理项？播放列表与进度不会自动清除。`,
+        message: `删除选中的 ${ids.length} 个订阅？「播客」列表与进度不会自动清除。`,
         okText: "删除",
         danger: true,
       });
@@ -1269,7 +1269,7 @@ export function bindSubsToolbar() {
           notify(r.error || "删除失败", "err");
           return;
         }
-        notify(r.tip || `已删除 ${r.removedCount || ids.length} 条订阅`, "ok");
+        notify(r.tip || `已删除 ${r.removedCount || ids.length} 个订阅`, "ok");
         selectState.keys.clear();
         setSubsSelectMode(false);
         await reloadSubs();
@@ -1490,7 +1490,7 @@ function bindPodcastSearch(hooks = {}) {
         results = [];
         resultsBox.hidden = true;
         resultsBox.innerHTML = "";
-        setStatus("搜索失败，请稍后重试", true);
+        setStatus("搜索失败", true);
         return;
       }
       results = Array.isArray(r.results) ? r.results : [];
@@ -1508,7 +1508,7 @@ function bindPodcastSearch(hooks = {}) {
       results = [];
       resultsBox.hidden = true;
       resultsBox.innerHTML = "";
-      setStatus("搜索失败，请稍后重试", true);
+      setStatus("搜索失败", true);
     }
   };
 

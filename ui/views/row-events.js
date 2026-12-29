@@ -183,7 +183,7 @@ export function bindRowInteractions(box, items, handlers = {}) {
       else if (act === "skip") {
         const subId = resolveSubscriptionIdForEpisode(ep);
         if (!subId) {
-          notify("这一集找不到所属频道，无法设置跳过头尾", "warn");
+          notify("这一集找不到所属频道，无法设置跳过片头片尾", "warn");
           return;
         }
         const sub = (getData().subs || []).find((s) => s && String(s.id) === subId) || null;

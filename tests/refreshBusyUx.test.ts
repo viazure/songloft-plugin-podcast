@@ -13,7 +13,7 @@ describe("refresh busy UX copy and wiring", () => {
 
   it("uses one shared busy toast and never surfaces skipped_busy", () => {
     expect(feed).toMatch(/REFRESH_BUSY_TOAST = "正在刷新，请稍候。"/);
-    expect(feed).toMatch(/REFRESH_STILL_RUNNING_TOAST = "刷新仍在进行，稍后下拉查看。"/);
+    expect(feed).toMatch(/REFRESH_STILL_RUNNING_TOAST = "刷新仍在进行，稍后回来查看。"/);
     expect(feed).not.toMatch(/忙碌中，请稍后/);
     expect(recent).not.toMatch(/忙碌中，请稍后/);
     expect(recent).not.toMatch(/notify\(String\(e\)/);

@@ -2864,7 +2864,14 @@ function syncFavoritedInStore(feedUrl, guid, favorited) {
 /** Paint every matching star / shownote favourite control. */
 function paintFavoriteButtons(feedUrl, guid, favorited, btn) {
   const pressed = favorited ? "true" : "false";
-  if (btn) btn.setAttribute("aria-pressed", pressed);
+  const paintRowFavorite = (el) => {
+    el.setAttribute("aria-pressed", pressed);
+    el.setAttribute("title", favorited ? "取消收藏" : "收藏");
+  };
+  if (btn) {
+    if (btn.getAttribute("data-act") === "fav") paintRowFavorite(btn);
+    else btn.setAttribute("aria-pressed", pressed);
+  }
 
   const key = episodeKey(feedUrl, guid);
   if (!key) return;
@@ -2872,7 +2879,7 @@ function paintFavoriteButtons(feedUrl, guid, favorited, btn) {
   document.querySelectorAll("[data-row]").forEach((row) => {
     if (episodeKey(row.getAttribute("data-feed"), row.getAttribute("data-guid")) !== key) return;
     const fav = row.querySelector('[data-act="fav"]');
-    if (fav) fav.setAttribute("aria-pressed", pressed);
+    if (fav) paintRowFavorite(fav);
   });
 
   const footFav = document.querySelector("#appModalFoot [data-shownote-fav]");
@@ -3219,7 +3226,7 @@ function castUnavailableDialog(reason, errorText) {
       (errorText ? `<p class="muted">${escapeHtml(errorText)}</p>` : "");
   } else {
     body =
-      `<p>投放通过「智能音箱」插件（entryPath <code>miot</code>）让小爱音箱播放「播客」歌单。</p>` +
+      `<p>投放需要先安装并启用「智能音箱」插件。</p>` +
       `<p class="muted">请先在 Songloft 的插件市场安装，并确认该插件已启用。</p>` +
       (errorText ? `<p class="muted">${escapeHtml(errorText)}</p>` : "");
   }
@@ -3496,7 +3503,7 @@ export async function removeSongs(songIds, opts = {}) {
   repaintQueueButtonsNow();
   notifyQueueViews();
   if (!opts.quiet) {
-    notify(opts.message || `已从播放列表移除 ${removedCount} 集`, "ok");
+    notify(opts.message || `已从「播客」列表移除 ${removedCount} 集`, "ok");
   }
 
   try {
@@ -3528,7 +3535,7 @@ export async function clearQueue() {
   }
   const ok = await uiConfirm({
     title: "清空「播客」列表",
-    message: `将清空「播客」列表中的 ${data.queueSongs.length} 首，不会删除远程音频文件，也不会删除这张歌单。`,
+    message: `将清空「播客」列表中的 ${data.queueSongs.length} 集，不会删除音频文件。`,
     okText: "清空",
     danger: true,
   });

@@ -62,7 +62,7 @@ export function getRecentLastSuccessAt() {
 
 export function formatRecentIdleHint(ms = recentLastSuccessAt) {
   const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return "还没有成功刷新记录";
+  if (!Number.isFinite(n) || n <= 0) return "还没有刷新记录";
   return `上次刷新 ${fmtTime(n)}`;
 }
 
@@ -186,7 +186,7 @@ function rowHtml(ep, idx, queueIndex, qOpts) {
       {
         act: "fav",
         iconName: "star",
-        title: "收藏",
+        title: ep && ep.favorited ? "取消收藏" : "收藏",
         cls: "icon-btn--star",
         attrs: `aria-pressed="${ep.favorited ? "true" : "false"}"`,
       },
@@ -458,7 +458,10 @@ function patchRecentRowChrome(box, items) {
     if (titleBtn && titleBtn.textContent !== title) titleBtn.textContent = title;
     patchRecentCover(row, ep);
     const fav = row.querySelector('[data-act="fav"]');
-    if (fav) fav.setAttribute("aria-pressed", ep && ep.favorited ? "true" : "false");
+    if (fav) {
+      fav.setAttribute("aria-pressed", ep && ep.favorited ? "true" : "false");
+      fav.setAttribute("title", ep && ep.favorited ? "取消收藏" : "收藏");
+    }
     const prog = (ep && ep.progress) || null;
     if (prog) row.setAttribute("data-progress", JSON.stringify(prog));
     const slot = row.querySelector("[data-prog-slot]");

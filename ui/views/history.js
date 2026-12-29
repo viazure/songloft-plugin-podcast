@@ -434,7 +434,7 @@ export function renderHistory() {
               {
                 act: "fav",
                 iconName: "star",
-                title: "收藏",
+                title: entry.favorited ? "取消收藏" : "收藏",
                 cls: "icon-btn--star",
                 attrs: `aria-pressed="${entry.favorited ? "true" : "false"}"`,
               },

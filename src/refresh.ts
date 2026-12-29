@@ -962,7 +962,7 @@ async function deleteSubscriptionsUnlocked(ids: string[]): Promise<{
   await appendLog("info", `已批量删除 ${removed.length} 条订阅`);
   return {
     ok: true,
-    tip: `已删除 ${removed.length} 条订阅；播放列表与收听进度未自动清除。`,
+    tip: `已删除 ${removed.length} 个订阅；「播客」列表与收听进度未自动清除。`,
     removed,
     removedCount: removed.length,
   };

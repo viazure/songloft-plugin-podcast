@@ -42,7 +42,7 @@ describe("channel dialog narrow layout", () => {
     expect(dialogSrc).not.toMatch(/索引历史/);
     expect(dialogSrc).not.toMatch(/channelIndexHistory/);
     expect(dialogSrc).toMatch(/title="刷新该频道的节目"/);
-    expect(dialogSrc).toMatch(/该订阅还没有剧集。点「刷新」重新拉取。/);
+    expect(dialogSrc).toMatch(/这个频道还没有剧集。点「刷新」重新拉取。/);
     expect(dialogSrc).toMatch(/批量加入/);
     expect(dialogSrc).not.toMatch(/全部加入/);
     expect(dialogSrc).not.toMatch(/channelAddAllConfirm/);

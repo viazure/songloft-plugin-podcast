@@ -340,7 +340,7 @@ async function init() {
   // Visible first paint cares about 更新 +「播客」列表; the rest can trail.
   const priorityLoads = [
     ["订阅更新", actions.reloadRecent],
-    ["播放列表", actions.reloadQueue],
+    ["「播客」列表", actions.reloadQueue],
   ];
   // History is loaded when the history tab opens (switchTab -> loadHistoryView),
   // including a restored history tab and ?tab=history. Do not fetch it on boot.

@@ -197,7 +197,7 @@ function paintTail(body) {
     } else {
       tail.removeAttribute("role");
       tail.innerHTML =
-        `<button type="button" class="channel-ep-tail__retry" id="channelEpRetry">加载失败，点此重试</button>`;
+        `<button type="button" class="channel-ep-tail__retry" id="channelEpRetry">加载失败，重试</button>`;
       const retry = tail.querySelector("#channelEpRetry");
       if (retry) retry.addEventListener("click", () => retryNextBatch(body));
     }
@@ -450,7 +450,7 @@ async function renderNextBatch(body) {
           {
             act: "fav",
             iconName: "star",
-            title: "收藏",
+            title: ep.favorited ? "取消收藏" : "收藏",
             cls: "icon-btn--star",
             attrs: `aria-pressed="${ep.favorited ? "true" : "false"}"`,
           },
@@ -846,7 +846,7 @@ async function loadEpisodes(body, subId, opts = {}) {
   list.innerHTML = "";
   paintBatchButton(body);
   if (!state.episodes.length) {
-    list.innerHTML = '<div class="empty">该订阅还没有剧集。点「刷新」重新拉取。</div>';
+    list.innerHTML = '<div class="empty">这个频道还没有剧集。点「刷新」重新拉取。</div>';
     state.busy = false;
     state.done = true;
     paintTail(body);

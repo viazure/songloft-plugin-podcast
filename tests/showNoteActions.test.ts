@@ -79,10 +79,10 @@ describe("shownoteFootActions", () => {
     expect(String(play?.ariaLabel)).toContain("接着听");
   });
 
-  it("uses short visible labels and full aria/title, including favorited 已收藏", () => {
+  it("uses short visible labels and full aria/title, including favorited 取消收藏", () => {
     const actions = shownoteFootActions({ favorited: true });
     const fav = actions.find((a) => a.key === "favorite");
-    expect(fav?.shortLabel).toBe("已收藏");
+    expect(fav?.shortLabel).toBe("取消收藏");
     expect(fav?.label).toBe("取消收藏");
     expect(fav?.ariaLabel).toBe("取消收藏");
     expect(fav?.title).toBe("取消收藏");

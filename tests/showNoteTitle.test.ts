@@ -34,7 +34,7 @@ describe("shownote top bar title", () => {
   });
 
   it("keeps the full episode title in the content area, not duplicated in the head", () => {
-    expect(src).toMatch(/<div class="sn-title">\$\{escapeHtml\(ep\.title \|\| "ShowNote"\)\}<\/div>/);
+    expect(src).toMatch(/<div class="sn-title">\$\{escapeHtml\(ep\.title \|\| "未命名"\)\}<\/div>/);
     expect(src).not.toMatch(/title:\s*ep\.title/);
   });
 });

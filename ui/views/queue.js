@@ -946,14 +946,14 @@ export function bindQueuePanel() {
       }
       const ok = await uiConfirm({
         title: "删除所选",
-        message: `从「播客」列表删除选中的 ${ids.length} 首？`,
+        message: `从「播客」列表删除选中的 ${ids.length} 集？`,
         okText: "删除",
         danger: true,
       });
       if (!ok) return;
       const r = await removeSongs(ids);
       if (r && r.ok !== false) {
-        notify(`已删除 ${ids.length} 首`, "ok");
+        notify(`已删除 ${ids.length} 集`, "ok");
         setSelectMode(false);
       }
     });

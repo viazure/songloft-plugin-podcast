@@ -375,7 +375,7 @@ describe("channel list tail loading", () => {
     expect(rows(body)).toBe(20);
     const t = tail(body);
     expect(t).not.toBeNull();
-    expect(t!.textContent).toBe("加载失败，点此重试");
+    expect(t!.textContent).toBe("加载失败，重试");
     expect(t!.querySelector("button")).not.toBeNull();
 
     const before = callsAfterFail;
@@ -385,7 +385,7 @@ describe("channel list tail loading", () => {
     }
     expect(callsAfterFail).toBe(before);
     expect(rows(body)).toBe(20);
-    expect(tail(body)!.textContent).toBe("加载失败，点此重试");
+    expect(tail(body)!.textContent).toBe("加载失败，重试");
 
     failNext = false;
     tail(body)!.querySelector("#channelEpRetry")!.click();
@@ -404,7 +404,7 @@ describe("channel list tail loading", () => {
     scrollToBottom(body);
     await flush();
     expect(rows(body)).toBe(20);
-    expect(tail(body)!.textContent).toBe("加载失败，点此重试");
+    expect(tail(body)!.textContent).toBe("加载失败，重试");
   });
 
   it("does not loop through fillToScroll when the next batch fails on a tall screen", async () => {
@@ -420,7 +420,7 @@ describe("channel list tail loading", () => {
     await flush(20);
     expect(rows(body)).toBe(20);
     expect(laterCalls).toBe(1);
-    expect(tail(body)!.textContent).toBe("加载失败，点此重试");
+    expect(tail(body)!.textContent).toBe("加载失败，重试");
   });
 
   it("retry that succeeds on a tall screen keeps filling until the list scrolls", async () => {
@@ -433,7 +433,7 @@ describe("channel list tail loading", () => {
     viewportHeight = 3000;
     const body = await openChannel();
     await flush(20);
-    expect(tail(body)!.textContent).toBe("加载失败，点此重试");
+    expect(tail(body)!.textContent).toBe("加载失败，重试");
     failing = false;
     tail(body)!.querySelector("#channelEpRetry")!.click();
     await flush(30);
