@@ -1110,14 +1110,20 @@ export async function refreshAll(deps: RefreshDeps = {}): Promise<
 
 export async function runScheduledRefreshAll(): Promise<void> {
   const result = await refreshAll({});
-  await refreshScheduler.noteAttemptFinished(!!result.ok);
+  // Joining an in-flight full pass: that pass records its own completion.
+  if (result.joined) return;
+  // A resolved full pass finished every subscription in this round.
+  // Per-channel failures stay on that channel and do not hold back「上次刷新」.
+  await refreshScheduler.noteAttemptFinished(true);
 }
 
 export async function runManualRefreshAll(): Promise<
   | { skipped: false; ok: boolean; results: FullRefreshResult["results"]; joined?: boolean; started?: boolean }
 > {
   const result = await refreshAll({});
-  if (result.ok && !result.joined) await refreshScheduler.noteSuccess();
+  // Completed pass updates the clock even when some channels failed.
+  // A joined caller must not record completion a second time.
+  if (!result.joined) await refreshScheduler.noteSuccess();
   return { skipped: false, ok: result.ok, results: result.results, joined: result.joined, started: result.started };
 }
 
@@ -1139,8 +1145,9 @@ export function startManualRefreshAll(): { skipped: false; started: true; joined
       // HTTP returns before RSS settles — still advance the schedule clock when
       // this pass finishes, otherwise「上次刷新」stays stuck on an older auto run.
       void job.promise
-        .then(async (result) => {
-          await refreshScheduler.noteAttemptFinished(!!result.ok);
+        .then(async () => {
+          // Resolved means this round processed every subscription, including failed channels.
+          await refreshScheduler.noteAttemptFinished(true);
         })
         .catch(async () => {
           await refreshScheduler.noteAttemptFinished(false);
