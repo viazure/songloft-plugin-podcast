@@ -1687,7 +1687,7 @@ export async function reloadQueue() {
       return getData();
     }
     if (!r || r.ok === false) {
-      notify("读取播放列表失败（需宿主 playlists 权限）", "warn");
+      notify("读取「播客」列表失败（需宿主 playlists 权限）", "warn");
       return getData();
     }
     // Missing `songs` is incomplete — not a successful empty playlist.
@@ -1697,7 +1697,7 @@ export async function reloadQueue() {
     if (queueWrites.isPending() || !shouldApplyQueueResponse(token, queueWrites)) {
       return getData();
     }
-    notify("读取播放列表失败（需宿主 playlists 权限）", "warn");
+    notify("读取「播客」列表失败（需宿主 playlists 权限）", "warn");
   }
   return getData();
 }

@@ -935,7 +935,7 @@ async function deleteSubscriptionUnlocked(id: string): Promise<{
   await appendLog("info", `已删除订阅「${removed.title}」`);
   return {
     ok: true,
-    tip: "已移除订阅；播放列表与收听进度未自动清除。",
+    tip: "已移除订阅；「播客」列表与收听进度未自动清除。",
     removed,
   };
 }
