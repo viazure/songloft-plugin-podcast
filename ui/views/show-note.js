@@ -458,12 +458,6 @@ export function renderXiaoyuzhouCommentsHtml(state) {
   );
 }
 
-function activeCommentsAnchorCount() {
-  if (!shownoteCommentsState || shownoteCommentsState.status !== "ok") return 0;
-  const items = Array.isArray(shownoteCommentsState.comments) ? shownoteCommentsState.comments : [];
-  return items.length;
-}
-
 function bindShownoteCommentsToggle(root) {
   if (!root || !root.querySelector) return;
   const btn = root.querySelector("[data-sn-comments-toggle]");
@@ -588,43 +582,70 @@ export function metaLine(ep) {
   return bits.join(" · ");
 }
 
-/** Meta HTML with a tappable channel name when we know the subscription. */
-export function metaLineHtml(ep, opts = {}) {
-  const parts = [];
+/** Date part of the existing `fmtTime` label (`2026/11/9 18:20` → `2026/11/9`). */
+export function shownoteDateLabel(ep) {
   const ms = ep.pubDateMs || (ep.pubDate ? Date.parse(ep.pubDate) : null);
-  if (ms && Number.isFinite(ms)) parts.push(`<span>${escapeHtml(fmtTime(ms))}</span>`);
+  if (!ms || !Number.isFinite(ms)) return "";
+  const label = fmtTime(ms);
+  if (!label || label === "—") return "";
+  return String(label).split(" ")[0] || "";
+}
+
+/**
+ * First header row: `日期 · 节目名` (date only, no clock time). A tappable
+ * channel name when we know the subscription. Empty when neither exists.
+ */
+export function metaLineHtml(ep) {
+  const parts = [];
+  const date = shownoteDateLabel(ep);
+  if (date) parts.push(`<span>${escapeHtml(date)}</span>`);
   const show = ep.showTitle || ep.album || ep.artist;
   if (show) {
     const subId = resolveShownoteSubscriptionId(ep);
     parts.push(
       subId
-        ? `<button type="button" class="channel-link sn-channel" data-sn-channel="${escapeHtml(
+        ? `<button type="button" class="channel-link sn-channel sn-show-name" data-sn-channel="${escapeHtml(
             subId
           )}" title="查看频道">${escapeHtml(show)}</button>`
-        : `<span>${escapeHtml(show)}</span>`
-    );
-  }
-  const dur = resolveEpisodeDurationSec(ep);
-  if (dur) parts.push(`<span>${escapeHtml(fmtSec(dur))}</span>`);
-  const commentsCount = Number(opts && opts.commentsCount) || 0;
-  if (commentsCount > 0) {
-    parts.push(
-      `<button type="button" class="channel-link sn-meta-anchor" data-sn-comments-jump="1" title="跳转到部分热评">热评 ${commentsCount}</button>`
+        : `<span class="sn-show-name">${escapeHtml(show)}</span>`
     );
   }
   return parts.join(`<span class="sn-meta-sep" aria-hidden="true"> · </span>`);
 }
 
-function paintShownoteMeta(root, ep) {
-  const meta = root && root.querySelector ? root.querySelector(".sn-meta") : null;
-  if (!meta) return;
-  meta.innerHTML = metaLineHtml(ep, { commentsCount: activeCommentsAnchorCount() });
-  bindShownoteChannel(meta, root);
+/** Third header row: duration on its own line, same muted style as the first. */
+export function durationLineHtml(ep) {
+  const dur = resolveEpisodeDurationSec(ep);
+  return dur ? escapeHtml(fmtSec(dur)) : "";
 }
 
-function bindShownoteChannel(root, frameRoot) {
+function setHidden(el, hidden) {
+  if (!el) return;
+  if (hidden) el.setAttribute("hidden", "");
+  else el.removeAttribute("hidden");
+}
+
+function paintShownoteMeta(root, ep) {
+  if (!root || !root.querySelector) return;
+  const meta = root.querySelector(".sn-meta");
+  if (meta) {
+    const html = metaLineHtml(ep);
+    meta.innerHTML = html;
+    setHidden(meta, !html);
+    const head = root.querySelector(".sn-head");
+    if (head && head.classList) head.classList.toggle("sn-head--no-meta", !html);
+    bindShownoteChannel(meta);
+  }
+  const durEl = root.querySelector(".sn-duration");
+  if (durEl) {
+    const dur = durationLineHtml(ep);
+    durEl.innerHTML = dur;
+    setHidden(durEl, !dur);
+  }
+}
+
+function bindShownoteChannel(root) {
   if (!root) return;
-  const scope = frameRoot || root;
   root.querySelectorAll("[data-sn-channel]").forEach((btn) => {
     if (btn.dataset.bound === "1") return;
     btn.dataset.bound = "1";
@@ -635,20 +656,6 @@ function bindShownoteChannel(root, frameRoot) {
       if (!id) return;
       closeShowNote();
       void openChannelDialog(id);
-    });
-  });
-  root.querySelectorAll("[data-sn-comments-jump]").forEach((btn) => {
-    if (btn.dataset && btn.dataset.bound === "1") return;
-    if (btn.dataset) btn.dataset.bound = "1";
-    btn.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const target =
-        (scope && scope.querySelector ? scope.querySelector("#snComments") : null) ||
-        (typeof document !== "undefined" && document.getElementById ? document.getElementById("snComments") : null);
-      if (target && typeof target.scrollIntoView === "function") {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
     });
   });
 }
@@ -818,10 +825,13 @@ export function openShowNote(ep, opts = {}) {
       })
     : "";
 
+  const metaHtml = metaLineHtml(ep);
+  const durationHtml = durationLineHtml(ep);
   const html =
-    `<div class="sn-head">` +
-    `<div class="sn-meta">${metaLineHtml(ep)}</div>` +
-    `<div class="sn-title">${escapeHtml(ep.title || "未命名")}</div>` +
+    `<div class="sn-head${metaHtml ? "" : " sn-head--no-meta"}">` +
+    `<div class="sn-meta"${metaHtml ? "" : " hidden"}>${metaHtml}</div>` +
+    `<div class="sn-title" id="snTitle">${escapeHtml(ep.title || "未命名")}</div>` +
+    `<div class="sn-duration"${durationHtml ? "" : " hidden"}>${durationHtml}</div>` +
     `</div>` +
     renderChaptersHtml(ep) +
     `<div class="sn-body" id="snBody">` +
@@ -844,8 +854,11 @@ export function openShowNote(ep, opts = {}) {
   const key = episodeKey(ep.feedUrl, ep.guid);
 
   openModal({
-    // Fixed short title on the left; the full episode title stays in .sn-title.
-    title: "单集详情",
+    // No visible「单集详情」bar: the shared head is hidden and × moves into
+    // .sn-head. The dialog is named by the real episode title.
+    title: "",
+    contentHead: true,
+    labelledBy: "snTitle",
     body,
     size: "wide",
     footClass: SHOWNNOTE_FOOT_CLASS,

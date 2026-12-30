@@ -238,6 +238,29 @@ function readRowProgress(row) {
  * @param {boolean} [opts.pending]     loading placeholder in the queue
  * @param {boolean} [opts.showPosition] progress badge shows `pos / dur` (「播客」列表)
  */
+/** Date part only (2026/12/20), no clock time. */
+function channelDateLabel(dateMs) {
+  const label = fmtTime(dateMs);
+  if (!label || label === "—") return "";
+  return String(label).split(" ")[0] || "";
+}
+
+/**
+ * Channel dialog meta: 日期 · 时长. The date is not wrapped in hide-sm,
+ * so it stays visible on phones. Duration keeps the existing progress badge
+ * (progress bar / 已听完 check).
+ */
+function channelDateDurationHtml(ep, dateMs, showDate, prog, showPosition) {
+  const date = showDate ? channelDateLabel(dateMs) : "";
+  const dur = progressBadgeHtml(prog, ep.durationSec, { showPosition });
+  const parts = [];
+  if (date) parts.push(`<span class="ep-date">${escapeHtml(date)}</span>`);
+  if (date && dur) parts.push(`<span class="dot" aria-hidden="true">·</span>`);
+  // Always present so live progress repaints can find the slot.
+  parts.push(`<span data-prog-slot>${dur}</span>`);
+  return parts.join("");
+}
+
 export function episodeRowHtml(ep, idx, opts = {}) {
   const snap = getSnap();
   const playingId = currentSongId(snap);
@@ -282,7 +305,11 @@ export function episodeRowHtml(ep, idx, opts = {}) {
     `<button type="button" class="cover-btn" ${titleAttr} title="查看详情">` +
     art +
     `</button>`;
-  const showName = ep.showTitle
+  // Channel dialog rows drop the repeated show name and read「日期 · 时长」.
+  const dateDuration = opts.dateDurationMeta === true;
+  const showName = dateDuration
+    ? ""
+    : ep.showTitle
     ? opts.channelLink
       ? `<button type="button" class="channel-link" ${channelAttr}>${escapeHtml(ep.showTitle)}</button>`
       : `<span>${escapeHtml(ep.showTitle)}</span>`
@@ -309,9 +336,12 @@ export function episodeRowHtml(ep, idx, opts = {}) {
     showName +
     (pending
       ? `<span class="q-pending">正在加入…</span>`
-      : `<span data-now-badge ${isCurrent && statusLabel ? "" : "hidden"}>${escapeHtml(isCurrent ? statusLabel : "")}</span>` +
-        `<span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec, { showPosition })}</span>` +
-        (showDate ? `<span class="hide-sm">${escapeHtml(fmtTime(dateMs))}</span>` : "")) +
+      : dateDuration
+        ? channelDateDurationHtml(ep, dateMs, showDate, prog, showPosition) +
+          `<span data-now-badge ${isCurrent && statusLabel ? "" : "hidden"}>${escapeHtml(isCurrent ? statusLabel : "")}</span>`
+        : `<span data-now-badge ${isCurrent && statusLabel ? "" : "hidden"}>${escapeHtml(isCurrent ? statusLabel : "")}</span>` +
+          `<span data-prog-slot>${progressBadgeHtml(prog, ep.durationSec, { showPosition })}</span>` +
+          (showDate ? `<span class="hide-sm">${escapeHtml(fmtTime(dateMs))}</span>` : "")) +
     `</div>` +
     `</div>` +
     `</div>` +

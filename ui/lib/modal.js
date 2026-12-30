@@ -40,6 +40,37 @@ function ensureModalRoot() {
   return dialog;
 }
 
+/**
+ * Episode detail (ShowNote) borrows the shared head: it hides `.modal__head`
+ * and moves the shared × into its own `.sn-head`. Every close and every new
+ * open puts the shared dialog back to its normal head first, so channel and
+ * other dialogs never inherit the episode layout.
+ */
+function restoreSharedHead(dialog) {
+  if (!dialog) return;
+  const head = dialog.querySelector(".modal__head");
+  const closeBtn = dialog.querySelector("#appModalClose");
+  if (head && closeBtn && closeBtn.parentElement !== head) head.appendChild(closeBtn);
+  if (head && head.classList) head.classList.remove("modal__head--hidden");
+  if (dialog.classList) dialog.classList.remove("modal--content-head");
+  if (dialog.classList) dialog.classList.remove("modal--channel-nav");
+  if (typeof dialog.removeAttribute === "function") dialog.removeAttribute("aria-labelledby");
+}
+
+function applyContentHead(dialog, opts) {
+  if (!opts || !opts.contentHead) return;
+  const head = dialog.querySelector(".modal__head");
+  const closeBtn = dialog.querySelector("#appModalClose");
+  const bodyEl = dialog.querySelector("#appModalBody");
+  const target = bodyEl && bodyEl.querySelector ? bodyEl.querySelector(".sn-head") : null;
+  if (!head || !closeBtn || !target) return;
+  head.classList.add("modal__head--hidden");
+  dialog.classList.add("modal--content-head");
+  target.appendChild(closeBtn);
+  const labelId = opts.labelledBy || (target.querySelector(".sn-title") || {}).id;
+  if (labelId) dialog.setAttribute("aria-labelledby", labelId);
+}
+
 export function closeModal(result) {
   const dialog = modalRoot;
   if (!dialog) return;
@@ -55,6 +86,7 @@ export function closeModal(result) {
   }
   const head = dialog.querySelector(".modal__head");
   if (head) head.classList.remove("modal__head--nav");
+  restoreSharedHead(dialog);
   const done = modalResolve;
   const onClose = modalOnClose;
   modalResolve = null;
@@ -78,6 +110,10 @@ export function closeModal(result) {
  * @param {boolean} [opts.closeLeading] place dismiss before the title as back nav
  *   (left). Default dismiss (×) stays top-right for standard dialog close.
  * @param {Function} [opts.onClose] called from closeModal after the dialog hides
+ * @param {boolean} [opts.contentHead] hide the shared head and move × into the
+ *   body's `.sn-head` (episode detail only). Reset on close / next open.
+ * @param {string} [opts.labelledBy] id used for the dialog's aria-labelledby
+ *   when contentHead is set (defaults to the `.sn-title` id).
  * @returns {Promise<any>} resolves with the clicked action value (or undefined)
  */
 export function openModal(opts = {}) {
@@ -108,6 +144,8 @@ export function openModal(opts = {}) {
       }
     }
   }
+  // A replacement (or a reopen) starts from the normal shared head.
+  restoreSharedHead(dialog);
   const headEl = dialog.querySelector(".modal__head");
   const titleEl = dialog.querySelector("#appModalTitle");
   const closeBtn = dialog.querySelector("#appModalClose");
@@ -215,6 +253,8 @@ export function openModal(opts = {}) {
     dialog.querySelector("#appModalClose").style.display = "";
     delete dialog.dataset.persistent;
   }
+
+  applyContentHead(dialog, opts);
 
   const promise = new Promise((resolve) => {
     modalResolve = resolve;

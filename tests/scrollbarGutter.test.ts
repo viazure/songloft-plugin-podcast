@@ -48,3 +48,28 @@ describe("symmetric card insets and desktop scrollbars", () => {
     expect(rule).toMatch(/scrollbar-color:\s*auto/);
   });
 });
+
+describe("channel dialog desktop scrollbar stays inside the clipped dialog", () => {
+  const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
+
+  it("pads the desktop channel dialog so the pulled-out gutter is not clipped", () => {
+    const start = css.indexOf("@media (min-width: 721px)");
+    const end = css.indexOf("/* ---------- search ---------- */", start);
+    const block = css.slice(start, end);
+    // The list keeps the shared symmetric gutter treatment.
+    expect(block).toMatch(
+      /\.scroll-body,\s*\.channel-dialog__list\s*\{[^}]*margin-left:\s*-8px;\s*margin-right:\s*-8px;\s*scrollbar-gutter:\s*stable both-edges;/s
+    );
+    // .channel-dialog is overflow:hidden, so it must extend its clip box by the
+    // same 8px the list is pulled outward, otherwise the right gutter is cut.
+    expect(block).toMatch(
+      /\.channel-dialog\s*\{[^}]*padding-left:\s*8px;\s*padding-right:\s*8px;/s
+    );
+    expect(css).toMatch(/\.channel-dialog\s*\{[^}]*overflow:\s*hidden;/s);
+  });
+
+  it("does not add that padding on narrow screens where scrollbars are hidden", () => {
+    const base = /^\.channel-dialog\s*\{([^}]*)\}/m.exec(css)?.[1] || "";
+    expect(base).not.toMatch(/padding/);
+  });
+});

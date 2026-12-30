@@ -452,6 +452,15 @@ main .card.card--fill,
  * right card insets equal on every list and avoids layout shift on hover.
  */
 @media (min-width: 721px) {
+  /* .channel-dialog clips overflow. Without this padding the list's -8px side
+     margins push the right scrollbar gutter (stable both-edges) outside the
+     clip edge, so only part of the thumb was visible. The padding gives that
+     gutter room inside the clip; rows stay aligned with the header because
+     the header is inset by the same 8px. */
+  .channel-dialog {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
   .scroll-body,
   .channel-dialog__list {
     margin-left: -8px;
@@ -2568,8 +2577,8 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
 }
 .channel-dialog__cover-wrap { flex: 0 0 auto; }
 .channel-dialog__cover {
-  width: 72px;
-  height: 72px;
+  width: 96px;
+  height: 96px;
   border-radius: var(--radius-md);
   object-fit: cover;
   background: var(--surface-3);
@@ -2583,7 +2592,7 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
 .channel-dialog__hero-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .channel-dialog__hero-title {
   font-weight: 700;
-  font-size: 1.05rem;
+  font-size: 1.25rem;
   line-height: 1.3;
   overflow: hidden;
   display: -webkit-box;
@@ -2657,46 +2666,50 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
   cursor: text;
 }
 .channel-dialog__last-success { font-size: 0.75rem; }
+/* Skip intro/outro lives in the action row as a compact chip; the editor
+   panel below the row only takes space while it is expanded. */
+.channel-skip-btn__short { display: none; }
+.channel-dialog__actions > .channel-skip-btn .channel-dialog__skip-value {
+  font-weight: 500;
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.channel-dialog__actions > .channel-skip-btn .channel-dialog__skip-value[hidden] { display: none; }
+.channel-dialog__actions > .channel-skip-btn.is-set,
+.channel-dialog__actions > .channel-skip-btn.is-open {
+  background: var(--brand-soft);
+  border-color: var(--brand-soft);
+  color: var(--brand);
+}
+.channel-dialog__actions > .channel-skip-btn.is-set .channel-dialog__skip-value,
+.channel-dialog__actions > .channel-skip-btn.is-open .channel-dialog__skip-value {
+  color: var(--brand);
+}
 .channel-dialog__skip {
-  margin-top: 4px;
+  margin-top: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-2, var(--card));
   overflow: hidden;
 }
-.channel-dialog__skip-summary {
-  cursor: pointer;
-  list-style: none;
+.channel-dialog__skip[hidden] { display: none; }
+.channel-dialog__skip-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 12px 6px;
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--text);
-  user-select: none;
 }
-.channel-dialog__skip-summary::-webkit-details-marker { display: none; }
-.channel-dialog__skip-summary::before {
-  content: "▸";
-  display: inline-block;
-  margin-right: 6px;
-  color: var(--muted);
-  transition: transform 0.15s ease;
-}
-.channel-dialog__skip[open] > .channel-dialog__skip-summary::before {
-  transform: rotate(90deg);
-}
-.channel-dialog__skip-summary > span:first-of-type { flex: 1; }
-.channel-dialog__skip-value { font-weight: 500; font-size: 0.8rem; }
+.channel-dialog__skip-current { font-weight: 500; font-size: 0.8rem; }
 .channel-dialog__skip-hint {
   margin: 0;
   padding: 0 12px 8px;
   font-size: 0.72rem;
   line-height: 1.4;
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
 }
 .channel-dialog__skip-mount { display: block; }
 
@@ -2754,13 +2767,13 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
     gap: 8px;
   }
   .channel-dialog__cover {
-    width: 48px;
-    height: 48px;
+    width: 72px;
+    height: 72px;
     border-radius: var(--radius-sm);
     font-size: 1.05rem;
   }
   .channel-dialog__hero-title {
-    font-size: 0.95rem;
+    font-size: 1.12rem;
   }
   .channel-dialog__about {
     gap: 2px;
@@ -3008,6 +3021,16 @@ html.theme-dark .sub-grid.is-large .sub-card__frequent-badge {
 .sn-meta .channel-link:focus-visible {
   background: transparent;
   color: var(--brand);
+}
+.sn-meta .sn-show-name {
+  font-size: 0.88rem;
+  font-weight: 650;
+  color: var(--text);
+}
+.sn-meta .sn-show-name.channel-link:hover,
+.sn-meta .sn-show-name.channel-link:focus-visible {
+  color: var(--brand);
+  text-decoration: none;
 }
 .sn-title { font-size: 1.1rem; font-weight: 700; line-height: 1.35; }
 .sn-chapters {
@@ -3642,6 +3665,28 @@ input.skip-edit__field {
   color: var(--brand);
 }
 @media (max-width: 480px) {
+  /* Four controls share the phone action row: short visible label, full
+     accessible name stays on aria-label. The value is shown in the panel. */
+  .channel-dialog__actions > .channel-skip-btn {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .channel-skip-btn__label,
+  .channel-dialog__actions > .channel-skip-btn .channel-dialog__skip-value {
+    display: none;
+  }
+  .channel-skip-btn__short { display: inline; }
+  .channel-dialog__skip {
+    margin-top: 6px;
+  }
+  .channel-dialog__skip-head {
+    padding: 8px 10px 4px;
+  }
+  .channel-dialog__skip-hint {
+    padding: 0 10px 6px;
+  }
+}
+@media (max-width: 480px) {
   .channel-dialog__actions > .channel-order-btn {
     flex: 0 0 36px;
     width: 36px;
@@ -3822,4 +3867,136 @@ input.skip-edit__field {
 }
 .podcast-search__toggle {
   flex: 0 0 auto;
+}
+
+/* ---------- episode detail: content header (no separate「单集详情」bar) ---------- */
+/* The shared head is hidden only while episode detail is open; modal.js puts it
+   back on close or when another dialog opens. */
+.modal__head.modal__head--hidden { display: none; }
+/* Channel dialog: the top bar only holds the back button, with no divider
+   under it; the channel name in the hero is the dialog title. */
+.modal.modal--channel-nav .modal__head {
+  border-bottom: 0;
+  padding-bottom: 4px;
+}
+.channel-dialog .meta-line > .ep-date {
+  flex: 0 0 auto;
+  color: var(--muted-soft);
+  white-space: nowrap;
+}
+
+.modal--content-head .modal__body:has(> .sn-frame) {
+  padding: 0;
+  overflow: hidden;
+  min-height: 0;
+}
+.modal--content-head .sn-frame {
+  flex: 1 1 auto;
+  max-height: inherit;
+}
+.modal--content-head .sn-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+  padding: 14px 18px 10px;
+}
+/* Row 1 (date · show) shares its row with the moved ×, so it is the only row
+   that gives up space on the right. */
+.modal--content-head .sn-head > .sn-meta {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  min-height: var(--action-size);
+  margin-bottom: 2px;
+}
+.modal--content-head .sn-head > #appModalClose {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  margin: 0;
+}
+.modal--content-head .sn-head > .sn-title {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow-wrap: anywhere;
+}
+.modal--content-head .sn-head > .sn-duration {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.modal--content-head .sn-head > .sn-meta[hidden],
+.modal--content-head .sn-head > .sn-duration[hidden] { display: none; }
+/* No date and no show: the × sits beside the title, so only the title yields. */
+.modal--content-head .sn-head--no-meta > #appModalClose { align-self: start; }
+.modal--content-head .sn-head--no-meta > .sn-title {
+  grid-column: 1;
+  grid-row: 1;
+}
+.modal--content-head .sn-head--no-meta > .sn-duration { grid-row: 2; }
+@media (max-width: 560px) {
+  .modal--content-head .sn-head { padding: 12px 16px 8px; }
+}
+
+/* ---------- channel dialog: unsubscribe + channel star (subscribed only) ---------- */
+/* Plan B: on the right of the cover row, no extra row.
+   Desktop: two small text buttons. Phone (<=480px): two 36px icon buttons. */
+.channel-dialog__hero-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+.channel-dialog__hero-actions > .channel-dialog__manage-btn {
+  flex: 0 0 auto;
+  width: auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  white-space: nowrap;
+  font-size: 0.78rem;
+}
+/* The minus-circle icon is only for the phone icon button. */
+.channel-dialog__unsub-icon { display: none; }
+.channel-dialog__hero-actions > .channel-dialog__star-btn.is-on,
+.channel-dialog__hero-actions > .channel-dialog__star-btn[aria-pressed="true"] {
+  background: var(--brand-soft);
+  border-color: var(--brand-soft);
+  color: var(--brand);
+}
+/* The svg sets its own fill: none, so the solid star has to be set on the svg. */
+.channel-dialog__hero-actions > .channel-dialog__star-btn[aria-pressed="true"] .ico svg {
+  fill: currentColor;
+}
+@media (max-width: 480px) {
+  .channel-dialog__hero-actions {
+    gap: 6px;
+    margin-left: 2px;
+  }
+  .channel-dialog__hero-actions > .channel-dialog__manage-btn {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    flex: 0 0 36px;
+    display: inline-grid;
+    place-items: center;
+  }
+  .channel-dialog__hero-actions .channel-dialog__btn-label { display: none; }
+  .channel-dialog__unsub-icon { display: inline-flex; }
+  .channel-dialog__hero-actions .ico { width: 18px !important; height: 18px !important; }
+  /* Icon-only star: solid brand-coloured star, no tinted button background. */
+  .channel-dialog__hero-actions > .channel-dialog__star-btn.is-on,
+  .channel-dialog__hero-actions > .channel-dialog__star-btn[aria-pressed="true"] {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--brand);
+  }
 }

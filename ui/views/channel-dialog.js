@@ -10,12 +10,13 @@ import { escapeHtml } from "../lib/dom.js";
 import { absoluteCoverUrl, colorFromString, fmtTime } from "../lib/format.js";
 import { hydrateIconSlots, replaceIcon } from "../lib/icons.js";
 import { api } from "../lib/api.js";
-import { openModal, closeModal } from "../lib/modal.js";
+import { openModal, closeModal, uiConfirm } from "../lib/modal.js";
 import {
   mirrorPodcastAddsToHostQueue,
   notify,
   onQueueChange,
   reloadQueue,
+  reloadSubs,
   rememberListProgress,
 } from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
@@ -42,6 +43,7 @@ import {
 import * as Playback from "../lib/playback.js";
 import { getData } from "../lib/store.js";
 import { bindRowInteractions } from "./row-events.js";
+import { renderSubs } from "./subs.js";
 import { bindSkipEditor, renderSkipEditor, skipSummary } from "../lib/skipEditor.js";
 import {
   BATCH_ADD_CHUNK,
@@ -61,6 +63,8 @@ function emptyChannelState(subId = "") {
     title: "",
     customTitle: null,
     autoRefreshPaused: false,
+    /** Channel star (starredAt > 0 on the subscription). Separate from episode favourites. */
+    starred: false,
     author: "",
     description: "",
     url: "",
@@ -106,6 +110,7 @@ function prefillChannelFromSubs(subId) {
   state.title = sub.title || "";
   state.customTitle = typeof sub.customTitle === "string" && sub.customTitle.trim() ? sub.customTitle.trim() : null;
   state.autoRefreshPaused = sub.autoRefreshPaused === true;
+  state.starred = typeof sub.starredAt === "number" && sub.starredAt > 0;
   state.author = sub.author || "";
   state.description = sub.description || "";
   state.url = sub.channelUrl || sub.url || "";
@@ -262,6 +267,29 @@ function channelCoverHtml() {
   );
 }
 
+/** Star button label and pressed state follow the subscription's star. */
+function paintChannelStar(body) {
+  const btn = body.querySelector("#channelStar");
+  if (!btn) return;
+  const starred = !!state.starred;
+  const label = btn.querySelector("[data-channel-star-label]");
+  if (label) label.textContent = starred ? "取消星标" : "星标";
+  else btn.textContent = starred ? "取消星标" : "星标";
+  btn.setAttribute("aria-pressed", starred ? "true" : "false");
+  // Phones hide the text, so the accessible name lives on the button itself.
+  const name = starred ? "取消星标" : "星标";
+  btn.setAttribute("aria-label", name);
+  btn.setAttribute("title", name);
+  btn.classList.toggle("is-on", starred);
+}
+
+/** Repaint the subscription list / star rail behind the dialog, if it is on the page. */
+function refreshSubsBehind() {
+  try {
+    if (document.getElementById("subList")) renderSubs();
+  } catch (_) {}
+}
+
 function paintHero(body) {
   const cover = body.querySelector("#channelHeroCover");
   const title = body.querySelector("#channelHeroTitle");
@@ -328,6 +356,7 @@ function paintHero(body) {
     pauseToggle.textContent = state.autoRefreshPaused ? "恢复自动更新" : "暂停自动更新";
     pauseToggle.setAttribute("aria-pressed", state.autoRefreshPaused ? "true" : "false");
   }
+  paintChannelStar(body);
   const aliasInput = body.querySelector("#channelAliasInput");
   if (aliasInput && document.activeElement !== aliasInput) {
     aliasInput.value = state.customTitle || "";
@@ -340,15 +369,30 @@ function paintHero(body) {
   paintSkipEditor(body);
 }
 
-/** Keep the collapsed summary current; only build the form when expanded. */
+/** Keep the action-row summary current; only build the form when expanded. */
 function paintSkipEditor(body) {
   const box = body.querySelector("#channelSkipPanel");
   const mount = body.querySelector("#channelSkipMount");
   const valueEl = body.querySelector("[data-channel-skip-value]");
   if (!box || !mount) return;
 
+  const toggle = body.querySelector("#channelSkipToggle");
+  const currentEl = body.querySelector("[data-channel-skip-current]");
   const updateSummary = (intro, outro) => {
-    if (valueEl) valueEl.textContent = skipSummary(intro, outro);
+    const text = skipSummary(intro, outro);
+    const configured = text !== "未设置";
+    if (valueEl) {
+      valueEl.textContent = text;
+      // Unset channels keep the button short; the value only shows once set.
+      valueEl.hidden = !configured;
+    }
+    if (currentEl) currentEl.textContent = text;
+    if (toggle) {
+      toggle.classList.toggle("is-set", configured);
+      const label = configured ? `跳过片头片尾，${text}` : "跳过片头片尾";
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+    }
   };
   updateSummary(state.skipIntroSec, state.skipOutroSec);
 
@@ -386,18 +430,31 @@ function paintSkipEditor(body) {
     state.skipEditorRefresh = handle.refresh;
   };
 
-  box.addEventListener("toggle", () => {
-    if (box.open) build();
-  });
+  const setOpen = (open) => {
+    box.hidden = !open;
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      toggle.classList.toggle("is-open", open);
+    }
+    if (open) build();
+  };
+  if (toggle) {
+    toggle.addEventListener("click", () => setOpen(box.hidden));
+  }
   // Already open (e.g. restored markup) — mount immediately.
-  if (box.open) build();
+  if (!box.hidden) build();
 }
 
-function setModalTitle(text) {
-  const titleEl = document.getElementById("appModalTitle");
-  if (!titleEl) return;
-  titleEl.textContent = text || "";
-  titleEl.style.display = text ? "" : "none";
+/**
+ * The top bar only holds the back button; the dialog is named by the channel
+ * name in the hero (#channelHeroTitle), so nothing is written into the bar.
+ */
+function labelDialogByHeroTitle() {
+  const dialog = document.getElementById("appModal");
+  if (!dialog || typeof dialog.setAttribute !== "function") return;
+  if (!document.getElementById("channelHeroTitle")) return;
+  dialog.setAttribute("aria-labelledby", "channelHeroTitle");
+  if (dialog.classList) dialog.classList.add("modal--channel-nav");
 }
 
 /**
@@ -467,6 +524,8 @@ async function renderNextBatch(body) {
       const queueState = queueButtonState(ep, queueIndex, qOpts);
       return episodeRowHtml(ep, idx, {
         showDate: true,
+        // Channel dialog rows: no repeated show name;「日期 · 时长」, date shown on phones too.
+        dateDurationMeta: true,
         actions: [
           {
             act: "queue",
@@ -841,7 +900,6 @@ async function loadEpisodes(body, subId, opts = {}) {
 
   applyEpisodePayload(data, subId, { append: false });
   state.loading = false;
-  setModalTitle(state.customTitle || state.title || "");
   paintHero(body);
   paintIndexStatus(body);
 
@@ -933,6 +991,14 @@ export async function openChannelDialog(subId) {
     `<div class="channel-dialog__hero-title" id="channelHeroTitle"></div>` +
     `<div class="channel-dialog__hero-author muted" id="channelHeroAuthor" hidden></div>` +
     `<div class="channel-dialog__hero-count muted" id="channelHeroCount">${escapeHtml(initialCount)}</div>` +
+    `</div>` +
+    // Subscribed channel only: unsubscribe + channel star on the right of the cover row.
+    // Desktop shows short text; phones show icons only (labels hidden by CSS, names via aria-label).
+    `<div class="channel-dialog__hero-actions">` +
+    `<button type="button" class="btn btn--ghost channel-dialog__manage-btn" id="channelUnsubscribe" aria-label="取消订阅" title="取消订阅">` +
+    `<span class="channel-dialog__unsub-icon" data-icon="circleMinus" data-size="18"></span><span class="channel-dialog__btn-label">取消订阅</span></button>` +
+    `<button type="button" class="btn btn--ghost channel-dialog__manage-btn channel-dialog__star-btn" id="channelStar" aria-pressed="${state.starred ? "true" : "false"}" aria-label="${state.starred ? "取消星标" : "星标"}" title="${state.starred ? "取消星标" : "星标"}">` +
+    `<span data-icon="star" data-size="14"></span><span class="channel-dialog__btn-label" data-channel-star-label>${state.starred ? "取消星标" : "星标"}</span></button>` +
     `</div></div>` +
     `<div class="channel-dialog__about">` +
     `<div class="channel-dialog__desc" id="channelDesc" hidden></div>` +
@@ -953,21 +1019,27 @@ export async function openChannelDialog(subId) {
     `<button type="button" class="btn btn--ghost btn--sm" id="channelAliasReset" hidden>还原原名</button>` +
     `</div>` +
     `</div></div>` +
-    `<details class="channel-dialog__skip" id="channelSkipPanel">` +
-    `<summary class="channel-dialog__skip-summary">` +
-    `<span>跳过片头片尾</span>` +
-    `<span class="muted channel-dialog__skip-value" data-channel-skip-value></span>` +
-    `</summary>` +
-    `<p class="muted channel-dialog__skip-hint">本机生效，不影响投放音箱。有中途进度时仍从进度续播。</p>` +
-    `<div class="channel-dialog__skip-mount" id="channelSkipMount"></div>` +
-    `</details>` +
     `<div class="channel-dialog__actions">` +
     `<button type="button" class="chip-btn" id="channelRefresh" title="刷新该频道的节目">` +
     `<span data-icon="rotateCcw" data-size="14"></span><span data-refresh-label>刷新</span></button>` +
     `<button type="button" class="chip-btn" id="channelAddAll" title="把剧集追加到「播客」列表末尾" disabled>` +
     `<span data-icon="listPlus" data-size="14"></span><span>批量加入</span></button>` +
+    `<button type="button" class="chip-btn channel-skip-btn" id="channelSkipToggle" aria-expanded="false" aria-controls="channelSkipPanel" aria-label="跳过片头片尾" title="跳过片头片尾">` +
+    `<span data-icon="clock" data-size="14"></span>` +
+    `<span class="channel-skip-btn__label">跳过片头片尾</span>` +
+    `<span class="channel-skip-btn__short" aria-hidden="true">跳过</span>` +
+    `<span class="channel-dialog__skip-value" data-channel-skip-value hidden></span>` +
+    `</button>` +
     `<button type="button" class="chip-btn channel-order-btn" id="channelOrder" aria-pressed="false" aria-label="当前最新在前，点击切换为最早在前" title="当前最新在前，点击切换为最早在前">` +
     `<span data-icon="sortDesc" data-size="16"></span><span class="channel-order-btn__label">最新在前</span></button>` +
+    `</div>` +
+    `<div class="channel-dialog__skip" id="channelSkipPanel" hidden>` +
+    `<div class="channel-dialog__skip-head">` +
+    `<span class="channel-dialog__skip-title">跳过片头片尾</span>` +
+    `<span class="muted channel-dialog__skip-current" data-channel-skip-current></span>` +
+    `</div>` +
+    `<p class="muted channel-dialog__skip-hint">本机生效，不影响投放音箱。有中途进度时仍从进度续播。</p>` +
+    `<div class="channel-dialog__skip-mount" id="channelSkipMount"></div>` +
     `</div>` +
     `</div>` +
     `<div class="channel-batch-sheet" id="channelBatchSheet" hidden>` +
@@ -1045,7 +1117,6 @@ export async function openChannelDialog(subId) {
         r.subscription && typeof r.subscription.customTitle === "string" && r.subscription.customTitle
           ? r.subscription.customTitle
           : null;
-      setModalTitle(state.customTitle || state.title || "");
       paintHero(body);
       notify(state.customTitle ? "已更新显示别名" : "已还原原名", "ok");
       void reloadSubs();
@@ -1070,6 +1141,66 @@ export async function openChannelDialog(subId) {
   }
   if (aliasResetBtn) {
     aliasResetBtn.addEventListener("click", () => void saveAlias(""));
+  }
+
+  const starBtn = body.querySelector("#channelStar");
+  if (starBtn) {
+    starBtn.addEventListener("click", async () => {
+      if (starBtn.disabled) return;
+      const next = !state.starred;
+      starBtn.disabled = true;
+      try {
+        // Same endpoint and feedback as the subscription list's「星标 / 取消星标」.
+        const r = await api.starSubscription(subId, next);
+        if (!r || !r.ok) {
+          notify((r && r.error) || "星标保存失败", "err");
+          return;
+        }
+        const saved = r.subscription && typeof r.subscription.starredAt === "number" && r.subscription.starredAt > 0;
+        state.starred = r.subscription ? saved : next;
+        paintChannelStar(body);
+        notify(state.starred ? "已星标" : "已取消星标", "ok");
+        await reloadSubs();
+        refreshSubsBehind();
+      } catch (e) {
+        notify(String(e), "err");
+      } finally {
+        starBtn.disabled = false;
+      }
+    });
+  }
+
+  const unsubscribeBtn = body.querySelector("#channelUnsubscribe");
+  if (unsubscribeBtn) {
+    unsubscribeBtn.addEventListener("click", async () => {
+      if (unsubscribeBtn.disabled) return;
+      unsubscribeBtn.disabled = true;
+      // The shared confirm replaces the single modal, which closes this dialog.
+      // Cancelling the confirm reopens the channel; confirming leaves it closed.
+      let ok = false;
+      try {
+        ok = await uiConfirm({
+          title: "取消订阅",
+          message: "取消后该频道将从订阅列表移除。「播客」列表与进度不会自动清除。",
+          okText: "取消订阅",
+          danger: true,
+        });
+      } catch (_) {
+        ok = false;
+      }
+      if (!ok) {
+        await openChannelDialog(subId);
+        return;
+      }
+      try {
+        await api.deleteSubscription(subId);
+        notify("已取消订阅", "ok");
+        await reloadSubs();
+        refreshSubsBehind();
+      } catch (e) {
+        notify(String(e), "err");
+      }
+    });
   }
 
   const stopQueueUi = onQueueChange((index, opts) => {
@@ -1097,6 +1228,7 @@ export async function openChannelDialog(subId) {
       resetChannelState();
     },
   });
+  labelDialogByHeroTitle();
 
   body.querySelector("#channelAddAll").addEventListener("click", () => {
     const btn = body.querySelector("#channelAddAll");
