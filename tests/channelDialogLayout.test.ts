@@ -7,9 +7,9 @@ import {
 } from "../ui/lib/episodePages.js";
 
 describe("channel dialog narrow layout", () => {
-  const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8");
-  const dialogSrc = fs.readFileSync(path.join(process.cwd(), "ui/views/channel-dialog.js"), "utf8");
-  const modalSrc = fs.readFileSync(path.join(process.cwd(), "ui/lib/modal.js"), "utf8");
+  const css = fs.readFileSync(path.join(process.cwd(), "static/css/app.css"), "utf8").replace(/\r\n?/g, "\n");
+  const dialogSrc = fs.readFileSync(path.join(process.cwd(), "ui/views/channel-dialog.js"), "utf8").replace(/\r\n?/g, "\n");
+  const modalSrc = fs.readFileSync(path.join(process.cwd(), "ui/lib/modal.js"), "utf8").replace(/\r\n?/g, "\n");
 
   it("keeps desktop action chips non-shrinking and packs three actions on one phone row", () => {
     expect(css).toMatch(/\.channel-dialog__head\s*\{[^}]*flex-direction:\s*column/s);
@@ -230,7 +230,7 @@ describe("channel dialog narrow layout", () => {
   });
 
   it("renders channel dialog rows as 日期 · 时长 without the repeated show name", () => {
-    const rowsSrc = fs.readFileSync(path.join(process.cwd(), "ui/lib/rows.js"), "utf8");
+    const rowsSrc = fs.readFileSync(path.join(process.cwd(), "ui/lib/rows.js"), "utf8").replace(/\r\n?/g, "\n");
     expect(dialogSrc).toMatch(/dateDurationMeta:\s*true/);
     expect(rowsSrc).toMatch(/opts\.dateDurationMeta === true/);
     expect(rowsSrc).toMatch(/const showName = dateDuration\s*\?\s*""/);
@@ -244,7 +244,7 @@ describe("channel dialog narrow layout", () => {
     expect(helper).toContain("·");
     // Other lists keep the shared row default.
     for (const f of ["ui/views/recent.js", "ui/views/favorites.js", "ui/views/history.js", "ui/views/channel-preview.js"]) {
-      const src = fs.readFileSync(path.join(process.cwd(), f), "utf8");
+      const src = fs.readFileSync(path.join(process.cwd(), f), "utf8").replace(/\r\n?/g, "\n");
       expect(src).not.toMatch(/dateDurationMeta/);
     }
   });

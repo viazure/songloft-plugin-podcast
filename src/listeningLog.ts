@@ -746,6 +746,12 @@ export function getActiveListeningSession(
   return sessions.get(listeningSessionKey(feedUrl, guid)) || null;
 }
 
+/** Drop in-memory listening sessions after an external rewrite (backup import). */
+export function invalidateListeningSessionMemory(): void {
+  sessions.clear();
+  recentEnds.clear();
+}
+
 /** Test-only: clear in-memory session bookkeeping between cases. */
 export function __resetListeningSessionsForTests(): void {
   sessions.clear();

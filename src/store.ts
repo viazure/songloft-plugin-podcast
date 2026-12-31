@@ -1476,6 +1476,11 @@ function invalidateEpisodesMemoryCache(id?: string): void {
   episodesIndexMemoryCache = null;
 }
 
+/** Drop in-memory episode maps after an external rewrite (backup import). */
+export function invalidateSubscriptionMemoryCache(): void {
+  invalidateEpisodesMemoryCache();
+}
+
 async function storageDelete(key: string): Promise<void> {
   const storage = songloft.storage as {
     delete?: (key: string) => Promise<void>;

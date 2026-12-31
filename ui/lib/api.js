@@ -262,6 +262,9 @@ export const api = {
   opmlPreview: (text) => post("/api/opml/preview", { opml: text }),
   opmlImport: (text) => post("/api/opml/import", { opml: text }),
   opmlExport: () => get("/api/opml/export"),
+  backupExport: () => get("/api/backup/export"),
+  backupImport: (text, confirmed) =>
+    post("/api/backup/import", { text, confirmed: confirmed === true }),
 
   castMiot: (songId, deviceId) =>
     post("/api/cast/miot", deviceId ? { songId, deviceId } : { songId }),

@@ -349,6 +349,22 @@
 
         <div class="card settings-card">
           <div class="card__head">
+            <div class="card__head-main"><h2>备份与恢复</h2></div>
+          </div>
+          <p class="muted">
+            完整备份包含订阅、各频道单集、进度、收听历史、收藏和设置，以及收听流水。从备份导入会覆盖当前数据。订阅名单仍可用 OPML 单独导入导出。
+          </p>
+          <div class="row">
+            <button type="button" class="btn btn--primary" id="btnBackupExport">导出备份</button>
+          </div>
+          <div class="field" style="margin-top:12px">
+            <label for="backupImportFile">从备份导入</label>
+            <input id="backupImportFile" type="file" accept=".json,application/json" />
+          </div>
+        </div>
+
+        <div class="card settings-card">
+          <div class="card__head">
             <div class="card__head-main"><h2>最近日志</h2></div>
             <div class="toolbar">
               <button type="button" class="icon-btn" id="btnReloadLog" title="刷新日志">

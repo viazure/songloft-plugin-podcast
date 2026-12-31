@@ -99,6 +99,7 @@ import { normalizeFeedUrl } from "./hash";
 import { searchApplePodcasts } from "./podcastSearch";
 import { musicUrlHandler } from "./musicUrl";
 import { subscriptionSourceUrl } from "./xiaoyuzhou";
+import { exportBackup, importBackup, readBackupImportText } from "./backup";
 
 const router = createRouter();
 
@@ -1783,6 +1784,49 @@ router.post("/api/opml/import", async (req) => {
 router.get("/api/log", async () => {
   const log = await loadLog();
   return jsonResponse({ ok: true, log });
+});
+
+/** Full plugin backup: subscriptions, episodes, progress, history, favourites, settings. */
+router.get("/api/backup/export", async () => {
+  const result = await exportBackup();
+  if (!result.ok) return jsonResponse({ ok: false, error: result.error }, 400);
+  return jsonResponse({
+    ok: true,
+    filename: result.filename,
+    exportedAt: result.exportedAt,
+    content: result.content,
+    backup: result.backup,
+  });
+});
+
+/**
+ * Restore from a full backup. Validation happens before any write.
+ * `confirmed === true` is required because import overwrites current data.
+ */
+router.post("/api/backup/import", async (req) => {
+  const body = readJson(req);
+  const text = readBackupImportText(body);
+  if (!text.trim()) return jsonResponse({ ok: false, error: "需要备份文本" }, 400);
+  const confirmed = body.confirmed === true;
+  const result = await importBackup(text, confirmed);
+  if (!result.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: result.error,
+        needsConfirm: result.needsConfirm === true,
+        validated: result.validated === true,
+      },
+      result.needsConfirm ? 200 : 400
+    );
+  }
+  return jsonResponse({
+    ok: true,
+    imported: true,
+    subscriptionCount: result.subscriptionCount,
+    preImportSaved: result.preImportSaved,
+    tip: "备份已导入",
+  });
 });
 
 /** Export subscriptions as OPML 2.0 (flat outline list). */

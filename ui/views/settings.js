@@ -4,7 +4,15 @@ import { $ } from "../lib/dom.js";
 import { fmtTime } from "../lib/format.js";
 import { getData, patch } from "../lib/store.js";
 import { api } from "../lib/api.js";
-import { notify, castToSpeaker } from "../lib/actions.js";
+import {
+  notify,
+  castToSpeaker,
+  reloadFavorites,
+  reloadHistory,
+  reloadQueue,
+  reloadRecent,
+  reloadSubs,
+} from "../lib/actions.js";
 import * as Playback from "../lib/playback.js";
 import { escapeHtml } from "../lib/dom.js";
 import { copyText } from "../lib/clipboard.js";
@@ -13,6 +21,9 @@ import {
   applyListCardBordersSetting,
   normalizeListCardBorders,
 } from "../lib/displaySettings.js";
+import { downloadOrCopyExport } from "../lib/exportDownload.js";
+import { uiConfirm } from "../lib/modal.js";
+import { UI_CACHE_KEY, saveUiCache, cacheFromStoreData } from "../lib/uiCache.js";
 
 let selectedDeviceId = "";
 
@@ -235,6 +246,128 @@ export async function loadLog() {
   }
 }
 
+async function refreshPageDataAfterImport() {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(UI_CACHE_KEY);
+  } catch (_) {
+    /* cache clear is best-effort */
+  }
+  patch({
+    recent: [],
+    history: [],
+    favorites: [],
+    subs: [],
+    queueSongs: [],
+  });
+  await Promise.allSettled([
+    reloadRecent(),
+    reloadQueue(),
+    reloadFavorites(),
+    reloadSubs(),
+    reloadHistory(),
+    loadSettings(),
+  ]);
+  try {
+    const { renderRecent } = await import("./recent.js");
+    const { renderFavorites } = await import("./favorites.js");
+    const { renderSubs } = await import("./subs.js");
+    const { renderQueue } = await import("./queue.js");
+    const { renderHistory } = await import("./history.js");
+    renderRecent();
+    renderFavorites();
+    renderSubs();
+    renderQueue();
+    renderHistory();
+  } catch (_) {
+    /* views refresh on next paint if a module failed to load */
+  }
+  try {
+    saveUiCache(cacheFromStoreData(getData()));
+  } catch (_) {
+    /* persist is best-effort */
+  }
+}
+
+async function exportBackupFile() {
+  try {
+    const r = await api.backupExport();
+    if (!r || !r.ok) {
+      notify((r && r.error) || "导出备份失败", "err");
+      return;
+    }
+    await downloadOrCopyExport({
+      content: String(r.content || ""),
+      filename: r.filename || "podcast-backup.json",
+      mimeType: "application/json;charset=utf-8",
+      title: "导出备份",
+      successMessage: "已导出完整备份",
+    });
+  } catch (e) {
+    notify(String((e && e.message) || e || "导出备份失败"), "err");
+  }
+}
+
+function backupErrorMessage(result, fallback) {
+  if (result && typeof result.error === "string" && result.error.trim()) return result.error;
+  return fallback;
+}
+
+async function importBackupFromFile(file) {
+  if (!file) return;
+  let text = "";
+  try {
+    text = await file.text();
+  } catch (_) {
+    notify("无法读取所选文件", "err");
+    return;
+  }
+  if (!String(text || "").trim()) {
+    notify("备份文件是空的", "err");
+    return;
+  }
+
+  try {
+    JSON.parse(text);
+  } catch (_) {
+    notify("备份文件不是有效的 JSON，已拒绝导入", "err");
+    return;
+  }
+
+  let check;
+  try {
+    check = await api.backupImport(text, false);
+  } catch (e) {
+    notify(String((e && e.message) || e || "备份校验失败"), "err");
+    return;
+  }
+  if (!check || (check.ok !== true && check.needsConfirm !== true && check.validated !== true)) {
+    notify(backupErrorMessage(check, "这不是可用的备份文件"), "err");
+    return;
+  }
+
+  const ok = await uiConfirm({
+    title: "从备份导入",
+    message: "导入会覆盖当前的订阅、单集、进度、收听历史、收藏和设置。确定用这份备份替换现有数据吗？",
+    okText: "覆盖并导入",
+    cancelText: "取消",
+    danger: true,
+  });
+  if (!ok) return;
+
+  try {
+    const r = await api.backupImport(text, true);
+    if (!r || !r.ok) {
+      notify(backupErrorMessage(r, "导入失败"), "err");
+      return;
+    }
+    notify("备份已导入，正在刷新页面数据", "ok");
+    await refreshPageDataAfterImport();
+    notify("页面数据已刷新", "ok");
+  } catch (e) {
+    notify(String((e && e.message) || e || "导入失败"), "err");
+  }
+}
+
 export function bindSettings() {
   const save = $("btnSaveSchedule");
   if (save) {
@@ -430,6 +563,24 @@ export function bindSettings() {
 
   const reloadLog = $("btnReloadLog");
   if (reloadLog) reloadLog.addEventListener("click", () => loadLog());
+
+  const exportBackupBtn = $("btnBackupExport");
+  if (exportBackupBtn && exportBackupBtn.dataset.bound !== "1") {
+    exportBackupBtn.dataset.bound = "1";
+    exportBackupBtn.addEventListener("click", () => {
+      void exportBackupFile();
+    });
+  }
+
+  const backupFile = $("backupImportFile");
+  if (backupFile && backupFile.dataset.bound !== "1") {
+    backupFile.dataset.bound = "1";
+    backupFile.addEventListener("change", async () => {
+      const file = backupFile.files && backupFile.files[0];
+      backupFile.value = "";
+      await importBackupFromFile(file);
+    });
+  }
 
   paintAbout();
 }
