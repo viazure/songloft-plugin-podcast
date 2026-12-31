@@ -10,27 +10,119 @@ function requireBridge() {
   return b;
 }
 
+
+/**
+ * Host login expired / no permission.
+ *
+ * The host bridge (`common.js`) rejects non-2xx responses with an Error whose
+ * message is the body `error`/`message` or the status text. An expired login is
+ * answered by the host auth middleware with 401 and「无效的 token」or
+ *「缺少认证信息」, so the plugin only sees that text. Other hosts may hand back
+ * a failure object instead, so both shapes are recognised here and turned into
+ * one clear error whose String() is the message itself (callers toast String(e)).
+ */
+export const AUTH_EXPIRED_MESSAGE = "登录已失效或没有权限，请重新登录后再试";
+
+const AUTH_TEXT =
+  /无效的 token|缺少认证信息|需要 Bearer Token|未授权|unauthorized|invalid token|token (?:is )?expired|expired token|请通过账号登录|登录已失效|HTTP\s*401\b|\bstatus(?: code)?\s*401\b/i;
+
+function authStatusOf(value) {
+  if (!value || typeof value !== "object") return null;
+  for (const key of ["status", "statusCode", "httpStatus"]) {
+    const n = Number(value[key]);
+    if (n === 401) return n;
+  }
+  if (value.response && typeof value.response === "object") {
+    const n = Number(value.response.status);
+    if (n === 401) return n;
+  }
+  return null;
+}
+
+function authTextOf(value) {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value !== "object") return String(value);
+  const parts = [];
+  if (value instanceof Error) parts.push(value.message || "");
+  for (const key of ["error", "message", "reason", "detail", "statusText"]) {
+    if (typeof value[key] === "string") parts.push(value[key]);
+  }
+  if (value.body && typeof value.body === "object") parts.push(authTextOf(value.body));
+  return parts.join(" ");
+}
+
+/** True when a thrown error or a returned failure object means the login is gone. */
+export function isAuthFailure(value) {
+  if (value && typeof value === "object" && value.authExpired === true) return true;
+  if (value && typeof value === "object" && value.ok === true) return false;
+  if (authStatusOf(value) === 401) return true;
+  const text = authTextOf(value);
+  // Feed/CDN 403s (「源站拒绝访问」) are not a login problem.
+  if (/源站/.test(text)) return false;
+  return AUTH_TEXT.test(text);
+}
+
+export function authExpiredError(cause) {
+  const err = new Error(AUTH_EXPIRED_MESSAGE);
+  err.name = "AuthExpiredError";
+  err.authExpired = true;
+  err.cause = cause;
+  err.toString = () => AUTH_EXPIRED_MESSAGE;
+  return err;
+}
+
+/**
+ * Message for a failed write. Auth failures already carry the login hint;
+ * anything else keeps the host/plugin text, prefixed so it is clear the
+ * operation did not happen.
+ */
+export function mutationFailureMessage(e, fallback) {
+  if (isAuthFailure(e)) return AUTH_EXPIRED_MESSAGE;
+  const text = e && typeof e === "object" && typeof e.message === "string" ? e.message : String(e ?? "");
+  const clean = text.replace(/^Error:\s*/, "").trim();
+  if (!clean) return `${fallback}，没有成功`;
+  return `${fallback}：${clean}`;
+}
+
+/** A resolved write result that explicitly reports failure. */
+export function isFailedResult(result) {
+  return !!result && typeof result === "object" && result.ok === false;
+}
+
+async function guardAuth(promise) {
+  let result;
+  try {
+    result = await promise;
+  } catch (e) {
+    if (isAuthFailure(e)) throw authExpiredError(e);
+    throw e;
+  }
+  if (isAuthFailure(result)) throw authExpiredError(result);
+  return result;
+}
+
 async function get(path) {
-  return requireBridge().apiGet(path);
+  return guardAuth(requireBridge().apiGet(path));
 }
 
 async function post(path, body) {
-  return requireBridge().apiPost(path, body);
+  return guardAuth(requireBridge().apiPost(path, body));
 }
 
 async function put(path, body) {
   const b = requireBridge();
-  if (typeof b.apiPut === "function") return b.apiPut(path, body);
-  if (typeof b.apiRequest === "function") return b.apiRequest("PUT", path, body);
+  if (typeof b.apiPut === "function") return guardAuth(b.apiPut(path, body));
+  if (typeof b.apiRequest === "function") return guardAuth(b.apiRequest("PUT", path, body));
   throw new Error("apiPut 不可用");
 }
 
 async function del(path, body) {
   const b = requireBridge();
   if (typeof b.apiDelete === "function") {
-    return body != null ? b.apiDelete(path, body) : b.apiDelete(path);
+    return guardAuth(body != null ? b.apiDelete(path, body) : b.apiDelete(path));
   }
-  if (typeof b.apiRequest === "function") return b.apiRequest("DELETE", path, body);
+  if (typeof b.apiRequest === "function") return guardAuth(b.apiRequest("DELETE", path, body));
   throw new Error("apiDelete 不可用");
 }
 

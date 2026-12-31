@@ -9,7 +9,7 @@
 import { escapeHtml } from "../lib/dom.js";
 import { absoluteCoverUrl, colorFromString, fmtTime } from "../lib/format.js";
 import { hydrateIconSlots, replaceIcon } from "../lib/icons.js";
-import { api } from "../lib/api.js";
+import { api, isFailedResult, mutationFailureMessage } from "../lib/api.js";
 import { openModal, closeModal, uiConfirm } from "../lib/modal.js";
 import {
   mirrorPodcastAddsToHostQueue,
@@ -1153,7 +1153,7 @@ export async function openChannelDialog(subId) {
         // Same endpoint and feedback as the subscription list's「星标 / 取消星标」.
         const r = await api.starSubscription(subId, next);
         if (!r || !r.ok) {
-          notify((r && r.error) || "星标保存失败", "err");
+          notify(r && r.error ? mutationFailureMessage(r.error, "星标保存失败") : "星标保存失败", "err");
           return;
         }
         const saved = r.subscription && typeof r.subscription.starredAt === "number" && r.subscription.starredAt > 0;
@@ -1163,7 +1163,7 @@ export async function openChannelDialog(subId) {
         await reloadSubs();
         refreshSubsBehind();
       } catch (e) {
-        notify(String(e), "err");
+        notify(mutationFailureMessage(e, "星标保存失败"), "err");
       } finally {
         starBtn.disabled = false;
       }
@@ -1192,13 +1192,22 @@ export async function openChannelDialog(subId) {
         await openChannelDialog(subId);
         return;
       }
+      // The confirm already closed this channel dialog. If the delete fails
+      // (expired login, no permission, request error) say so and reopen it,
+      // so the screen does not look as if the channel was unsubscribed.
       try {
-        await api.deleteSubscription(subId);
+        const r = await api.deleteSubscription(subId);
+        if (isFailedResult(r)) {
+          notify(mutationFailureMessage(r.error || r.reason || "", "取消订阅失败"), "err");
+          await openChannelDialog(subId);
+          return;
+        }
         notify("已取消订阅", "ok");
         await reloadSubs();
         refreshSubsBehind();
       } catch (e) {
-        notify(String(e), "err");
+        notify(mutationFailureMessage(e, "取消订阅失败"), "err");
+        await openChannelDialog(subId);
       }
     });
   }

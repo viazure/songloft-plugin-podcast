@@ -1281,6 +1281,15 @@ html:not(.list-card-borders) .layout.queue-hidden #tab-history .ep-row + .ep-row
   to { transform: rotate(360deg); }
 }
 
+.btn.is-subscribing:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.btn.is-subscribing .q-spinner {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+}
+
 /* Refresh busy swaps the icon for .q-spinner; clicks stay enabled for silent no-op. */
 .icon-btn.is-refreshing,
 .chip-btn.is-refreshing {

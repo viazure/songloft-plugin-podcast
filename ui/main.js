@@ -32,7 +32,7 @@ import {
   shouldBackgroundFeedRefresh,
   shouldBootFeedRefresh,
 } from "./lib/uiCache.js";
-import { api } from "./lib/api.js";
+import { api, AUTH_EXPIRED_MESSAGE, isAuthFailure } from "./lib/api.js";
 
 import { renderRecent, bindRecentToolbar, bindRecentQueueState, requestFeedRefresh } from "./views/recent.js";
 import { renderFavorites, bindFavoritesToolbar, bindFavoritesQueueState } from "./views/favorites.js";
@@ -421,6 +421,14 @@ async function init() {
 
   window.addEventListener("pagehide", () => persistUiCache());
 }
+
+// Some write actions (group edits, for example) do not catch request errors.
+// When the login has expired, still tell the user instead of doing nothing.
+window.addEventListener("unhandledrejection", (ev) => {
+  if (!isAuthFailure(ev && ev.reason)) return;
+  ev.preventDefault();
+  toast(AUTH_EXPIRED_MESSAGE, "err");
+});
 
 init().catch((e) => {
   // Last-resort guard: never leave the page blank without explaining why.

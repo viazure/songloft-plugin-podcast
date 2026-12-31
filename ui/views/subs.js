@@ -6,7 +6,7 @@ import { getData, patch } from "../lib/store.js";
 import { moreMenuHtml, bindCoverFallbacks } from "../lib/rows.js";
 import { reloadSubs, notify } from "../lib/actions.js";
 import { copyText } from "../lib/clipboard.js";
-import { api } from "../lib/api.js";
+import { api, isFailedResult, mutationFailureMessage } from "../lib/api.js";
 import {
   REFRESH_BUSY_TOAST,
   REFRESH_MENU_BUSY_LABEL,
@@ -1040,10 +1040,19 @@ export function renderSubs() {
             danger: true,
           });
           if (!ok) return;
-          await api.deleteSubscription(sub.id);
-          notify("已取消订阅", "ok");
-          await reloadSubs();
-          renderSubs();
+          // Previously uncaught: an expired login rejected here and nothing was shown.
+          try {
+            const r = await api.deleteSubscription(sub.id);
+            if (isFailedResult(r)) {
+              notify(mutationFailureMessage(r.error || r.reason || "", "取消订阅失败"), "err");
+              return;
+            }
+            notify("已取消订阅", "ok");
+            await reloadSubs();
+            renderSubs();
+          } catch (e) {
+            notify(mutationFailureMessage(e, "取消订阅失败"), "err");
+          }
         }
       });
     });
@@ -1514,12 +1523,13 @@ export function bindSubsToolbar() {
   const btnAdd = $("btnAdd");
   if (btnAdd) {
     btnAdd.addEventListener("click", async () => {
+      if (btnAdd.disabled) return;
       const url = ($("feedUrl").value || "").trim();
       if (!url) {
         notify("请填写 RSS URL", "warn");
         return;
       }
-      btnAdd.disabled = true;
+      setSubscribeButtonBusy(btnAdd, "添加中…");
       try {
         const r = await api.addSubscription(url);
         if (!r.ok) notify(r.error || "添加失败", "err");
@@ -1533,6 +1543,9 @@ export function bindSubsToolbar() {
       } catch (e) {
         notify(String(e), "err");
       } finally {
+        btnAdd.classList.remove("is-subscribing");
+        btnAdd.removeAttribute("aria-busy");
+        btnAdd.textContent = "添加并拉取";
         btnAdd.disabled = false;
       }
     });
@@ -1601,6 +1614,20 @@ function bindAddSubKeyboardInset(card) {
   });
 }
 
+function setSubscribeButtonBusy(btn, label) {
+  btn.disabled = true;
+  btn.classList.add("is-subscribing");
+  btn.setAttribute("aria-busy", "true");
+  btn.innerHTML = '<span class="q-spinner" aria-hidden="true"></span>' + label;
+}
+
+function resetSearchSubscribeButton(btn) {
+  btn.classList.remove("is-subscribing");
+  btn.removeAttribute("aria-busy");
+  btn.textContent = "订阅";
+  btn.disabled = false;
+}
+
 /** Apple Podcasts search inside the add-subscription card (backend proxy). */
 function bindPodcastSearch(hooks = {}) {
   const input = $("podcastSearch");
@@ -1613,6 +1640,7 @@ function bindPodcastSearch(hooks = {}) {
   let seq = 0;
   let results = [];
   let resultsCollapsed = false;
+  const pendingSearches = new Set();
 
   const renderResultsBar = () => {
     if (!results.length) return;
@@ -1688,18 +1716,36 @@ function bindPodcastSearch(hooks = {}) {
       });
       const btn = row.querySelector("[data-search-subscribe]");
       if (!btn || btn.disabled) return;
+      if (pendingSearches.has(row.getAttribute("data-feed-url") || "")) {
+        setSubscribeButtonBusy(btn, "订阅中…");
+      }
       btn.addEventListener("click", async () => {
         const feedUrl = row.getAttribute("data-feed-url") || "";
         if (!feedUrl) return;
-        btn.disabled = true;
+        if (btn.disabled || pendingSearches.has(feedUrl)) return;
+        pendingSearches.add(feedUrl);
+        setSubscribeButtonBusy(btn, "订阅中…");
+        const restore = () => {
+          pendingSearches.delete(feedUrl);
+          let current = btn;
+          resultsBox.querySelectorAll("[data-search-row]").forEach((currentRow) => {
+            if ((currentRow.getAttribute("data-feed-url") || "") === feedUrl) {
+              current = currentRow.querySelector("[data-search-subscribe]") || current;
+            }
+          });
+          if (current === btn || current.getAttribute("aria-busy") === "true") {
+            resetSearchSubscribeButton(current);
+          }
+        };
         try {
           const r = await api.addSubscription(feedUrl);
           if (!r || !r.ok) {
             notify((r && r.error) || "添加失败", "err");
-            btn.disabled = false;
+            restore();
             return;
           }
           notify(addedSubscriptionNotice(r), "ok");
+          pendingSearches.delete(feedUrl);
           const item = results.find((x) => x.feedUrl === feedUrl);
           if (item) item.subscribed = true;
           paintResults();
@@ -1707,7 +1753,11 @@ function bindPodcastSearch(hooks = {}) {
           renderSubs();
         } catch (e) {
           notify(String((e && e.message) || e), "err");
-          btn.disabled = false;
+          if (pendingSearches.has(feedUrl)) {
+            restore();
+          } else {
+            btn.disabled = false;
+          }
         }
       });
     });
