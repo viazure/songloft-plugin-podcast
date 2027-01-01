@@ -1223,9 +1223,9 @@ export async function openChannelDialog(subId) {
     body,
     size: "wide",
     actions: [],
-    closeIcon: "arrowLeft",
-    closeLabel: "返回",
-    closeLeading: true,
+    closeIcon: "x",
+    closeLabel: "关闭",
+    closeInHero: true,
     onClose: () => {
       try {
         stopRefreshUi();

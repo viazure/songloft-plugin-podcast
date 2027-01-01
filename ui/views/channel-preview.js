@@ -124,9 +124,9 @@ export async function openChannelPreview(feedUrl, seed = {}) {
     body,
     size: "wide",
     actions: [],
-    closeIcon: "arrowLeft",
-    closeLabel: "返回",
-    closeLeading: true,
+    closeIcon: "x",
+    closeLabel: "关闭",
+    closeInHero: true,
   });
 
   let data;

@@ -53,8 +53,21 @@ function restoreSharedHead(dialog) {
   if (head && closeBtn && closeBtn.parentElement !== head) head.appendChild(closeBtn);
   if (head && head.classList) head.classList.remove("modal__head--hidden");
   if (dialog.classList) dialog.classList.remove("modal--content-head");
+  if (dialog.classList) dialog.classList.remove("modal--channel-close");
   if (dialog.classList) dialog.classList.remove("modal--channel-nav");
   if (typeof dialog.removeAttribute === "function") dialog.removeAttribute("aria-labelledby");
+}
+
+function applyChannelHeroClose(dialog, opts) {
+  if (!opts || !opts.closeInHero) return;
+  const head = dialog.querySelector(".modal__head");
+  const closeBtn = dialog.querySelector("#appModalClose");
+  const bodyEl = dialog.querySelector("#appModalBody");
+  const target = bodyEl && bodyEl.querySelector ? bodyEl.querySelector(".channel-dialog__hero") : null;
+  if (!head || !closeBtn || !target) return;
+  head.classList.add("modal__head--hidden");
+  dialog.classList.add("modal--channel-close");
+  target.appendChild(closeBtn);
 }
 
 function applyContentHead(dialog, opts) {
@@ -255,6 +268,7 @@ export function openModal(opts = {}) {
   }
 
   applyContentHead(dialog, opts);
+  applyChannelHeroClose(dialog, opts);
 
   const promise = new Promise((resolve) => {
     modalResolve = resolve;

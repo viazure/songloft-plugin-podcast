@@ -1795,7 +1795,6 @@ router.get("/api/backup/export", async () => {
     filename: result.filename,
     exportedAt: result.exportedAt,
     content: result.content,
-    backup: result.backup,
   });
 });
 

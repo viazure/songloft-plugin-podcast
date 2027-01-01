@@ -4009,3 +4009,29 @@ input.skip-edit__field {
     color: var(--brand);
   }
 }
+
+/* Channel dialog: close stays alone at the top-right corner.
+   Unsubscribe and star stay on the right of the cover row, aligned to the bottom. */
+.modal.modal--channel-close .modal__head { display: none; }
+.modal.modal--channel-close .channel-dialog__hero {
+  position: relative;
+  align-items: flex-start;
+  padding-right: 188px;
+}
+.modal.modal--channel-close .channel-dialog__hero > #appModalClose {
+  position: absolute;
+  top: 0;
+  right: 0;
+  margin: 0;
+}
+.modal.modal--channel-close .channel-dialog__hero-actions {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  margin: 0;
+}
+@media (max-width: 480px) {
+  .modal.modal--channel-close .channel-dialog__hero {
+    padding-right: 92px;
+  }
+}

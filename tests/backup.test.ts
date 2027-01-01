@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HTTPRequest } from "@songloft/plugin-sdk";
 import { handleHTTP } from "../src/router";
-import { BACKUP_FORMAT } from "../src/backup";
+import { BACKUP_FORMAT, exportBackup } from "../src/backup";
+import { stableHash } from "../src/hash";
 import {
   __resetStorageLocksForTests,
+  withStorageLock,
   defaultHistoryIndexFields,
   loadSubscriptions,
   saveSubscriptions,
@@ -162,11 +165,42 @@ async function seedFullState() {
   return bag;
 }
 
+type DigestGlobals = {
+  __podcastBackupNodeDigest?: (algo: "sha256" | "md5", input: string) => string;
+  __podcastBackupDisableNativeDigest?: boolean;
+};
+
+/** Node stand-in for the host native digest, aligned on UTF-8 input. */
+function installNodeDigest() {
+  (globalThis as DigestGlobals).__podcastBackupNodeDigest = (algo, input) =>
+    createHash(algo).update(input, "utf8").digest("hex");
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+
+function canonicalOf(doc: { format: string; formatVersion: number; exportedAt: string; data: unknown }): string {
+  return stableStringify({
+    format: doc.format,
+    formatVersion: doc.formatVersion,
+    exportedAt: doc.exportedAt,
+    data: doc.data,
+  });
+}
+
 describe("podcast full backup", () => {
   let bag: Bag;
 
   beforeEach(async () => {
     bag = installStorage();
+    installNodeDigest();
     (globalThis as unknown as { __bag: Bag }).__bag = bag;
   });
 
@@ -175,6 +209,8 @@ describe("podcast full backup", () => {
     __resetListeningSessionsForTests();
     delete (globalThis as unknown as { songloft?: unknown }).songloft;
     delete (globalThis as unknown as { __bag?: Bag }).__bag;
+    delete (globalThis as DigestGlobals).__podcastBackupNodeDigest;
+    delete (globalThis as DigestGlobals).__podcastBackupDisableNativeDigest;
   });
 
   it("exports a complete backup document", async () => {
@@ -184,7 +220,9 @@ describe("podcast full backup", () => {
     expect(res.json.ok).toBe(true);
     expect(res.json.filename).toMatch(/^podcast-backup-\d{8}\.json$/);
 
-    const backup = res.json.backup;
+    expect(Object.keys(res.json).sort()).toEqual(["content", "exportedAt", "filename", "ok"]);
+    expect(res.json).not.toHaveProperty("backup");
+    const backup = JSON.parse(res.json.content);
     expect(backup.format).toBe(BACKUP_FORMAT);
     expect(backup.formatVersion).toBe(1);
     expect(typeof backup.exportedAt).toBe("string");
@@ -201,8 +239,9 @@ describe("podcast full backup", () => {
     expect(backup.data.listening_log).toHaveLength(1);
     expect(backup.data.listening_sessions["https://example.com/alpha.xml::g1"].listenedSec).toBe(8);
     expect(backup.data.subscriptions_layout).toMatchObject({ version: 2, state: "ready" });
-    expect(JSON.parse(res.json.content).checksum).toBe(backup.checksum);
+    expect(backup.checksum).toMatch(/^sha256:[0-9a-f]{64}$/);
   });
+
 
   it("round-trips through import and restores subscriptions", async () => {
     await seedFullState();
@@ -406,5 +445,187 @@ describe("podcast full backup", () => {
     expect(bag[subEpisodesKey("alpha")]).toHaveLength(1);
     expect(bag[subEpisodesKey("beta")]).toHaveLength(1);
     expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+  });
+});
+
+describe("podcast backup checksum formats", () => {
+  let bag: Bag;
+
+  beforeEach(async () => {
+    bag = installStorage();
+    (globalThis as unknown as { __bag: Bag }).__bag = bag;
+    installNodeDigest();
+  });
+
+  afterEach(() => {
+    __resetStorageLocksForTests();
+    __resetListeningSessionsForTests();
+    delete (globalThis as unknown as { songloft?: unknown }).songloft;
+    delete (globalThis as unknown as { __bag?: Bag }).__bag;
+    delete (globalThis as DigestGlobals).__podcastBackupNodeDigest;
+    delete (globalThis as DigestGlobals).__podcastBackupDisableNativeDigest;
+  });
+
+  async function exportDoc() {
+    const exported = parse(await handleHTTP(req("GET", "/api/backup/export")));
+    expect(exported.json.ok).toBe(true);
+    return JSON.parse(exported.json.content);
+  }
+
+  async function importDoc(doc: unknown) {
+    return parse(
+      await handleHTTP(req("POST", "/api/backup/import", { text: JSON.stringify(doc), confirmed: true }))
+    );
+  }
+
+  it("exports a sha256 checksum matching node:crypto over the canonical payload, including Chinese and emoji", async () => {
+    await seedFullState();
+    bag.settings = { showBadges: false, note: "中文播客 · 深夜电台「第一集」", emoji: "🎙️🎧👨‍👩‍👧🇨🇳" };
+    const doc = await exportDoc();
+    expect(doc.formatVersion).toBe(1);
+    const canonical = canonicalOf(doc);
+    expect(canonical).toContain("深夜电台");
+    expect(canonical).toContain("🎙️");
+    const expected = createHash("sha256").update(canonical, "utf8").digest("hex");
+    expect(doc.checksum).toBe(`sha256:${expected}`);
+
+    await saveSubscriptions([sub("other", [ep("gx", "Other")])]);
+    const imported = await importDoc(doc);
+    expect(imported.json.ok).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+    expect((bag.settings as { emoji: string }).emoji).toBe("🎙️🎧👨‍👩‍👧🇨🇳");
+  });
+
+  it("uses the host sha256Bytes when the host provides it", async () => {
+    await seedFullState();
+    const calls: string[] = [];
+    const cryptoObj = globalThis.crypto as unknown as Record<string, unknown>;
+    cryptoObj.sha256Bytes = (input: string) => {
+      calls.push(input);
+      const hex = createHash("sha256").update(input, "utf8").digest("hex").toUpperCase();
+      return { _hex: hex, toString: () => hex };
+    };
+    try {
+      const doc = await exportDoc();
+      expect(calls.length).toBe(1);
+      expect(doc.checksum).toBe(`sha256:${createHash("sha256").update(canonicalOf(doc), "utf8").digest("hex")}`);
+    } finally {
+      delete cryptoObj.sha256Bytes;
+    }
+  });
+
+  it("accepts an md5-prefixed checksum", async () => {
+    await seedFullState();
+    const doc = await exportDoc();
+    doc.checksum = `md5:${createHash("md5").update(canonicalOf(doc), "utf8").digest("hex")}`;
+    await saveSubscriptions([sub("other", [ep("gx", "Other")])]);
+    const imported = await importDoc(doc);
+    expect(imported.json.ok).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+  });
+
+  it("imports a small legacy backup with an unprefixed FNV-1a checksum", async () => {
+    await seedFullState();
+    const doc = await exportDoc();
+    doc.checksum = stableHash(canonicalOf(doc), 16);
+    expect(doc.checksum).toMatch(/^[0-9a-f]{16}$/);
+    await saveSubscriptions([sub("other", [ep("gx", "Other")])]);
+    const imported = await importDoc(doc);
+    expect(imported.json.ok).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+  });
+
+  it("still rejects a damaged legacy backup", async () => {
+    await seedFullState();
+    const doc = await exportDoc();
+    doc.checksum = stableHash(canonicalOf(doc), 16);
+    doc.data.favorites = [];
+    const res = await importDoc(doc);
+    expect(res.status).toBe(400);
+    expect(String(res.json.error)).toMatch(/校验值不符/);
+  });
+
+  it("refuses a legacy FNV-1a backup whose canonical payload exceeds 2MB, quickly", async () => {
+    await seedFullState();
+    const doc = await exportDoc();
+    doc.data.settings = { blob: "旧".repeat(1_500_000) + "x".repeat(700_000) };
+    const canonical = canonicalOf(doc);
+    expect(canonical.length).toBeGreaterThan(2 * 1024 * 1024);
+    doc.checksum = "0123456789abcdef";
+    const before = JSON.stringify(bag[SUBS_KEY]);
+    const t0 = performance.now();
+    const res = await importDoc(doc);
+    const elapsed = performance.now() - t0;
+    expect(res.status).toBe(400);
+    expect(String(res.json.error)).toContain("旧版校验格式");
+    expect(String(res.json.error)).toContain("体积过大");
+    expect(String(res.json.error)).toContain("新版重新导出");
+    expect(elapsed).toBeLessThan(5000);
+    expect(JSON.stringify(bag[SUBS_KEY])).toBe(before);
+  });
+
+  it("accepts a legacy checksum right at the guard only through FNV, and new format above 2MB", async () => {
+    await seedFullState();
+    const doc = await exportDoc();
+    doc.data.settings = { blob: "y".repeat(2 * 1024 * 1024 + 10) };
+    doc.checksum = `sha256:${createHash("sha256").update(canonicalOf(doc), "utf8").digest("hex")}`;
+    const imported = await importDoc(doc);
+    expect(imported.json.ok).toBe(true);
+  });
+
+  it.each([
+    ["sha1:" + "a".repeat(40)],
+    ["sha256:" + "a".repeat(63)],
+    ["sha256:" + "A".repeat(64)],
+    ["md5:" + "g".repeat(32)],
+    ["abc"],
+    ["0123456789ABCDEF"],
+    ["0123456789abcdef00"],
+  ])("rejects unknown or malformed checksum %s", async (checksum) => {
+    await seedFullState();
+    const doc = await exportDoc();
+    doc.checksum = checksum;
+    const before = JSON.stringify(bag[SUBS_KEY]);
+    const res = await importDoc(doc);
+    expect(res.status).toBe(400);
+    expect(res.json.ok).toBe(false);
+    expect(String(res.json.error)).toMatch(/格式无法识别/);
+    expect(JSON.stringify(bag[SUBS_KEY])).toBe(before);
+  });
+
+  it("fails export explicitly when no native digest is available, without falling back to FNV-1a", async () => {
+    await seedFullState();
+    (globalThis as DigestGlobals).__podcastBackupDisableNativeDigest = true;
+    const res = parse(await handleHTTP(req("GET", "/api/backup/export")));
+    expect(res.status).toBe(400);
+    expect(res.json.ok).toBe(false);
+    expect(String(res.json.error)).toContain("原生摘要");
+    expect(res.json.content).toBeUndefined();
+  });
+
+  it("releases the storage lock before computing the checksum", async () => {
+    await seedFullState();
+    let competitorRan = false;
+    let competitorRanBeforeDigest: boolean | null = null;
+    const originalGet = songloft.storage.get.bind(songloft.storage);
+    let queued = false;
+    (songloft.storage as unknown as { get: (k: string) => Promise<unknown> }).get = async (key: string) => {
+      const value = await originalGet(key);
+      if (!queued) {
+        queued = true;
+        void withStorageLock(SUBS_KEY, async () => {
+          competitorRan = true;
+        });
+      }
+      return value;
+    };
+    const nodeDigest = (globalThis as DigestGlobals).__podcastBackupNodeDigest!;
+    (globalThis as DigestGlobals).__podcastBackupNodeDigest = (algo, input) => {
+      competitorRanBeforeDigest = competitorRan;
+      return nodeDigest(algo, input);
+    };
+    const result = await exportBackup();
+    expect(result.ok).toBe(true);
+    expect(competitorRanBeforeDigest).toBe(true);
   });
 });

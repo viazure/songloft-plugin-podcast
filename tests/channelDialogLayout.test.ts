@@ -133,11 +133,12 @@ describe("channel dialog narrow layout", () => {
     expect(handler).not.toContain("btn.textContent = prev");
   });
 
-  it("uses a leading back control with channel hero and no footer close action", () => {
+  it("puts the channel close control on the right of the cover row", () => {
     expect(dialogSrc).toMatch(/actions:\s*\[\s*\]/);
-    expect(dialogSrc).toMatch(/closeIcon:\s*"arrowLeft"/);
-    expect(dialogSrc).toMatch(/closeLabel:\s*"返回"/);
-    expect(dialogSrc).toMatch(/closeLeading:\s*true/);
+    expect(dialogSrc).toMatch(/closeIcon:\s*"x"/);
+    expect(dialogSrc).toMatch(/closeLabel:\s*"关闭"/);
+    expect(dialogSrc).toMatch(/closeInHero:\s*true/);
+    expect(dialogSrc).not.toMatch(/closeLeading:\s*true/);
     expect(dialogSrc).toMatch(/onClose:\s*\(\)\s*=>/);
     expect(dialogSrc).toMatch(/resetChannelState\(\)/);
     expect(dialogSrc).toMatch(/stopRefreshUi/);
@@ -202,12 +203,15 @@ describe("channel dialog narrow layout", () => {
 
   it("drops the repeated channel name and divider from the top bar", () => {
     expect(dialogSrc).not.toMatch(/appModalTitle/);
-    expect(dialogSrc).toMatch(/closeLeading:\s*true/);
-    expect(dialogSrc).toMatch(/closeIcon:\s*"arrowLeft"/);
+    expect(dialogSrc).toMatch(/closeInHero:\s*true/);
+    expect(dialogSrc).toMatch(/closeIcon:\s*"x"/);
     expect(dialogSrc).toMatch(/classList\.add\("modal--channel-nav"\)/);
     // Closing or opening another dialog clears the channel-only head style.
     expect(modalSrc).toMatch(/classList\.remove\("modal--channel-nav"\)/);
     expect(css).toMatch(/\.modal\.modal--channel-nav \.modal__head\s*\{[^}]*border-bottom:\s*0/s);
+    expect(css).toMatch(/\.modal\.modal--channel-close \.modal__head\s*\{[^}]*display:\s*none/s);
+    expect(modalSrc).toMatch(/closeInHero/);
+    expect(modalSrc).toMatch(/channel-dialog__hero/);
   });
 
   it("enlarges the channel cover and title on desktop and phone", () => {
