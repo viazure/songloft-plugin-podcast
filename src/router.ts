@@ -100,6 +100,7 @@ import { searchApplePodcasts } from "./podcastSearch";
 import { musicUrlHandler } from "./musicUrl";
 import { subscriptionSourceUrl } from "./xiaoyuzhou";
 import { exportBackup, importBackup, readBackupImportText } from "./backup";
+import { base64ToBytes, bytesToBase64, gunzipToText, gzipText } from "./backupGzip";
 
 const router = createRouter();
 
@@ -1790,11 +1791,17 @@ router.get("/api/log", async () => {
 router.get("/api/backup/export", async () => {
   const result = await exportBackup();
   if (!result.ok) return jsonResponse({ ok: false, error: result.error }, 400);
+  // The document is unchanged; it is only wrapped in gzip. The host bridge
+  // reads plugin responses as text and parses JSON, so the gzip bytes travel
+  // as base64 and the UI turns them back into bytes before downloading.
+  const packed = gzipText(result.content);
+  if (!packed.ok) return jsonResponse({ ok: false, error: packed.error }, 400);
   return jsonResponse({
     ok: true,
     filename: result.filename,
     exportedAt: result.exportedAt,
-    content: result.content,
+    encoding: "gzip-base64",
+    contentBase64: bytesToBase64(packed.bytes),
   });
 });
 
@@ -1804,7 +1811,18 @@ router.get("/api/backup/export", async () => {
  */
 router.post("/api/backup/import", async (req) => {
   const body = readJson(req);
-  const text = readBackupImportText(body);
+  let text = "";
+  if (typeof body.gzipBase64 === "string") {
+    // Compressed backup: decode and inflate before the usual validation.
+    // Any damage is rejected here, before importBackup can write anything.
+    const packed = base64ToBytes(body.gzipBase64);
+    if (!packed) return jsonResponse({ ok: false, error: "压缩备份数据无法解码，已拒绝导入" }, 400);
+    const unpacked = gunzipToText(packed);
+    if (!unpacked.ok) return jsonResponse({ ok: false, error: unpacked.error }, 400);
+    text = unpacked.text;
+  } else {
+    text = readBackupImportText(body);
+  }
   if (!text.trim()) return jsonResponse({ ok: false, error: "需要备份文本" }, 400);
   const confirmed = body.confirmed === true;
   const result = await importBackup(text, confirmed);

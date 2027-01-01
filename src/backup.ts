@@ -324,7 +324,7 @@ function episodeKeysFromSubscriptions(subscriptions: unknown): string[] {
 
 function backupFilename(exportedAt: string): string {
   const stamp = exportedAt.slice(0, 10).replace(/-/g, "") || "backup";
-  return `podcast-backup-${stamp}.json`;
+  return `podcast-backup-${stamp}.json.gz`;
 }
 
 function invalidateCaches(): void {

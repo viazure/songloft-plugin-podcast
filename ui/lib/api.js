@@ -265,6 +265,9 @@ export const api = {
   backupExport: () => get("/api/backup/export"),
   backupImport: (text, confirmed) =>
     post("/api/backup/import", { text, confirmed: confirmed === true }),
+  /** Compressed backup: standard base64 of the gzip file bytes. */
+  backupImportGzip: (gzipBase64, confirmed) =>
+    post("/api/backup/import", { gzipBase64, confirmed: confirmed === true }),
 
   castMiot: (songId, deviceId) =>
     post("/api/cast/miot", deviceId ? { songId, deviceId } : { songId }),

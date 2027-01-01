@@ -97,3 +97,24 @@ export async function downloadOrCopyExport(opts = {}) {
   await dlg;
   return false;
 }
+
+/**
+ * Download raw bytes (for example a gzip backup). Unlike the text helper this
+ * never falls back to a copy dialog, because binary data cannot be copied as
+ * text without being corrupted.
+ *
+ * @param {object} opts
+ * @param {Uint8Array} opts.bytes
+ * @param {string} opts.filename
+ * @param {string} [opts.mimeType]
+ * @returns {boolean} whether the download was started
+ */
+export function downloadBinaryExport(opts = {}) {
+  const bytes = opts.bytes;
+  if (!(bytes instanceof Uint8Array) || !bytes.length) return false;
+  return tryDownload({
+    content: bytes,
+    filename: String(opts.filename || "export"),
+    mimeType: opts.mimeType || "application/octet-stream",
+  });
+}

@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { deflateSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HTTPRequest } from "@songloft/plugin-sdk";
 import { handleHTTP } from "../src/router";
@@ -195,12 +198,56 @@ function canonicalOf(doc: { format: string; formatVersion: number; exportedAt: s
   });
 }
 
+
+type HostZlibGlobals = {
+  zlib?: unknown;
+  __go_raw_inflate?: unknown;
+};
+
+/**
+ * Node stand-ins for the host zlib bridge, matching internal/jsruntime/polyfill.go:
+ * zlib.deflate takes a string or { _hex } and returns { _hex }; __go_raw_inflate
+ * takes and returns hex.
+ */
+function installHostZlib() {
+  const g = globalThis as HostZlibGlobals;
+  g.zlib = {
+    deflate(input: unknown) {
+      let buf: Buffer;
+      if (typeof input === "string") buf = Buffer.from(input, "utf8");
+      else if (input && typeof input === "object" && typeof (input as { _hex?: unknown })._hex === "string") {
+        buf = Buffer.from((input as { _hex: string })._hex, "hex");
+      } else if (input instanceof Uint8Array) buf = Buffer.from(input);
+      else buf = Buffer.from(String(input), "utf8");
+      return { _hex: deflateSync(buf).toString("hex") };
+    },
+  };
+  g.__go_raw_inflate = (hex: string) => inflateRawSync(Buffer.from(hex, "hex")).toString("hex");
+}
+
+function removeHostZlib() {
+  const g = globalThis as HostZlibGlobals;
+  delete g.zlib;
+  delete g.__go_raw_inflate;
+}
+
+/** Decode the gzip-base64 export response back to the backup JSON text. */
+function exportedText(json: Record<string, unknown>): string {
+  expect(json.encoding).toBe("gzip-base64");
+  expect(typeof json.contentBase64).toBe("string");
+  const bytes = Buffer.from(String(json.contentBase64), "base64");
+  expect(bytes[0]).toBe(0x1f);
+  expect(bytes[1]).toBe(0x8b);
+  return gunzipSync(bytes).toString("utf8");
+}
+
 describe("podcast full backup", () => {
   let bag: Bag;
 
   beforeEach(async () => {
     bag = installStorage();
     installNodeDigest();
+    installHostZlib();
     (globalThis as unknown as { __bag: Bag }).__bag = bag;
   });
 
@@ -211,6 +258,7 @@ describe("podcast full backup", () => {
     delete (globalThis as unknown as { __bag?: Bag }).__bag;
     delete (globalThis as DigestGlobals).__podcastBackupNodeDigest;
     delete (globalThis as DigestGlobals).__podcastBackupDisableNativeDigest;
+    removeHostZlib();
   });
 
   it("exports a complete backup document", async () => {
@@ -218,11 +266,11 @@ describe("podcast full backup", () => {
     const res = parse(await handleHTTP(req("GET", "/api/backup/export")));
     expect(res.status).toBe(200);
     expect(res.json.ok).toBe(true);
-    expect(res.json.filename).toMatch(/^podcast-backup-\d{8}\.json$/);
+    expect(res.json.filename).toMatch(/^podcast-backup-\d{8}\.json\.gz$/);
 
-    expect(Object.keys(res.json).sort()).toEqual(["content", "exportedAt", "filename", "ok"]);
+    expect(Object.keys(res.json).sort()).toEqual(["contentBase64", "encoding", "exportedAt", "filename", "ok"]);
     expect(res.json).not.toHaveProperty("backup");
-    const backup = JSON.parse(res.json.content);
+    const backup = JSON.parse(exportedText(res.json));
     expect(backup.format).toBe(BACKUP_FORMAT);
     expect(backup.formatVersion).toBe(1);
     expect(typeof backup.exportedAt).toBe("string");
@@ -246,7 +294,7 @@ describe("podcast full backup", () => {
   it("round-trips through import and restores subscriptions", async () => {
     await seedFullState();
     const exported = parse(await handleHTTP(req("GET", "/api/backup/export")));
-    const text = exported.json.content as string;
+    const text = exportedText(exported.json);
 
     await saveSubscriptions([sub("other", [ep("gx", "Other")])]);
     bag.progress = {};
@@ -309,7 +357,7 @@ describe("podcast full backup", () => {
   it("rejects a damaged backup whose checksum does not match", async () => {
     await seedFullState();
     const exported = parse(await handleHTTP(req("GET", "/api/backup/export")));
-    const backup = JSON.parse(exported.json.content);
+    const backup = JSON.parse(exportedText(exported.json));
     backup.data.favorites = [];
     const beforeFav = JSON.stringify(bag.favorites);
 
@@ -335,7 +383,7 @@ describe("podcast full backup", () => {
     const before = JSON.stringify(bag[SUBS_KEY]);
 
     const missing = parse(
-      await handleHTTP(req("POST", "/api/backup/import", { text: exported.json.content }))
+      await handleHTTP(req("POST", "/api/backup/import", { text: exportedText(exported.json) }))
     );
     expect(missing.json.ok).toBe(false);
     expect(missing.json.needsConfirm).toBe(true);
@@ -343,7 +391,7 @@ describe("podcast full backup", () => {
 
     const denied = parse(
       await handleHTTP(
-        req("POST", "/api/backup/import", { text: exported.json.content, confirmed: false })
+        req("POST", "/api/backup/import", { text: exportedText(exported.json), confirmed: false })
       )
     );
     expect(denied.json.ok).toBe(false);
@@ -360,7 +408,7 @@ describe("podcast full backup", () => {
 
     const res = parse(
       await handleHTTP(
-        req("POST", "/api/backup/import", { text: exported.json.content, confirmed: true })
+        req("POST", "/api/backup/import", { text: exportedText(exported.json), confirmed: true })
       )
     );
     expect(res.status).toBe(200);
@@ -382,7 +430,7 @@ describe("podcast full backup", () => {
 
     const res = parse(
       await handleHTTP(
-        req("POST", "/api/backup/import", { text: exported.json.content, confirmed: true })
+        req("POST", "/api/backup/import", { text: exportedText(exported.json), confirmed: true })
       )
     );
     expect(res.status).toBe(200);
@@ -412,7 +460,7 @@ describe("podcast full backup", () => {
 
     const res = parse(
       await handleHTTP(
-        req("POST", "/api/backup/import", { text: exported.json.content, confirmed: true })
+        req("POST", "/api/backup/import", { text: exportedText(exported.json), confirmed: true })
       )
     );
     expect(res.json.ok).toBe(true);
@@ -437,7 +485,7 @@ describe("podcast full backup", () => {
 
     const res = parse(
       await handleHTTP(
-        req("POST", "/api/backup/import", { text: exported.json.content, confirmed: true })
+        req("POST", "/api/backup/import", { text: exportedText(exported.json), confirmed: true })
       )
     );
     expect(res.json.ok).toBe(true);
@@ -455,6 +503,7 @@ describe("podcast backup checksum formats", () => {
     bag = installStorage();
     (globalThis as unknown as { __bag: Bag }).__bag = bag;
     installNodeDigest();
+    installHostZlib();
   });
 
   afterEach(() => {
@@ -464,12 +513,13 @@ describe("podcast backup checksum formats", () => {
     delete (globalThis as unknown as { __bag?: Bag }).__bag;
     delete (globalThis as DigestGlobals).__podcastBackupNodeDigest;
     delete (globalThis as DigestGlobals).__podcastBackupDisableNativeDigest;
+    removeHostZlib();
   });
 
   async function exportDoc() {
     const exported = parse(await handleHTTP(req("GET", "/api/backup/export")));
     expect(exported.json.ok).toBe(true);
-    return JSON.parse(exported.json.content);
+    return JSON.parse(exportedText(exported.json));
   }
 
   async function importDoc(doc: unknown) {
@@ -627,5 +677,227 @@ describe("podcast backup checksum formats", () => {
     const result = await exportBackup();
     expect(result.ok).toBe(true);
     expect(competitorRanBeforeDigest).toBe(true);
+  });
+});
+
+describe("podcast backup gzip envelope", () => {
+  let bag: Bag;
+
+  beforeEach(async () => {
+    bag = installStorage();
+    (globalThis as unknown as { __bag: Bag }).__bag = bag;
+    installNodeDigest();
+    installHostZlib();
+  });
+
+  afterEach(() => {
+    __resetStorageLocksForTests();
+    __resetListeningSessionsForTests();
+    delete (globalThis as unknown as { songloft?: unknown }).songloft;
+    delete (globalThis as unknown as { __bag?: Bag }).__bag;
+    delete (globalThis as DigestGlobals).__podcastBackupNodeDigest;
+    delete (globalThis as DigestGlobals).__podcastBackupDisableNativeDigest;
+    removeHostZlib();
+  });
+
+  async function exportPacked() {
+    const exported = parse(await handleHTTP(req("GET", "/api/backup/export")));
+    expect(exported.status).toBe(200);
+    expect(exported.json.ok).toBe(true);
+    return exported.json as Record<string, unknown>;
+  }
+
+  function snapshot() {
+    return JSON.stringify({
+      subscriptions: bag[SUBS_KEY],
+      alpha: bag[subEpisodesKey("alpha")],
+      beta: bag[subEpisodesKey("beta")],
+      progress: bag.progress,
+      history: bag.play_history,
+      favorites: bag.favorites,
+      settings: bag.settings,
+    });
+  }
+
+  async function wipe() {
+    await saveSubscriptions([sub("other", [ep("gx", "Other")])]);
+    bag.progress = {};
+    bag.play_history = [];
+    bag.favorites = [];
+    bag.settings = { showBadges: true };
+  }
+
+  it("exports gzip bytes that decompress to the same backup document", async () => {
+    await seedFullState();
+    bag.settings = { showBadges: false, note: "中文播客 · 深夜电台", emoji: "🎙️🇨🇳" };
+    const packed = await exportPacked();
+    expect(String(packed.filename)).toMatch(/\.json\.gz$/);
+    expect(packed).not.toHaveProperty("content");
+    const text = exportedText(packed);
+    // The envelope does not rewrite the document: it is the same indented JSON
+    // the uncompressed export produced (exportedAt differs between two exports).
+    const direct = await exportBackup();
+    expect(direct.ok).toBe(true);
+    if (!direct.ok) return;
+    const packedDoc = JSON.parse(text);
+    const directDoc = JSON.parse(direct.content);
+    packedDoc.exportedAt = directDoc.exportedAt;
+    packedDoc.checksum = directDoc.checksum;
+    expect(JSON.stringify(packedDoc, null, 2)).toBe(direct.content);
+    expect(text.startsWith('{\n  "format"')).toBe(true);
+    const doc = JSON.parse(text);
+    expect(doc.format).toBe(BACKUP_FORMAT);
+    expect(doc.formatVersion).toBe(1);
+    expect(doc.checksum).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(doc.data.settings.note).toBe("中文播客 · 深夜电台");
+  });
+
+  it("imports a gzip backup and restores the data", async () => {
+    await seedFullState();
+    const packed = await exportPacked();
+    await wipe();
+    const gzipBase64 = String(packed.contentBase64);
+
+    const check = parse(await handleHTTP(req("POST", "/api/backup/import", { gzipBase64 })));
+    expect(check.json.ok).toBe(false);
+    expect(check.json.needsConfirm).toBe(true);
+    expect(check.json.validated).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["other"]);
+
+    const imported = parse(
+      await handleHTTP(req("POST", "/api/backup/import", { gzipBase64, confirmed: true }))
+    );
+    expect(imported.status).toBe(200);
+    expect(imported.json.ok).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+    expect(bag[subEpisodesKey("alpha")]).toHaveLength(1);
+    expect((bag.settings as { showBadges: boolean }).showBadges).toBe(false);
+    expect(bag.play_history).toHaveLength(1);
+  });
+
+  it("imports a gzip backup produced by an external gzip tool", async () => {
+    await seedFullState();
+    const packed = await exportPacked();
+    const text = exportedText(packed);
+    const external = gzipSync(Buffer.from(text, "utf8"), { level: 9 }).toString("base64");
+    await wipe();
+    const imported = parse(
+      await handleHTTP(req("POST", "/api/backup/import", { gzipBase64: external, confirmed: true }))
+    );
+    expect(imported.json.ok).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+  });
+
+  it("still imports an old uncompressed JSON backup", async () => {
+    await seedFullState();
+    const text = exportedText(await exportPacked());
+    await wipe();
+    const imported = parse(
+      await handleHTTP(req("POST", "/api/backup/import", { text, confirmed: true }))
+    );
+    expect(imported.json.ok).toBe(true);
+    expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+  });
+
+  it("imports old JSON and gzip backups with LF, CRLF or CR line endings", async () => {
+    await seedFullState();
+    const lf = exportedText(await exportPacked()).replace(/\r\n?/g, "\n");
+    expect(lf).toContain("\n");
+    const variants = [lf, lf.replace(/\n/g, "\r\n"), lf.replace(/\n/g, "\r")];
+    for (const text of variants) {
+      await wipe();
+      const plain = parse(
+        await handleHTTP(req("POST", "/api/backup/import", { text, confirmed: true }))
+      );
+      expect(plain.json.ok).toBe(true);
+      expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+
+      await wipe();
+      const gzipBase64 = gzipSync(Buffer.from(text, "utf8")).toString("base64");
+      const packed = parse(
+        await handleHTTP(req("POST", "/api/backup/import", { gzipBase64, confirmed: true }))
+      );
+      expect(packed.json.ok).toBe(true);
+      expect((await loadSubscriptions()).map((s) => s.id)).toEqual(["alpha", "beta"]);
+    }
+  });
+
+  it("rejects a damaged gzip backup and leaves data unchanged", async () => {
+    await seedFullState();
+    const packed = await exportPacked();
+    const good = Buffer.from(String(packed.contentBase64), "base64");
+    await wipe();
+    const before = snapshot();
+
+    const flipped = Buffer.from(good);
+    flipped[Math.floor(flipped.length / 2)] ^= 0xff;
+    const truncated = good.subarray(0, good.length - 6);
+    const badCrc = Buffer.from(good);
+    badCrc[badCrc.length - 8] ^= 0x01;
+    const notGzip = Buffer.from("{ not gzip }", "utf8");
+
+    for (const bad of [flipped, truncated, badCrc, notGzip]) {
+      const res = parse(
+        await handleHTTP(
+          req("POST", "/api/backup/import", { gzipBase64: bad.toString("base64"), confirmed: true })
+        )
+      );
+      expect(res.status).toBe(400);
+      expect(res.json.ok).toBe(false);
+      expect(String(res.json.error)).toMatch(/损坏|gzip|过大/);
+      expect(snapshot()).toBe(before);
+    }
+
+    const badBase64 = parse(
+      await handleHTTP(
+        req("POST", "/api/backup/import", { gzipBase64: "!!!not base64!!!", confirmed: true })
+      )
+    );
+    expect(badBase64.status).toBe(400);
+    expect(badBase64.json.ok).toBe(false);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("rejects a gzip backup whose JSON checksum does not match", async () => {
+    await seedFullState();
+    const doc = JSON.parse(exportedText(await exportPacked()));
+    doc.data.favorites = [];
+    const gzipBase64 = gzipSync(Buffer.from(JSON.stringify(doc, null, 2), "utf8")).toString("base64");
+    await wipe();
+    const before = snapshot();
+    const res = parse(
+      await handleHTTP(req("POST", "/api/backup/import", { gzipBase64, confirmed: true }))
+    );
+    expect(res.status).toBe(400);
+    expect(String(res.json.error)).toMatch(/校验值不符|损坏/);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("fails export explicitly when the host has no compressor", async () => {
+    await seedFullState();
+    removeHostZlib();
+    const res = parse(await handleHTTP(req("GET", "/api/backup/export")));
+    expect(res.status).toBe(400);
+    expect(res.json.ok).toBe(false);
+    expect(String(res.json.error)).toContain("压缩");
+    expect(res.json.contentBase64).toBeUndefined();
+  });
+});
+
+describe("podcast backup UI handles compressed files as bytes", () => {
+  const read = (path: string) =>
+    readFileSync(resolve(process.cwd(), path), "utf8").replace(/\r\n?/g, "\n");
+
+  it("downloads decoded gzip bytes and reads imports as bytes", () => {
+    const settings = read("ui/views/settings.js");
+    expect(settings).toContain("downloadBinaryExport");
+    expect(settings).toContain("contentBase64");
+    expect(settings).toContain("arrayBuffer");
+    expect(settings).toContain("backupImportGzip");
+    expect(settings).not.toContain("file.text()");
+    const html = read("static/index.html");
+    expect(html).toMatch(/id="backupImportFile"[^>]*\.gz/);
+    const helper = read("ui/lib/exportDownload.js");
+    expect(helper).toContain("export function downloadBinaryExport");
   });
 });

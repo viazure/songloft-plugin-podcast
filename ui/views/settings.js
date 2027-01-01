@@ -21,7 +21,7 @@ import {
   applyListCardBordersSetting,
   normalizeListCardBorders,
 } from "../lib/displaySettings.js";
-import { downloadOrCopyExport } from "../lib/exportDownload.js";
+import { downloadBinaryExport } from "../lib/exportDownload.js";
 import { uiConfirm } from "../lib/modal.js";
 import { UI_CACHE_KEY, saveUiCache, cacheFromStoreData } from "../lib/uiCache.js";
 
@@ -288,6 +288,42 @@ async function refreshPageDataAfterImport() {
   }
 }
 
+function base64ToBytes(b64) {
+  const binary = atob(String(b64 || ""));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x2000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const slice = bytes.subarray(i, i + chunk);
+    let part = "";
+    for (let j = 0; j < slice.length; j++) part += String.fromCharCode(slice[j]);
+    binary += part;
+  }
+  return btoa(binary);
+}
+
+function isGzipBytes(bytes) {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+async function readFileBytes(file) {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  // Older webviews: FileReader still returns the original bytes.
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result));
+    reader.onerror = () => reject(reader.error || new Error("read failed"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
 async function exportBackupFile() {
   try {
     const r = await api.backupExport();
@@ -295,13 +331,29 @@ async function exportBackupFile() {
       notify((r && r.error) || "导出备份失败", "err");
       return;
     }
-    await downloadOrCopyExport({
-      content: String(r.content || ""),
-      filename: r.filename || "podcast-backup.json",
-      mimeType: "application/json;charset=utf-8",
-      title: "导出备份",
-      successMessage: "已导出完整备份",
+    if (r.encoding !== "gzip-base64" || typeof r.contentBase64 !== "string" || !r.contentBase64) {
+      notify("导出备份失败：没有得到压缩文件", "err");
+      return;
+    }
+    let bytes;
+    try {
+      bytes = base64ToBytes(r.contentBase64);
+    } catch (_) {
+      notify("导出备份失败：压缩数据无法解码", "err");
+      return;
+    }
+    if (!isGzipBytes(bytes)) {
+      notify("导出备份失败：压缩数据无法解码", "err");
+      return;
+    }
+    const filename = r.filename || "podcast-backup.json.gz";
+    const started = downloadBinaryExport({
+      bytes,
+      filename,
+      mimeType: "application/gzip",
     });
+    if (started) notify("已导出完整备份", "ok");
+    else notify("当前环境阻止了下载，压缩备份没有保存", "err");
   } catch (e) {
     notify(String((e && e.message) || e || "导出备份失败"), "err");
   }
@@ -314,28 +366,42 @@ function backupErrorMessage(result, fallback) {
 
 async function importBackupFromFile(file) {
   if (!file) return;
-  let text = "";
+  let bytes;
   try {
-    text = await file.text();
+    bytes = await readFileBytes(file);
   } catch (_) {
     notify("无法读取所选文件", "err");
     return;
   }
-  if (!String(text || "").trim()) {
+  if (!bytes || !bytes.length) {
     notify("备份文件是空的", "err");
     return;
   }
 
-  try {
-    JSON.parse(text);
-  } catch (_) {
-    notify("备份文件不是有效的 JSON，已拒绝导入", "err");
-    return;
+  const gzip = isGzipBytes(bytes);
+  let text = "";
+  if (!gzip) {
+    // Plain JSON backup, including files saved by earlier versions.
+    // Decode as UTF-8 from the bytes so every line ending stays intact.
+    text = new TextDecoder("utf-8").decode(bytes);
+    if (!String(text || "").trim()) {
+      notify("备份文件是空的", "err");
+      return;
+    }
+    try {
+      JSON.parse(text);
+    } catch (_) {
+      notify("备份文件不是有效的 JSON，已拒绝导入", "err");
+      return;
+    }
   }
+
+  const send = (confirmed) =>
+    gzip ? api.backupImportGzip(bytesToBase64(bytes), confirmed) : api.backupImport(text, confirmed);
 
   let check;
   try {
-    check = await api.backupImport(text, false);
+    check = await send(false);
   } catch (e) {
     notify(String((e && e.message) || e || "备份校验失败"), "err");
     return;
@@ -355,7 +421,7 @@ async function importBackupFromFile(file) {
   if (!ok) return;
 
   try {
-    const r = await api.backupImport(text, true);
+    const r = await send(true);
     if (!r || !r.ok) {
       notify(backupErrorMessage(r, "导入失败"), "err");
       return;
